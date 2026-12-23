@@ -6,7 +6,7 @@
 | 1 | Core scanner, sensor reader, basic window with both tabs | done |
 | 2 | Disk space tab complete | done |
 | 3 | Hardware tab complete | done |
-| 4 | Packages and automatic updates | built, waits for the first release |
+| 4 | Packages and automatic updates | done, first release `build-1` |
 
 A phase starts only when every box of the phase before it is ticked.
 
