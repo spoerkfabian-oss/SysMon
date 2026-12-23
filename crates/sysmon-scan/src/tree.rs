@@ -4,9 +4,17 @@ use std::ffi::{OsStr, OsString};
 use std::ops::Range;
 use std::path::PathBuf;
 
+use crate::category::{Category, Special};
+
 /// Names one file or folder of a [`Tree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(u32);
+
+impl NodeId {
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
 
 /// What a node is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +35,22 @@ pub(crate) struct Entry {
     pub(crate) kind: Kind,
     /// Bytes on the disk, without the content of a folder.
     pub(crate) size: u64,
+    category: Category,
+}
+
+impl Entry {
+    pub(crate) fn new(name: OsString, kind: Kind, size: u64) -> Self {
+        let category = match kind {
+            Kind::File => Category::of(&name),
+            Kind::Folder | Kind::Foreign | Kind::Other => Category::Other,
+        };
+        Self {
+            name,
+            kind,
+            size,
+            category,
+        }
+    }
 }
 
 struct Node {
@@ -35,6 +59,8 @@ struct Node {
     first_child: u32,
     children: u32,
     kind: Kind,
+    category: Category,
+    special: Option<Special>,
     unreadable: bool,
     removed: bool,
     /// First only the node itself, after `finish` with everything in it.
@@ -81,6 +107,8 @@ impl Tree {
             first_child: 0,
             children: 0,
             kind: Kind::Folder,
+            category: Category::Other,
+            special: None,
             unreadable: false,
             removed: false,
             size,
@@ -113,6 +141,8 @@ impl Tree {
             first_child: 0,
             children: 0,
             kind: entry.kind,
+            category: entry.category,
+            special: None,
             unreadable: false,
             removed: false,
             size: entry.size,
@@ -146,10 +176,50 @@ impl Tree {
             parent.files = parent.files.saturating_add(files);
         }
         self.nodes.shrink_to_fit();
+        self.find_special_folders();
         let nodes = &self.nodes;
         self.sorted = (0..nodes.len() as u32).map(NodeId).collect();
         for folder in nodes.iter().filter(|node| node.children > 1) {
             sort(nodes, &mut self.sorted[folder.range()]);
+        }
+    }
+
+    fn find_special_folders(&mut self) {
+        for i in 1..self.nodes.len() {
+            let node = &self.nodes[i];
+            let parent = node.parent as usize;
+            match node.kind {
+                Kind::Folder => {
+                    // The signs in it come later in the list and are more exact.
+                    let special = Special::of(&node.name);
+                    self.nodes[i].special = special;
+                }
+                // Programs put this file into folders that need no backup.
+                Kind::File if *node.name == *"CACHEDIR.TAG" => {
+                    self.nodes[parent].special.get_or_insert(Special::Cache);
+                }
+                _ => {}
+            }
+        }
+        // Rust's folder is a cache, too, so this comes afterwards.
+        for i in 1..self.nodes.len() {
+            let node = &self.nodes[i];
+            let parent = node.parent as usize;
+            if node.kind != Kind::File {
+                continue;
+            }
+            if *node.name == *".rustc_info.json" {
+                self.nodes[parent].special = Some(Special::RustTarget);
+            } else if *node.name == *"Cargo.toml" {
+                let mut around = self.nodes[parent].range();
+                let target = around.find(|sibling| {
+                    let sibling = &self.nodes[*sibling];
+                    sibling.kind == Kind::Folder && *sibling.name == *"target"
+                });
+                if let Some(target) = target {
+                    self.nodes[target].special = Some(Special::RustTarget);
+                }
+            }
         }
     }
 
@@ -265,6 +335,26 @@ impl Tree {
         self.node(id).kind
     }
 
+    /// The type of a file.
+    pub fn category(&self, id: NodeId) -> Category {
+        self.node(id).category
+    }
+
+    /// Whether programs fill this folder by themselves.
+    pub fn special(&self, id: NodeId) -> Option<Special> {
+        self.node(id).special
+    }
+
+    /// All ids, also of what was removed.
+    pub(crate) fn ids(&self) -> impl DoubleEndedIterator<Item = NodeId> + use<> {
+        (0..self.nodes.len() as u32).map(NodeId)
+    }
+
+    /// Whether exactly this was removed. See [`Tree::removed`] for its content.
+    pub(crate) fn taken_out(&self, id: NodeId) -> bool {
+        self.node(id).removed
+    }
+
     /// Whether something directly in this folder could not be read, so that its size is too small.
     pub fn unreadable(&self, id: NodeId) -> bool {
         self.node(id).unreadable
@@ -334,11 +424,7 @@ mod tests {
     use super::*;
 
     fn entry(name: &str, kind: Kind, size: u64) -> Entry {
-        Entry {
-            name: name.into(),
-            kind,
-            size,
-        }
+        Entry::new(name.into(), kind, size)
     }
 
     #[test]
@@ -377,14 +463,45 @@ mod tests {
     }
 
     #[test]
+    fn special_folders_are_recognised_by_their_content() {
+        let mut tree = Tree::new("/".into(), 0);
+        let mut add = |parent, names: &[(&str, Kind)]| {
+            let entries = names.iter().map(|(name, kind)| entry(name, *kind, 0));
+            let start = tree.add_children(parent, entries.collect()).unwrap().start;
+            move |i| id(start + i)
+        };
+        let (file, folder) = (Kind::File, Kind::Folder);
+        let top = add(
+            Tree::ROOT,
+            &[
+                ("rust", folder),
+                ("target", folder),
+                ("other", folder),
+                ("tagged", folder),
+                ("node_modules", folder),
+                (".Trash-1000", folder),
+                ("cache", file),
+            ],
+        );
+        let project = add(top(0), &[("target", folder), ("Cargo.toml", file)]);
+        let _ = add(project(0), &[("CACHEDIR.TAG", file)]);
+        let _ = add(top(2), &[(".rustc_info.json", file)]);
+        let _ = add(top(3), &[("CACHEDIR.TAG", file)]);
+        tree.finish();
+        assert_eq!(tree.special(project(0)), Some(Special::RustTarget));
+        assert_eq!(tree.special(top(1)), None, "just a folder with this name");
+        assert_eq!(tree.special(top(2)), Some(Special::RustTarget));
+        assert_eq!(tree.special(top(3)), Some(Special::Cache));
+        assert_eq!(tree.special(top(4)), Some(Special::NodeModules));
+        assert_eq!(tree.special(top(5)), Some(Special::Trash));
+        assert_eq!(tree.special(top(6)), None);
+    }
+
+    #[test]
     fn names_that_are_no_valid_text_give_the_exact_path() {
         let mut tree = Tree::new("/data".into(), 0);
         let name = OsString::from_vec(b"\xff\xfe".to_vec());
-        let entries = vec![Entry {
-            name: name.clone(),
-            kind: Kind::File,
-            size: 1,
-        }];
+        let entries = vec![Entry::new(name.clone(), Kind::File, 1)];
         let added = tree.add_children(Tree::ROOT, entries).unwrap();
         assert_eq!(
             tree.path(id(added.start)),

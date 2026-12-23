@@ -1,6 +1,7 @@
 //! Places rectangles so that their areas match the sizes ("squarified treemap").
 
-use crate::tree::{Kind, NodeId, Tree};
+use crate::filter::Shown;
+use crate::tree::{Kind, NodeId};
 
 /// A rectangle, in any unit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,21 +131,21 @@ const MIN_SIDE: f64 = 14.0;
 
 /// The rectangles for the content of `folder`, down to the smallest that can be seen, with
 /// folders before their content. Folders keep `header` free at the top and `border` around.
-pub fn cells(tree: &Tree, folder: NodeId, area: Area, header: f64, border: f64) -> Vec<Cell> {
+pub fn cells(shown: Shown, folder: NodeId, area: Area, header: f64, border: f64) -> Vec<Cell> {
     let mut cells = Vec::new();
     let mut open = vec![(folder, area, 0)];
     while let Some((folder, area, depth)) = open.pop() {
-        let children = tree.children(folder);
-        let total: u64 = children.iter().map(|child| tree.size(*child)).sum();
+        let children = shown.children(folder);
+        let total: u64 = children.iter().map(|child| shown.size(*child)).sum();
         if total == 0 {
             continue;
         }
         let visible =
-            |child: &NodeId| tree.size(*child) as f64 / total as f64 * area.size() >= MIN_AREA;
+            |child: &NodeId| shown.size(*child) as f64 / total as f64 * area.size() >= MIN_AREA;
         // The biggest come first.
         let count = children.iter().take_while(|child| visible(child)).count();
         let children = &children[..count];
-        let mut sizes: Vec<_> = children.iter().map(|child| tree.size(*child)).collect();
+        let mut sizes: Vec<_> = children.iter().map(|child| shown.size(*child)).collect();
         // Everything too small shares one empty place at the end.
         sizes.push(total - sizes.iter().sum::<u64>());
         for (node, area) in children.iter().copied().zip(layout(&sizes, area)) {
@@ -156,7 +157,7 @@ pub fn cells(tree: &Tree, folder: NodeId, area: Area, header: f64, border: f64) 
                 height: area.height - header - border,
             };
             let big_enough = inner.width >= MIN_SIDE && inner.height >= MIN_SIDE;
-            if tree.kind(node) == Kind::Folder && big_enough {
+            if shown.tree().kind(node) == Kind::Folder && big_enough {
                 open.push((node, inner, depth + 1));
             }
         }
@@ -167,7 +168,7 @@ pub fn cells(tree: &Tree, folder: NodeId, area: Area, header: f64, border: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::{Entry, id};
+    use crate::tree::{Entry, Tree, id};
 
     const AREA: Area = Area {
         x: 5.0,
@@ -238,11 +239,7 @@ mod tests {
     #[test]
     fn small_files_are_left_out_and_folders_contain_their_content() {
         let mut tree = Tree::new("/".into(), 0);
-        let entry = |name: &str, kind, size| Entry {
-            name: name.into(),
-            kind,
-            size,
-        };
+        let entry = |name: &str, kind, size| Entry::new(name.into(), kind, size);
         let top = vec![
             entry("folder", Kind::Folder, 0),
             entry("tiny", Kind::File, 1),
@@ -250,7 +247,7 @@ mod tests {
         let folder = id(tree.add_children(Tree::ROOT, top).unwrap().start);
         let file = tree.add_children(folder, vec![entry("file", Kind::File, 1_000_000)]);
         tree.finish();
-        let cells = cells(&tree, Tree::ROOT, AREA, 16.0, 2.0);
+        let cells = cells(Shown::new(&tree, None), Tree::ROOT, AREA, 16.0, 2.0);
         let nodes: Vec<_> = cells.iter().map(|cell| (cell.node, cell.depth)).collect();
         assert_eq!(nodes, [(folder, 0), (id(file.unwrap().start), 1)]);
         assert!(cells[1].area.y >= cells[0].area.y + 16.0);

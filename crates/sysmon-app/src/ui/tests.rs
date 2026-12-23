@@ -3,7 +3,7 @@ use std::fs;
 use std::time::Duration;
 
 use egui::{Key, vec2};
-use sysmon_scan::{Drive, Kind, Tree};
+use sysmon_scan::{Drive, Hint, Kind, Reason, Tree};
 use sysmon_sensors::{Core, Cpu, Gpu, Memory, Reader, Roots, Snapshot};
 use tempfile::TempDir;
 
@@ -414,4 +414,60 @@ fn the_menu_copies_the_path_in_list_and_treemap() {
         assert_eq!(program.copied.take(), Some(path));
         assert!(program.button("Pfad kopieren").is_none(), "closed");
     }
+}
+
+#[test]
+fn a_filter_shows_only_its_files_in_list_and_treemap() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    click(&mut program, "Dokumente");
+    assert!(program.button("films/").is_none());
+    assert!(program.button("notes.txt").is_some());
+    program.click(egui::pos2(650.0, 400.0));
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.scan.tree.name(view.selected.unwrap()), "notes.txt");
+    click(&mut program, "Musik");
+    assert!(shows(&program, "Hier passt nichts zum Filter"));
+    click(&mut program, "Musik");
+    assert!(program.button("films/").is_some(), "a second click ends it");
+}
+
+#[test]
+fn trash_with_a_filter_shows_the_whole_size() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), folder());
+    fs::write(dir.path().join("films/list.txt"), vec![1; 1_000_000]).unwrap();
+    let mut program = scanned(&dir);
+    set_trash(&mut program, &home, "rm -r -- \"$1\"");
+    click(&mut program, "Dokumente");
+    ask_for_trash(&mut program, "films/");
+    assert!(shows(&program, "Ordner mit 2 Dateien, 3,8 MB"));
+    assert!(shows(&program, "was der Filter gerade ausblendet"));
+    click(&mut program, "In den Papierkorb");
+    wait_for_jobs(&mut program);
+    assert!(program.button("films/").is_none());
+    assert!(program.button("notes.txt").is_some());
+}
+
+#[test]
+fn a_hint_opens_its_folder() {
+    let mut program = scanned(&folder());
+    assert!(!shows(&program, "Große Ordner"));
+    let scan = &mut program.app.state.view.as_mut().unwrap().scan;
+    let films = scan.tree.children(Tree::ROOT)[0];
+    scan.hints.push(Hint {
+        folder: films,
+        reason: Reason::Files,
+        size: 3 << 30,
+    });
+    click(&mut program, "Musik");
+    click(&mut program, "Große Ordner (1)");
+    let label = program
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("3,0 GB"));
+    let label = label.unwrap().to_owned();
+    assert!(label.contains("films"), "{label}");
+    click(&mut program, &label);
+    assert_eq!(shown(&program), "films");
+    assert!(program.button("old/").is_some(), "the filter is off");
 }

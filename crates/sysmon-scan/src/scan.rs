@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rayon::Scope;
 
+use crate::hints::{self, Hint};
 use crate::mounts::Mounts;
 use crate::tree::{Entry, Kind, NodeId, Tree, id};
 
@@ -60,6 +61,8 @@ pub struct ScanResult {
     pub tree: Tree,
     /// The final numbers.
     pub progress: Progress,
+    /// Folders that take up unusually much space, the biggest first.
+    pub hints: Vec<Hint>,
 }
 
 impl ScanResult {
@@ -72,6 +75,7 @@ impl ScanResult {
         let progress = &mut self.progress;
         progress.files = progress.files.saturating_sub(gone.files);
         progress.folders = progress.folders.saturating_sub(gone.folders);
+        self.hints = hints::find(&self.tree);
         true
     }
 }
@@ -213,6 +217,7 @@ fn run(root: &Path, mounts: &Mounts, counters: &Counters) -> Result<ScanResult, 
     count_links_once(&mut tree, links);
     tree.finish();
     Ok(ScanResult {
+        hints: hints::find(&tree),
         tree,
         progress: counters.progress(),
     })
@@ -312,12 +317,7 @@ impl Scan<'_> {
         if entry.file_type()?.is_dir() {
             // Even asking a dead network drive for its size could hang, so check this first.
             if !self.foreign.is_empty() && self.foreign.contains(&folder.join(&name)) {
-                let entry = Entry {
-                    name,
-                    kind: Kind::Foreign,
-                    size: 0,
-                };
-                return Ok((entry, Next::Nothing));
+                return Ok((Entry::new(name, Kind::Foreign, 0), Next::Nothing));
             }
         }
         // Does not follow symbolic links.
@@ -349,7 +349,7 @@ impl Scan<'_> {
             };
             (kind, next)
         };
-        (Entry { name, kind, size }, next)
+        (Entry::new(name, kind, size), next)
     }
 }
 
@@ -376,6 +376,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+    use crate::{Category, Filter, Selection, Shown, Special, cells};
 
     fn scan(root: &Path, mounts: &Mounts) -> ScanResult {
         run(root, mounts, &Counters::default()).unwrap()
@@ -560,7 +561,7 @@ mod tests {
             mkdirat(&folder, &name, Mode::RWXU).unwrap();
             folder = openat(&folder, &name, OFlags::DIRECTORY, Mode::empty()).unwrap();
         }
-        let ScanResult { tree, progress } = scan(dir.path(), &Mounts::default());
+        let ScanResult { tree, progress, .. } = scan(dir.path(), &Mounts::default());
         assert_eq!(progress.unreadable, 1);
         let mut node = Tree::ROOT;
         while let Some(child) = tree.children(node).first() {
@@ -617,6 +618,43 @@ mod tests {
             "{:?}, {bytes} bytes, {:?}",
             before.elapsed(),
             result.progress
+        );
+        let mut result = result;
+        let tree = &result.tree;
+        let time = |name: &str, work: &mut dyn FnMut()| {
+            let before = std::time::Instant::now();
+            work();
+            println!("{name}: {:?}", before.elapsed());
+        };
+        let area = crate::Area {
+            x: 0.0,
+            y: 0.0,
+            width: 1500.0,
+            height: 900.0,
+        };
+        let all = Shown::new(tree, None);
+        time("treemap", &mut || {
+            println!("{}", cells(all, Tree::ROOT, area, 16.0, 2.0).len())
+        });
+        for filter in [
+            Filter::Category(Category::Document),
+            Filter::Special(Special::Cache),
+        ] {
+            let mut selection = None;
+            time("filter", &mut || {
+                selection = Some(Selection::new(tree, filter))
+            });
+            let some = Shown::new(tree, selection.as_ref());
+            time("treemap with filter", &mut || {
+                cells(some, Tree::ROOT, area, 16.0, 2.0);
+            });
+        }
+        let first = tree.children(Tree::ROOT)[0];
+        time("remove", &mut || assert!(result.remove(first)));
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        println!(
+            "{:?}",
+            status.lines().find(|line| line.starts_with("VmHWM"))
         );
     }
 }

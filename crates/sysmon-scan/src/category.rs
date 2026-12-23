@@ -73,6 +73,42 @@ impl Category {
     }
 }
 
+/// Folders that programs fill by themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Special {
+    /// Copies that programs keep to be faster.
+    Cache,
+    /// What the Rust compiler has built.
+    RustTarget,
+    /// Packages of JavaScript projects.
+    NodeModules,
+    /// Deleted files.
+    Trash,
+}
+
+impl Special {
+    /// All kinds, in the order of the window.
+    pub const ALL: [Self; 4] = [
+        Self::Cache,
+        Self::RustTarget,
+        Self::NodeModules,
+        Self::Trash,
+    ];
+
+    /// The kind of a folder, as far as its name tells.
+    pub(crate) fn of(name: &OsStr) -> Option<Self> {
+        match name.to_str()? {
+            ".cache" | "cache" | "Cache" | "Code Cache" | "GPUCache" | "__pycache__" => {
+                Some(Self::Cache)
+            }
+            "node_modules" => Some(Self::NodeModules),
+            "Trash" => Some(Self::Trash),
+            name if name.starts_with(".Trash-") => Some(Self::Trash),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

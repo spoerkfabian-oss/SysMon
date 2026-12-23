@@ -7,7 +7,9 @@ use egui::{
     Align2, CentralPanel, Color32, FontId, Key, Panel, Pos2, Rect, RichText, ScrollArea, Sense,
     Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
-use sysmon_scan::{Area, Category, Cell, Kind, NodeId, Tree, cells};
+use sysmon_scan::{
+    Area, Category, Cell, Filter, Hint, Kind, NodeId, Reason, Shown, Special, Tree, cells,
+};
 
 use super::{ACCENT, HOT, WARM};
 use crate::drives::DriveInfo;
@@ -78,7 +80,7 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
     };
     Panel::bottom("legend").show(ui, |ui| {
         ui.add_space(2.0);
-        legend(ui);
+        legend(view, ui, actions);
         ui.add_space(2.0);
     });
     Panel::left("list")
@@ -242,7 +244,7 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             ));
         });
     } else if let Some(view) = &state.view {
-        summary(view, ui);
+        summary(view, ui, actions);
     }
     let moving = |trash: &&Trash| trash.step == TrashStep::Moving;
     if state.trash.as_ref().filter(moving).is_some() {
@@ -269,7 +271,7 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
 }
 
-fn summary(view: &View, ui: &mut Ui) {
+fn summary(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
     let progress = view.scan.progress;
     ui.horizontal_wrapped(|ui| {
         ui.weak(format!(
@@ -283,7 +285,48 @@ fn summary(view: &View, ui: &mut Ui) {
             ui.colored_label(WARM, format!("{count} nicht lesbar"))
                 .on_hover_text("Diese Ordner gehören dem System oder anderen Benutzern.");
         }
+        let hints = &view.scan.hints;
+        if !hints.is_empty() {
+            ui.menu_button(format!("Große Ordner ({})", hints.len()), |ui| {
+                ui.set_max_width(520.0);
+                for hint in hints {
+                    self::hint(view, hint, ui, actions);
+                }
+            });
+        }
     });
+}
+
+/// One line of the menu with unusually large folders.
+fn hint(view: &View, hint: &Hint, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let what = match hint.reason {
+        Reason::Special(special) => special_name(special),
+        Reason::Files => "Große Dateien direkt in diesem Ordner",
+    };
+    let path = format::name(view.scan.tree.path(hint.folder).as_os_str());
+    let name = format::name(view.scan.tree.name(hint.folder));
+    let text = format!("{}   {name}", format::bytes(hint.size));
+    let button = egui::Button::new(text).wrap_mode(egui::TextWrapMode::Truncate);
+    if ui.add(button).on_hover_text(&path).clicked() {
+        // Otherwise the folder could look empty.
+        if view.filter.is_some() {
+            actions.push(Action::SetFilter(None));
+        }
+        actions.push(Action::ZoomTo(hint.folder));
+        ui.close();
+    }
+    let below = RichText::new(format!("{what}: {path}")).small().weak();
+    ui.add(egui::Label::new(below).truncate());
+    ui.add_space(4.0);
+}
+
+fn special_name(special: Special) -> &'static str {
+    match special {
+        Special::Cache => "Cache (Zwischenspeicher)",
+        Special::RustTarget => "Rust-Bauordner (target)",
+        Special::NodeModules => "JavaScript-Pakete (node_modules)",
+        Special::Trash => "Papierkorb",
+    }
 }
 
 /// Where the shown folder is, and the way back up.
@@ -295,7 +338,7 @@ fn location(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
         if up.on_hover_text("Rücktaste").clicked() {
             actions.push(Action::ZoomUp);
         }
-        ui.strong(format::bytes(tree.size(view.folder)));
+        ui.strong(format::bytes(view.shown().size(view.folder)));
     });
     let path = format::name(tree.path(view.folder).as_os_str());
     ui.add(egui::Label::new(&path).truncate());
@@ -306,19 +349,19 @@ fn location(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 impl Rows {
     fn new(view: &View) -> Self {
-        let tree = &view.scan.tree;
+        let shown = view.shown();
         let mut rows = Vec::new();
         // The next line is always at the end.
         let mut next: Vec<Row> = Vec::new();
-        let content = |folder, depth| {
-            let children = tree.children(folder).iter().rev();
-            children.map(move |node| Row { node: *node, depth })
+        let content = |next: &mut Vec<Row>, folder, depth| {
+            let children = shown.children(folder);
+            next.extend(children.iter().rev().map(|node| Row { node: *node, depth }));
         };
-        next.extend(content(view.folder, 0));
+        content(&mut next, view.folder, 0);
         while let Some(row) = next.pop() {
             rows.push(row);
             if view.open.contains(&row.node) {
-                next.extend(content(row.node, row.depth + 1));
+                content(&mut next, row.node, row.depth + 1);
             }
         }
         Self {
@@ -331,7 +374,7 @@ impl Rows {
 }
 
 fn list(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
-    let tree = &view.scan.tree;
+    let shown = view.shown();
     let fits = |old: &Rows| {
         (old.generation, old.folder, old.changes)
             == (
@@ -345,10 +388,14 @@ fn list(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mu
         old => &old.insert(Rows::new(view)).rows,
     };
     if rows.is_empty() {
-        ui.weak("Dieser Ordner ist leer oder nicht lesbar.");
+        ui.weak(if view.filter.is_some() {
+            "Hier passt nichts zum Filter."
+        } else {
+            "Dieser Ordner ist leer oder nicht lesbar."
+        });
         return;
     }
-    let all = tree.size(view.folder).max(1) as f32;
+    let all = shown.size(view.folder).max(1) as f32;
     ui.spacing_mut().item_spacing.y = 0.0;
     // A new folder starts at its top.
     let mut area = ScrollArea::vertical()
@@ -380,7 +427,8 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
         name
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    let part = tree.size(node) as f32 / all;
+    let size = view.shown().size(node);
+    let part = size as f32 / all;
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     if view.selected == Some(node) {
         painter.rect_filled(rect, 3.0, Color32::from_white_alpha(45));
@@ -401,7 +449,7 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
         };
         format!(
             "{note}{}   {} %",
-            format::bytes(tree.size(node)),
+            format::bytes(size),
             format::decimal(f64::from(part) * 100.0, 1)
         )
     };
@@ -430,7 +478,7 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
         label
     };
     // Comes after the row, so that it gets the clicks on it.
-    if !tree.children(node).is_empty() && arrow(view, row, start, ui) {
+    if view.shown().files(node) > 0 && folder && arrow(view, row, start, ui) {
         actions.push(Action::ToggleFolder(node));
     }
     if response.secondary_clicked() {
@@ -529,13 +577,19 @@ fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Actio
             ui.add(egui::Label::new(path).wrap_mode(egui::TextWrapMode::Wrap));
         });
         let size = checked.and_then(Checked::file_size);
-        let mut size = format::bytes(size.unwrap_or(tree.size(node)));
+        let mut size = format::bytes(size.unwrap_or_else(|| tree.size(node)));
         if tree.kind(node) == Kind::Folder {
             let files = format::files(tree.files(node).into());
             size = format!("Ordner mit {files}, {size} beim Scan");
         }
         ui.label(size);
         ui.add_space(6.0);
+        if tree.kind(node) == Kind::Folder && view.filter.is_some() {
+            ui.colored_label(
+                WARM,
+                "Auch alles, was der Filter gerade ausblendet, kommt mit.",
+            );
+        }
         ui.weak("Du kannst es im Papierkorb wiederherstellen, bis du ihn leerst.");
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -577,7 +631,7 @@ fn treemap(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: 
     let painter = ui.painter_at(rect);
     painter.add(Shape::mesh(Arc::clone(&map.mesh)));
     for cell in &map.cells {
-        cell_label(tree, cell, &painter);
+        cell_label(view.shown(), cell, &painter);
     }
     let selected = map
         .cells
@@ -617,9 +671,10 @@ fn treemap(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: 
     }
     response.on_hover_ui_at_pointer(|ui| {
         ui.label(format::name(tree.path(cell.node).as_os_str()));
-        let mut text = format::bytes(tree.size(cell.node));
+        let shown = view.shown();
+        let mut text = format::bytes(shown.size(cell.node));
         if tree.kind(cell.node) == Kind::Folder {
-            let files = format::files(tree.files(cell.node).into());
+            let files = format::files(shown.files(cell.node).into());
             text = format!("{text} in {files}");
         }
         ui.strong(text);
@@ -638,7 +693,13 @@ impl Treemap {
             width: rect.width().into(),
             height: rect.height().into(),
         };
-        let cells = cells(tree, view.folder, area, HEADER.into(), BORDER.into());
+        let cells = cells(
+            view.shown(),
+            view.folder,
+            area,
+            HEADER.into(),
+            BORDER.into(),
+        );
         let mut mesh = Mesh::default();
         for cell in &cells {
             add_cell(
@@ -682,7 +743,8 @@ fn add_cell(mesh: &mut Mesh, rect: Rect, color: Color32) {
     mesh.add_triangle(first, first + 2, first + 3);
 }
 
-fn cell_label(tree: &Tree, cell: &Cell, painter: &egui::Painter) {
+fn cell_label(shown: Shown, cell: &Cell, painter: &egui::Painter) {
+    let tree = shown.tree();
     let rect = to_rect(cell.area);
     if rect.width() < 40.0 || rect.height() < HEADER {
         return;
@@ -690,7 +752,7 @@ fn cell_label(tree: &Tree, cell: &Cell, painter: &egui::Painter) {
     let mut text = format::name(tree.name(cell.node));
     let folder = tree.kind(cell.node) == Kind::Folder;
     if folder {
-        text = format!("{text}  {}", format::bytes(tree.size(cell.node)));
+        text = format!("{text}  {}", format::bytes(shown.size(cell.node)));
     }
     let color = if folder {
         Color32::from_gray(225)
@@ -720,7 +782,7 @@ fn node_color(tree: &Tree, node: NodeId, depth: u32) -> Color32 {
         Kind::Folder | Kind::Foreign => {
             Color32::from_gray(if depth.is_multiple_of(2) { 66 } else { 84 })
         }
-        Kind::File | Kind::Other => category_color(Category::of(tree.name(node))),
+        Kind::File | Kind::Other => category_color(tree.category(node)),
     }
 }
 
@@ -739,8 +801,25 @@ fn category_color(category: Category) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-fn legend(ui: &mut Ui) {
+/// The meaning of the colours. A click shows only this type.
+fn legend(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().button_padding = vec2(5.0, 2.0);
+        ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
+        if ui
+            .selectable_label(view.filter.is_none(), RichText::new("Alles").small())
+            .clicked()
+        {
+            actions.push(Action::SetFilter(None));
+        }
+        let mut chip = |ui: &mut Ui, filter: Filter, text: &str| {
+            let active = view.filter == Some(filter);
+            let text = RichText::new(text).small();
+            if ui.selectable_label(active, text).clicked() {
+                // A second click shows everything again.
+                actions.push(Action::SetFilter((!active).then_some(filter)));
+            }
+        };
         for category in Category::ALL {
             let text = match category {
                 Category::Video => "Videos",
@@ -756,7 +835,17 @@ fn legend(ui: &mut Ui) {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter()
                 .rect_filled(rect, 2.0, category_color(category));
-            ui.small(text);
+            chip(ui, Filter::Category(category), text);
+        }
+        ui.separator();
+        for special in Special::ALL {
+            let text = match special {
+                Special::Cache => "Caches",
+                Special::RustTarget => "Rust target",
+                Special::NodeModules => "node_modules",
+                Special::Trash => "Papierkorb",
+            };
+            chip(ui, Filter::Special(special), text);
         }
     });
 }

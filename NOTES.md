@@ -35,6 +35,12 @@
   changed after the question. Everything is checked again right before the move.
 - 2026-12-23: The `.deb` in phase 4 must depend on `gio` and `gdbus` (package `libglib2.0-bin`).
 
+- 2026-12-23: One filter at a time. A `target` folder counts as Rust's only with `.rustc_info.json` in
+  it or `Cargo.toml` next to it. The filter runs in the window's thread, because it takes only
+  about 20 ms for a million files.
+- 2026-12-23: "Große Ordner" shows caches, `target`, `node_modules` and trash from 1 GB, and folders
+  whose own files reach 1 GB and 5 % of the scan. It never says that something can be deleted.
+
 ## Open questions for the owner
 - Licence: none chosen yet. Needed before the first public package (phase 4).
 
@@ -44,7 +50,14 @@
   Measured: `/usr` with 96,000 entries in 0.05 s on 4 cores (files already in the memory cache); the
   sum equals `du`.
 
+- 2026-12-23, phase 2: list with arrows, folder picker, drives, right-click menu with trash, filter,
+  large folders. Measured with 1.1 million files on 4 cores, already in the memory cache: scan 0.9 s,
+  filter 20 ms, treemap 8 ms, removing a folder 14 ms, 108 MB of memory. Before the filter was
+  added, one million files took 0.6 s, and 2.6 s after emptying the memory cache.
+
 ## Known issues
+- Trash and file manager are not tested on a real desktop yet, only `gio trash` itself.
+- After moving something to the trash, a trash folder inside the scan does not grow in the window.
 - The window needs `libxkbcommon-x11.so` (package `libxkbcommon-x11-0`) and does not start under
   X11 without it. The `.deb` in phase 4 must depend on it.
 - The folder window comes from the system (desktop portal, else `zenity`). The build machine has

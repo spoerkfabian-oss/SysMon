@@ -17,6 +17,9 @@ The user interface is in German. Packages (`.deb`) follow in phase 4, see `ROADM
 - Click a folder in the list or in the treemap to look inside. "Nach oben" or Backspace goes back.
 - Click the small arrow in front of a folder to open it inside the list. A clicked file is marked in
   the list and in the treemap.
+- Click a colour at the bottom to show only videos, pictures and so on, or only caches, Rust `target`
+  folders, `node_modules` or the trash. A second click or "Alles" shows everything again.
+- "Große Ordner" lists folders that take up unusually much space. A click goes there.
 - Right-click a file or folder to show it in the file manager, copy its path or move it to the trash.
   The space is free only after you empty the trash.
 - Click "Hardware" for the live values. Yellow means warm, red means hot.
@@ -33,5 +36,5 @@ cargo run --release
 - All checks: `scripts/check.sh`
 - Screenshot without a screen: `cargo run -- --screenshot a.png --tab disk /usr`
   (or `--tab hardware`; `--help` shows all options). It never overwrites a file.
-- Scan speed: `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
+- Speed and memory: `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
 - Structure: `ARCHITECTURE.md`. Plan: `ROADMAP.md`. Decisions: `NOTES.md`.

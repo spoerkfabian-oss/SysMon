@@ -4,7 +4,7 @@
 |---|---|---|
 | 0 | Project setup | done |
 | 1 | Core scanner, sensor reader, basic window with both tabs | done |
-| 2 | Disk space tab complete | in progress |
+| 2 | Disk space tab complete | done |
 | 3 | Hardware tab complete | open |
 | 4 | Packages and automatic updates | open |
 
@@ -29,9 +29,9 @@ A phase starts only when every box of the phase before it is ticked.
 - [x] Folder picker
 - [x] List of drives
 - [x] Right click: open in file manager, copy path, move to trash (only after a confirmation)
-- [ ] Filter by file type: videos, disk images, caches, Rust `target/` folders and more
-- [ ] Hints for unusually large folders
-- [ ] Speed measured on a folder with one million files
+- [x] Filter by file type: videos, disk images, caches, Rust `target/` folders and more
+- [x] Hints for unusually large folders
+- [x] Speed measured on a folder with one million files
 
 ## Phase 3 – Hardware tab complete
 - [ ] Graphs of the last 60 seconds for load, clock, temperature, memory, disk, network

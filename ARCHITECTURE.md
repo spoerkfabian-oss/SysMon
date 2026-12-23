@@ -14,7 +14,9 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `mounts` | Parses `/proc/self/mountinfo` to stay on one file system |
 | `drives` | The drives that a user knows, and how full they are |
 | `treemap` | `layout`: sizes to rectangles. `cells`: the nested picture of a folder |
-| `category` | File type from the extension |
+| `category` | File type from the extension; special folders like caches |
+| `filter` | `Selection`: the sizes when only some files count. `Shown`: a tree through a filter |
+| `hints` | Folders that take up unusually much space |
 
 ## sysmon-sensors
 | Module | Job |

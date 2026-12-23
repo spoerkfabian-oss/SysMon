@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use sysmon_scan::{Kind, NodeId, Progress, ScanError, ScanResult, Tree};
+use sysmon_scan::{Filter, Kind, NodeId, Progress, ScanError, ScanResult, Selection, Shown, Tree};
 use sysmon_sensors::{Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::drives::DriveInfo;
@@ -40,6 +40,8 @@ pub(crate) enum Action {
     Select(NodeId),
     /// Shows or hides the content of a folder in the list.
     ToggleFolder(NodeId),
+    /// Shows only a part, or everything.
+    SetFilter(Option<Filter>),
     CloseMessage,
     ShowInFileManager(NodeId),
     CopyPath(NodeId),
@@ -107,9 +109,23 @@ pub(crate) struct View {
     pub(crate) open_changes: u64,
     /// Grows with every change of the scan, so that finished pictures are recognised as old.
     pub(crate) changes: u64,
+    pub(crate) filter: Option<Filter>,
+    /// What matches the filter.
+    selection: Option<Selection>,
 }
 
 impl View {
+    /// The scan as the filter shows it.
+    pub(crate) fn shown(&self) -> Shown<'_> {
+        Shown::new(&self.scan.tree, self.selection.as_ref())
+    }
+
+    fn set_filter(&mut self, filter: Option<Filter>) {
+        self.filter = filter;
+        self.selection = filter.map(|filter| Selection::new(&self.scan.tree, filter));
+        self.changes += 1;
+    }
+
     /// Takes out what is no longer there.
     fn remove(&mut self, node: NodeId) {
         let Some(parent) = self.scan.tree.parent(node) else {
@@ -124,7 +140,7 @@ impl View {
         }
         self.selected = self.selected.filter(|id| !tree.contains(node, *id));
         self.open.retain(|id| !tree.contains(node, *id));
-        self.changes += 1;
+        self.set_filter(self.filter);
     }
 }
 
@@ -213,6 +229,8 @@ impl State {
                             open: HashSet::new(),
                             open_changes: 0,
                             changes: 0,
+                            filter: None,
+                            selection: None,
                         });
                     }
                     Err(ScanError::Cancelled) => {}
@@ -245,6 +263,11 @@ impl State {
                         view.open.insert(folder);
                     }
                     view.open_changes += 1;
+                }
+            }
+            Action::SetFilter(filter) => {
+                if let Some(view) = &mut self.view {
+                    view.set_filter(filter);
                 }
             }
             Action::CloseMessage => {
