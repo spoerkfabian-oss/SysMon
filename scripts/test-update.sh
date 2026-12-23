@@ -15,15 +15,17 @@ trap 'rm -rf "$work"' EXIT
 version() { dpkg-query --show --showformat='${Version}' sysmon-desktop; }
 program() { printf '#!/bin/sh\n%s\n' "$2" > "$work/$1"; chmod +x "$work/$1"; }
 fail() { echo "FAILED: $1" >&2; cat "$work/log" >&2; exit 1; }
-program allow "exec ${sudo[*]} \"\$@\" 2>> '$work/log'"
+# Fails if SysMon is still open.
+program allow "[ -e '$work/closed' ] || exit 99; shift
+exec ${sudo[*]} \"\$@\" 2>> '$work/log'"
 program cancel 'exit 126'
 program sysmon "echo \"\$2\" > '$work/result'"
 
 # update PKEXEC PACKAGE CHECKSUM RESULT VERSION: as the program does it.
 update() {
-    rm -f "$work/result"; : > "$work/log"
+    rm -f "$work/result" "$work/closed"; : > "$work/log"
     # The pipe ends after a moment, like when the old SysMon closes.
-    sleep 0.2 | /bin/sh -c "$(cat packaging/run-update)" sysmon-update \
+    { sleep 0.2; touch "$work/closed"; } | /bin/sh -c "$(cat packaging/run-update)" sysmon-update \
         "$work/$1" /opt/sysmon-desktop/install-update "$3" "$work/sysmon" 1<&0 0< "$2"
     [ "$(cat "$work/result")" = "$4" ] || fail "result $(cat "$work/result") instead of $4"
     [ "$(version)" = "$5" ] || fail "version $(version) instead of $5"

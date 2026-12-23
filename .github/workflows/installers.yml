@@ -95,6 +95,9 @@ jobs:
           newest="$(numbers | head -n 1)"
           latest=true
           if [ "${newest:-0}" -gt "$BUILD" ]; then latest=false; fi
+          # The tag marks the commit of this build, even if `main` has moved on.
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/build-$BUILD" -f sha="$GITHUB_SHA" \
+            > /dev/null || echo "::warning::no exact tag; the release marks the newest commit"
           # Stays invisible until both files are uploaded.
           gh release create "build-$BUILD" packages/* --target main --latest="$latest" \
             --title "SysMon build $BUILD" \

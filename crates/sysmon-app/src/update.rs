@@ -235,9 +235,13 @@ pub(crate) fn explain_result(code: i32) -> Result<&'static str, String> {
     match code {
         0 => Ok("SysMon was updated."),
         126 => Err("The update was not installed, because the password was not entered.".into()),
+        127 => Err("The update was not installed, because Linux did not allow it.".into()),
+        3..=5 => Err(format!(
+            "The update was not installed, because the package was refused (error {code})."
+        )),
         _ => Err(format!(
-            "The update could not be installed (error {code}). SysMon still works as before. \
-             Please try again later."
+            "The update could not be installed (error {code}). Please download the .deb package \
+             from SysMon's page on GitHub and open it; that also shows the reason."
         )),
     }
 }
@@ -419,7 +423,6 @@ mod tests {
             sha256: DIGEST.into(),
         };
         let waiting = install_with(package, [&pkexec, Path::new("/x/install"), &sysmon]).unwrap();
-        assert!(!dir.join("asked").exists(), "waits for the end of SysMon");
         drop(waiting);
         let started = fs::read_to_string(started).unwrap();
         (fs::read_to_string(dir.join("asked")).unwrap(), started)
@@ -428,7 +431,10 @@ mod tests {
     #[test]
     fn the_script_installs_and_starts_the_program_again() {
         let (asked, started) = run_script(0);
-        assert_eq!(asked, format!("/x/install {DIGEST}\nabc"));
+        assert_eq!(
+            asked,
+            format!("--disable-internal-agent /x/install {DIGEST}\nabc")
+        );
         assert_eq!(started, "--update-result 0\n");
     }
 
@@ -436,7 +442,9 @@ mod tests {
     fn a_failure_is_reported_to_the_new_program() {
         assert_eq!(run_script(126).1, "--update-result 126\n");
         assert!(explain_result(126).unwrap_err().contains("password"));
-        assert!(explain_result(5).unwrap_err().contains("error 5"));
+        assert!(explain_result(127).unwrap_err().contains("did not allow"));
+        assert!(explain_result(5).unwrap_err().contains("refused (error 5)"));
+        assert!(explain_result(100).unwrap_err().contains("open it"));
         assert!(explain_result(0).is_ok());
     }
 }

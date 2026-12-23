@@ -45,6 +45,6 @@ A phase starts only when every box of the phase before it is ticked.
 As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 - [x] `.deb` and `.tar.gz` with menu entry, icon and AppStream `metainfo.xml`
 - [x] Workflow "Installers": running build number (`build-<n>`), five newest releases are kept
-- [x] Self-updater with SHA-256 check and private work folder
+- [x] Self-updater with SHA-256 check and a download that no other user can reach
 - [x] Failed updates are reported once at the next start
 - [x] Update played through once in a container with a fake `pkexec`
