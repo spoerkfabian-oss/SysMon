@@ -1,0 +1,33 @@
+# Notes
+
+## Owner decisions
+- 2026-12-23: SysMon is a Linux app (Zorin OS, Ubuntu, Debian) in Rust with two tabs: disk space
+  (like WizTree) and hardware monitor (like HWMonitor). This replaces the earlier idea of the same
+  day with Windows, overlay, terminal view and web dashboard.
+- 2026-12-23: Packages are `.deb` and `.tar.gz`, with a self-updater as in the guide, section 7.
+- 2026-12-23: Answers in German, code and docs in English.
+
+## Decisions by Claude
+- 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
+- 2026-12-23: `Projekt-Leitfaden.md`, agents and skills are copies from the owner's Timesaver project.
+- 2026-12-23: Folder sizes use the space really taken on disk (blocks × 512), like `du`.
+- 2026-12-23: The user interface is in German, because the owner and the examples in the task are.
+- 2026-12-23: Sizes are shown in steps of 1024 (1 GB = 1024 MB), like WizTree.
+- 2026-12-23: The scanner stays on one file system, so `/proc`, network and USB drives are not
+  counted when `/` is scanned. Each drive can be scanned on its own.
+- 2026-12-23: NVIDIA laptop cards that sleep are not asked for values, because that wakes them up.
+
+## Open questions for the owner
+- Licence: none chosen yet. Needed before the first public package (phase 4).
+
+## Phase log
+- 2026-12-23, phase 0: workspace, docs, agents, CI.
+- 2026-12-23, phase 1: scanner, treemap, sensor reader, window with both tabs, screenshot mode.
+  Measured: `/usr` with 96,000 entries in 0.05 s on 4 cores (files already in the memory cache); the
+  sum equals `du`.
+
+## Known issues
+- The build machine has no temperature sensors, fans, battery or graphics card. These parts are
+  tested only with made-up files in the documented format, not on real hardware yet.
+- btrfs snapshots may count shared data several times.
+- AMD and Intel graphics cards show only what their sensors tell; load and memory follow in phase 3.

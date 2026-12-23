@@ -1,0 +1,471 @@
+//! Reads folders on all processor cores at the same time.
+
+use std::collections::HashSet;
+use std::fs::{DirEntry, Metadata};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use rayon::Scope;
+
+use crate::mounts::Mounts;
+use crate::tree::{Entry, Kind, NodeId, Tree, id};
+
+/// `st_blocks` always counts blocks of this size, whatever the file system uses.
+const BLOCK: u64 = 512;
+/// Folder scans mostly wait for the disk, so a few more threads than cores help on small machines.
+const MIN_THREADS: usize = 4;
+
+/// Why a scan gave no result.
+#[derive(Debug, thiserror::Error)]
+pub enum ScanError {
+    /// The folder to scan cannot be opened.
+    #[error("cannot open {path}: {source}")]
+    Root {
+        /// The folder.
+        path: PathBuf,
+        /// What the system says.
+        source: io::Error,
+    },
+    /// [`ScanHandle::cancel`] was called.
+    #[error("the scan was cancelled")]
+    Cancelled,
+    /// More than four billion files.
+    #[error("too many files; choose a smaller folder")]
+    TooManyFiles,
+    /// The scanner itself failed.
+    #[error("the scanner stopped unexpectedly; please try again")]
+    Broken,
+}
+
+/// How far a scan is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// Files found so far.
+    pub files: u64,
+    /// Folders found so far.
+    pub folders: u64,
+    /// Bytes on the disk so far. Files with several names may still count more than once.
+    pub bytes: u64,
+    /// Folders and files that could not be read.
+    pub unreadable: u64,
+}
+
+/// A finished scan.
+pub struct ScanResult {
+    /// Everything that was found.
+    pub tree: Tree,
+    /// The final numbers.
+    pub progress: Progress,
+}
+
+#[derive(Default)]
+struct Counters {
+    files: AtomicU64,
+    folders: AtomicU64,
+    bytes: AtomicU64,
+    unreadable: AtomicU64,
+    cancelled: AtomicBool,
+}
+
+impl Counters {
+    fn progress(&self) -> Progress {
+        Progress {
+            files: self.files.load(Relaxed),
+            folders: self.folders.load(Relaxed),
+            bytes: self.bytes.load(Relaxed),
+            unreadable: self.unreadable.load(Relaxed),
+        }
+    }
+
+    fn failed(&self, error: &io::Error) {
+        // Files may disappear during the scan; that is no problem.
+        if error.kind() != ErrorKind::NotFound {
+            self.unreadable.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+/// A running scan. Dropping it cancels the scan.
+pub struct ScanHandle {
+    counters: Arc<Counters>,
+    result: Receiver<Result<ScanResult, ScanError>>,
+}
+
+impl ScanHandle {
+    /// How far the scan is.
+    pub fn progress(&self) -> Progress {
+        self.counters.progress()
+    }
+
+    /// Asks the scan to stop. Returns at once.
+    pub fn cancel(&self) {
+        self.counters.cancelled.store(true, Relaxed);
+    }
+
+    /// The result, once it is there. Gives it only once.
+    pub fn try_result(&self) -> Option<Result<ScanResult, ScanError>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(ScanError::Broken)),
+        }
+    }
+
+    /// Waits for the result.
+    pub fn wait(&self) -> Result<ScanResult, ScanError> {
+        self.result.recv().unwrap_or(Err(ScanError::Broken))
+    }
+}
+
+impl Drop for ScanHandle {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Starts to scan a folder in the background.
+///
+/// Symbolic links and other mounted file systems are listed, but not entered.
+pub fn start(root: PathBuf) -> ScanHandle {
+    let counters = Arc::new(Counters::default());
+    let (sender, result) = channel();
+    let shared = Arc::clone(&counters);
+    std::thread::spawn(move || {
+        let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+        // Nobody listens any more after a cancel.
+        let _ = sender.send(run(&root, &Mounts::parse(&mounts), &shared));
+    });
+    ScanHandle { counters, result }
+}
+
+struct Scan<'a> {
+    counters: &'a Counters,
+    tree: Mutex<Tree>,
+    /// Files with several names: device, number and node.
+    links: Mutex<Vec<(u64, u64, NodeId)>>,
+    /// Folders that belong to another file system.
+    foreign: HashSet<PathBuf>,
+    /// On btrfs, parts of the same file system have different device numbers.
+    any_device: bool,
+    full: AtomicBool,
+}
+
+fn run(root: &Path, mounts: &Mounts, counters: &Counters) -> Result<ScanResult, ScanError> {
+    let root_error = |source| ScanError::Root {
+        path: root.to_path_buf(),
+        source,
+    };
+    let path = root.canonicalize().map_err(root_error)?;
+    let metadata = path.metadata().map_err(root_error)?;
+    // Gives a clear error for files and for folders without permission.
+    std::fs::read_dir(&path).map_err(root_error)?;
+
+    let scan = Scan {
+        counters,
+        tree: Mutex::new(Tree::new(path.clone(), metadata.blocks() * BLOCK)),
+        links: Mutex::default(),
+        foreign: mounts.below(&path),
+        any_device: mounts.file_system(&path) == Some("btrfs"),
+        full: AtomicBool::new(false),
+    };
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(cores.max(MIN_THREADS))
+        .build()
+        .map_err(|_| ScanError::Broken)?;
+    pool.scope(|scope| scan.folder(scope, path, Tree::ROOT, metadata.dev()));
+
+    if counters.cancelled.load(Relaxed) {
+        return Err(ScanError::Cancelled);
+    }
+    if scan.full.load(Relaxed) {
+        return Err(ScanError::TooManyFiles);
+    }
+    let mut tree = scan
+        .tree
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    let links = scan
+        .links
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    count_links_once(&mut tree, links);
+    tree.finish();
+    Ok(ScanResult {
+        tree,
+        progress: counters.progress(),
+    })
+}
+
+/// A file with several names takes up its space only once. The first path in the alphabet gets
+/// the size, so that every scan gives the same result.
+fn count_links_once(tree: &mut Tree, mut links: Vec<(u64, u64, NodeId)>) {
+    links.sort_unstable();
+    for names in links.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        let mut nodes: Vec<_> = names.iter().map(|(_, _, node)| *node).collect();
+        if nodes.len() > 1 {
+            nodes.sort_by_cached_key(|node| tree.path(*node));
+        }
+        for node in nodes.into_iter().skip(1) {
+            tree.clear_size(node);
+        }
+    }
+}
+
+impl Scan<'_> {
+    fn stopped(&self) -> bool {
+        self.counters.cancelled.load(Relaxed) || self.full.load(Relaxed)
+    }
+
+    /// Reads one folder and queues the folders in it.
+    fn folder<'s>(&'s self, scope: &Scope<'s>, path: PathBuf, node: NodeId, device: u64) {
+        if self.stopped() {
+            return;
+        }
+        let content = match std::fs::read_dir(&path) {
+            Ok(content) => content,
+            Err(error) => return self.counters.failed(&error),
+        };
+        let mut entries = Vec::new();
+        // Positions in `entries` with what must happen next.
+        let mut folders = Vec::new();
+        let mut links = Vec::new();
+        for entry in content {
+            if self.stopped() {
+                return;
+            }
+            let read = entry.and_then(|entry| self.entry(&path, &entry, device));
+            let (entry, next) = match read {
+                Ok(read) => read,
+                Err(error) => {
+                    self.counters.failed(&error);
+                    continue;
+                }
+            };
+            let counter = match entry.kind {
+                Kind::Folder => &self.counters.folders,
+                Kind::File | Kind::Other => &self.counters.files,
+            };
+            counter.fetch_add(1, Relaxed);
+            self.counters.bytes.fetch_add(entry.size, Relaxed);
+            match next {
+                Next::Enter { device } => folders.push((entries.len(), device)),
+                Next::Link { device, inode } => links.push((entries.len(), device, inode)),
+                Next::Nothing => {}
+            }
+            entries.push(entry);
+        }
+        let names: Vec<_> = folders
+            .iter()
+            .map(|(position, _)| path.join(&entries[*position].name))
+            .collect();
+        let added = lock(&self.tree).add_children(node, entries);
+        let Some(added) = added else {
+            self.full.store(true, Relaxed);
+            return;
+        };
+        // Fits: all positions are inside `added`.
+        let node_at = |position: usize| id(added.start + position as u32);
+        if !links.is_empty() {
+            let links = links.into_iter();
+            lock(&self.links).extend(links.map(|(at, device, inode)| (device, inode, node_at(at))));
+        }
+        for (path, (position, device)) in names.into_iter().zip(folders) {
+            let node = node_at(position);
+            scope.spawn(move |scope| self.folder(scope, path, node, device));
+        }
+    }
+
+    fn entry(&self, folder: &Path, entry: &DirEntry, device: u64) -> io::Result<(Entry, Next)> {
+        let name = entry.file_name();
+        if entry.file_type()?.is_dir() {
+            // Even asking a dead network drive for its size could hang, so check this first.
+            if !self.foreign.is_empty() && self.foreign.contains(&folder.join(&name)) {
+                let entry = Entry {
+                    name,
+                    kind: Kind::Folder,
+                    size: 0,
+                };
+                return Ok((entry, Next::Nothing));
+            }
+        }
+        // Does not follow symbolic links.
+        Ok(self.classify(name, &entry.metadata()?, device))
+    }
+
+    fn classify(&self, name: std::ffi::OsString, data: &Metadata, device: u64) -> (Entry, Next) {
+        let mut size = data.blocks().saturating_mul(BLOCK);
+        let (kind, next) = if data.is_dir() {
+            if data.dev() == device || self.any_device {
+                (Kind::Folder, Next::Enter { device: data.dev() })
+            } else {
+                size = 0;
+                (Kind::Folder, Next::Nothing)
+            }
+        } else {
+            let next = if data.nlink() > 1 {
+                Next::Link {
+                    device: data.dev(),
+                    inode: data.ino(),
+                }
+            } else {
+                Next::Nothing
+            };
+            let kind = if data.is_file() {
+                Kind::File
+            } else {
+                Kind::Other
+            };
+            (kind, next)
+        };
+        (Entry { name, kind, size }, next)
+    }
+}
+
+/// What to do with an entry after its folder is stored.
+enum Next {
+    Enter { device: u64 },
+    Link { device: u64, inode: u64 },
+    Nothing,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    fn scan(root: &Path, mounts: &Mounts) -> ScanResult {
+        run(root, mounts, &Counters::default()).unwrap()
+    }
+
+    fn find(tree: &Tree, path: &Path) -> NodeId {
+        let mut node = Tree::ROOT;
+        for part in path {
+            let children = tree.children(node);
+            node = *children
+                .iter()
+                .find(|child| tree.name(**child) == part)
+                .unwrap();
+        }
+        node
+    }
+
+    fn blocks(path: &Path) -> u64 {
+        fs::symlink_metadata(path).unwrap().blocks() * 512
+    }
+
+    #[test]
+    fn finds_everything_and_sums_the_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        fs::write(dir.path().join("a/b/big"), vec![1; 300_000]).unwrap();
+        fs::write(dir.path().join("small"), "x").unwrap();
+        let result = scan(dir.path(), &Mounts::default());
+        let progress = result.progress;
+        assert_eq!((progress.files, progress.folders), (2, 2));
+        assert_eq!(result.tree.len(), 5);
+        let paths = ["", "a", "a/b", "a/b/big", "small"];
+        let sum: u64 = paths
+            .iter()
+            .map(|path| blocks(&dir.path().join(path)))
+            .sum();
+        assert_eq!(result.tree.size(Tree::ROOT), sum);
+        assert!(result.tree.size(find(&result.tree, Path::new("a/b/big"))) >= 300_000);
+    }
+
+    #[test]
+    fn a_file_with_holes_counts_only_what_is_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = fs::File::create(dir.path().join("holes")).unwrap();
+        file.set_len(1 << 30).unwrap();
+        let result = scan(dir.path(), &Mounts::default());
+        assert!(result.tree.size(Tree::ROOT) < 1 << 20);
+    }
+
+    #[test]
+    fn a_file_with_two_names_counts_once_at_the_first_path() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("z")).unwrap();
+        fs::write(dir.path().join("z/one"), vec![1; 100_000]).unwrap();
+        fs::hard_link(dir.path().join("z/one"), dir.path().join("a")).unwrap();
+        let tree = scan(dir.path(), &Mounts::default()).tree;
+        assert_eq!(tree.size(find(&tree, Path::new("z/one"))), 0);
+        assert!(tree.size(find(&tree, Path::new("a"))) >= 100_000);
+    }
+
+    #[test]
+    fn links_are_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        symlink(dir.path(), dir.path().join("loop")).unwrap();
+        let tree = scan(dir.path(), &Mounts::default()).tree;
+        assert_eq!(tree.len(), 2);
+        assert_eq!(tree.kind(find(&tree, Path::new("loop"))), Kind::Other);
+    }
+
+    #[test]
+    fn other_file_systems_are_listed_but_not_entered() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("usb")).unwrap();
+        fs::write(root.join("usb/file"), "x").unwrap();
+        let line = format!(
+            "1 2 8:1 / {} rw - vfat /dev/sdb1 rw",
+            root.join("usb").display()
+        );
+        let result = scan(&root, &Mounts::parse(line.as_bytes()));
+        assert_eq!(result.tree.len(), 2);
+        assert_eq!(result.tree.size(find(&result.tree, Path::new("usb"))), 0);
+    }
+
+    #[test]
+    fn problems_are_counted_but_vanished_files_are_not() {
+        let counters = Counters::default();
+        counters.failed(&ErrorKind::NotFound.into());
+        counters.failed(&ErrorKind::PermissionDenied.into());
+        assert_eq!(counters.progress().unreadable, 1);
+    }
+
+    #[test]
+    fn a_cancelled_scan_gives_no_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let counters = Counters::default();
+        counters.cancelled.store(true, Relaxed);
+        let result = run(dir.path(), &Mounts::default(), &counters);
+        assert!(matches!(result, Err(ScanError::Cancelled)));
+    }
+
+    #[test]
+    fn a_missing_folder_or_a_file_gives_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, "x").unwrap();
+        for path in [dir.path().join("missing"), file] {
+            assert!(matches!(start(path).wait(), Err(ScanError::Root { .. })));
+        }
+    }
+
+    /// `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn speed() {
+        let root = std::env::var("SCAN").unwrap_or_else(|_| "/usr".into());
+        let before = std::time::Instant::now();
+        let result = start(root.into()).wait().unwrap();
+        let bytes = result.tree.size(Tree::ROOT);
+        println!(
+            "{:?}, {bytes} bytes, {:?}",
+            before.elapsed(),
+            result.progress
+        );
+    }
+}

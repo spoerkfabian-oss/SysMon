@@ -1,0 +1,48 @@
+# Architecture
+
+```
+sysmon-scan     sysmon-sensors      (no UI, do not know each other)
+        \          /
+         sysmon-app                 (window, connects everything)
+```
+
+## sysmon-scan
+| Module | Job |
+|---|---|
+| `scan` | Reads folders in parallel. `start(path)` returns a `ScanHandle` with progress, cancel and result |
+| `tree` | `Tree`: all files in one flat list. Parents come before children, children lie next to each other |
+| `mounts` | Parses `/proc/self/mountinfo` to stay on one file system |
+| `treemap` | `layout`: sizes to rectangles. `cells`: the nested picture of a folder |
+| `category` | File type from the extension |
+
+## sysmon-sensors
+| Module | Job |
+|---|---|
+| `parse` | Pure functions: text of system files to numbers |
+| `reader` | `Reader::sample(now)`: finds and reads everything below `Roots` (`/proc`, `/sys`) |
+| `nvidia` | `NvidiaWatcher`: runs `nvidia-smi` on its own thread with a timeout |
+| `snapshot` | The data types |
+
+## sysmon-app
+| Module | Job |
+|---|---|
+| `state` | `State` and `Action`; `State::apply` is the only place that changes the state |
+| `app` | Runs effects (start and cancel scans), takes news from the threads |
+| `ui` | Draws the state and returns actions |
+| `monitor` | Thread that reads the sensors once per second |
+| `headless`, `raster` | The program without a screen, for tests and screenshots |
+| `cli`, `window`, `format` | Command line, real window, German numbers |
+
+## Data flow
+Click or news from a thread → `Action` → `State::apply` → maybe an `Effect` (start or cancel a scan)
+→ next frame draws the new state.
+
+## Rules
+1. `sysmon-scan` and `sysmon-sensors` never depend on `sysmon-app` or `egui`.
+2. The UI never changes data; it returns `Action`s. Only `ui::Cache` (finished pictures) lives there.
+3. Every scan has a `Generation`. Results of older scans are ignored.
+4. The scanner does not enter mount points below the root or folders on another device. On btrfs it
+   enters subvolumes, which have their own device number.
+5. A file with several names (hard links) counts once, at the first path in the alphabet.
+6. A sensor is named by its device path, chip and channel, never by `hwmonN`, which can change.
+7. Loads and speeds need two samples. The first sample has none (`None`, shown as "–").

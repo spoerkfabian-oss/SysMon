@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["crates/README.md"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[workspace.dependencies]
+sysmon-scan = { path = "crates/sysmon-scan" }
+sysmon-sensors = { path = "crates/sysmon-sensors" }
+anyhow = "1.0"
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
+png = "0.18"
+rayon = "1.11"
+tempfile = "3"
+thiserror = "2.0"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+# Without this, debug builds of the window are too slow to use.
+[profile.dev.package]
+ecolor.opt-level = 2
+egui.opt-level = 2
+emath.opt-level = 2
+epaint.opt-level = 2
+sysmon-app.opt-level = 1
+
+[profile.release]
+lto = "thin"
+strip = true

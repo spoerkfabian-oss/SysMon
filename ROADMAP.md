@@ -1,0 +1,49 @@
+# Roadmap
+
+| Phase | Content | Status |
+|---|---|---|
+| 0 | Project setup | done |
+| 1 | Core scanner, sensor reader, basic window with both tabs | done |
+| 2 | Disk space tab complete | open |
+| 3 | Hardware tab complete | open |
+| 4 | Packages and automatic updates | open |
+
+A phase starts only when every box of the phase before it is ticked.
+
+## Phase 0 – Project setup
+- [x] Pinned Rust version, Cargo workspace, project docs, agents and skills
+- [x] CI runs formatter, linter and tests on every push
+
+## Phase 1 – Core scanner, sensor reader, basic window
+- [x] Parallel folder scan with live progress and cancel; symbolic links and other file systems are not entered
+- [x] Hard-linked files count once; unreadable folders are counted, never a crash
+- [x] Treemap layout as a pure function; the areas match the sizes (tested)
+- [x] Parsers for `/proc/stat`, `/proc/meminfo`, `/proc/diskstats`, hwmon, thermal, battery and `nvidia-smi`, tested with realistic sample strings
+- [x] Sensor reader runs without root; missing sensors are left out
+- [x] Window with both tabs: scan a folder and see treemap and list; see live hardware values
+- [x] Screenshot mode, usable without a screen
+- [x] Headless UI tests cover tabs, scan, cancel and zoom
+
+## Phase 2 – Disk space tab complete
+- [ ] Expandable tree list next to the treemap, linked selection
+- [ ] Folder picker and list of drives
+- [ ] Right click: open in file manager, copy path, move to trash (only after a confirmation)
+- [ ] Filter by file type: videos, disk images, caches, Rust `target/` folders and more
+- [ ] Hints for unusually large folders
+- [ ] Speed measured on a folder with one million files
+
+## Phase 3 – Hardware tab complete
+- [ ] Graphs of the last 60 seconds for load, clock, temperature, memory, disk, network
+- [ ] Min / current / max for every sensor, with a reset button
+- [ ] Clear colour warning when something gets hot, based on the sensor's own limits
+- [ ] NVIDIA, AMD and Intel graphics: load, memory, temperature, power, as far as the driver tells
+- [ ] Fans, battery and power use
+- [ ] Checked on the owner's real computer
+
+## Phase 4 – Packages and automatic updates
+As in `Projekt-Leitfaden.md`, section 7, Linux part only.
+- [ ] `.deb` and `.tar.gz` with menu entry, icon and AppStream `metainfo.xml`
+- [ ] Workflow "Installers": running build number (`build-<n>`), five newest releases are kept
+- [ ] Self-updater with SHA-256 check and private work folder
+- [ ] Failed updates are reported once at the next start
+- [ ] Update played through once in a container with a fake `pkexec`

@@ -1,0 +1,30 @@
+# SysMon
+
+A fast system app for Linux (Zorin OS, Ubuntu, Debian) with two tabs:
+
+- **Speicherplatz** (disk space): scans a folder or the whole system and shows what fills it up, as
+  a list and as a treemap (coloured rectangles, the bigger the file, the bigger the rectangle).
+- **Hardware**: live load and clock of every processor core, memory, disks, temperatures with
+  minimum and maximum, fans, power, NVIDIA graphics cards and battery.
+
+SysMon needs no root rights. It only reads; it does not change or delete anything.
+The user interface is in German. Packages (`.deb`) follow in phase 4, see `ROADMAP.md`.
+
+## Use
+- Click "Persönlicher Ordner" or type a folder and click "Scannen". "Abbrechen" stops the scan.
+- Click a folder in the list or in the treemap to look inside. "Nach oben" or Backspace goes back.
+- Click "Hardware" for the live values. Yellow means warm, red means hot.
+
+## Build
+Needs Rust (<https://rustup.rs>) and a C compiler (`sudo apt install build-essential`).
+
+```bash
+cargo run --release
+```
+
+## For developers
+- All checks: `scripts/check.sh`
+- Screenshot without a screen: `cargo run -- --screenshot a.png --tab disk /usr`
+  (or `--tab hardware`; `--help` shows all options). It never overwrites a file.
+- Scan speed: `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
+- Structure: `ARCHITECTURE.md`. Plan: `ROADMAP.md`. Decisions: `NOTES.md`.

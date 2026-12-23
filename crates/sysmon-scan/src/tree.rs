@@ -1,0 +1,250 @@
+//! The result of a scan: all files and folders in one flat list.
+
+use std::ffi::{OsStr, OsString};
+use std::ops::Range;
+use std::path::PathBuf;
+
+/// Names one file or folder of a [`Tree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(u32);
+
+/// What a node is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A folder.
+    Folder,
+    /// A normal file.
+    File,
+    /// A symbolic link, socket or device.
+    Other,
+}
+
+/// A file or folder that the scanner has found.
+pub(crate) struct Entry {
+    pub(crate) name: OsString,
+    pub(crate) kind: Kind,
+    /// Bytes on the disk, without the content of a folder.
+    pub(crate) size: u64,
+}
+
+struct Node {
+    name: Box<OsStr>,
+    parent: u32,
+    first_child: u32,
+    children: u32,
+    kind: Kind,
+    /// First only the node itself, after `finish` with everything in it.
+    size: u64,
+    files: u32,
+}
+
+/// All files and folders below one folder.
+///
+/// Parents always come before their children, and the children of a folder are next to each
+/// other. So sums need no recursion, however deep the folders are.
+pub struct Tree {
+    path: PathBuf,
+    nodes: Vec<Node>,
+}
+
+impl Tree {
+    /// The folder where the scan started.
+    pub const ROOT: NodeId = NodeId(0);
+
+    pub(crate) fn new(path: PathBuf, size: u64) -> Self {
+        let name = path.clone().into_os_string().into_boxed_os_str();
+        let root = Node {
+            name,
+            parent: 0,
+            first_child: 0,
+            children: 0,
+            kind: Kind::Folder,
+            size,
+            files: 0,
+        };
+        Self {
+            path,
+            nodes: vec![root],
+        }
+    }
+
+    /// Adds the whole content of a folder. Returns the ids, in the order of `entries`, or `None`
+    /// if the tree is full. Must be called at most once for each folder.
+    pub(crate) fn add_children(
+        &mut self,
+        parent: NodeId,
+        entries: Vec<Entry>,
+    ) -> Option<Range<u32>> {
+        let start = u32::try_from(self.nodes.len()).ok()?;
+        let count = u32::try_from(entries.len()).ok()?;
+        let end = start.checked_add(count)?;
+        let folder = self.nodes.get_mut(parent.0 as usize)?;
+        folder.first_child = start;
+        folder.children = count;
+        self.nodes.extend(entries.into_iter().map(|entry| Node {
+            name: entry.name.into_boxed_os_str(),
+            parent: parent.0,
+            first_child: 0,
+            children: 0,
+            kind: entry.kind,
+            size: entry.size,
+            files: u32::from(entry.kind != Kind::Folder),
+        }));
+        Some(start..end)
+    }
+
+    /// Takes the size away from a file, because another name of it counts already.
+    pub(crate) fn clear_size(&mut self, id: NodeId) {
+        if let Some(node) = self.nodes.get_mut(id.0 as usize) {
+            node.size = 0;
+        }
+    }
+
+    /// Adds the sizes of all files to the folders around them. Call once, at the end.
+    pub(crate) fn finish(&mut self) {
+        for i in (1..self.nodes.len()).rev() {
+            let node = &self.nodes[i];
+            let (parent, size, files) = (node.parent, node.size, node.files);
+            let parent = &mut self.nodes[parent as usize];
+            parent.size = parent.size.saturating_add(size);
+            parent.files = parent.files.saturating_add(files);
+        }
+        self.nodes.shrink_to_fit();
+    }
+
+    // Ids only come from this tree, so they always exist.
+    fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id.0 as usize]
+    }
+
+    /// The name without the path. For the root, the whole path.
+    pub fn name(&self, id: NodeId) -> &OsStr {
+        &self.node(id).name
+    }
+
+    /// What the node is.
+    pub fn kind(&self, id: NodeId) -> Kind {
+        self.node(id).kind
+    }
+
+    /// Bytes on the disk, for a folder with everything in it.
+    pub fn size(&self, id: NodeId) -> u64 {
+        self.node(id).size
+    }
+
+    /// How many files are in it. A file counts as one.
+    pub fn files(&self, id: NodeId) -> u32 {
+        self.node(id).files
+    }
+
+    /// The folder around it, `None` for the root.
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        (id != Self::ROOT).then(|| NodeId(self.node(id).parent))
+    }
+
+    /// The content of a folder, the biggest first.
+    pub fn children(&self, id: NodeId) -> Vec<NodeId> {
+        let node = self.node(id);
+        let range = node.first_child..node.first_child + node.children;
+        let mut children: Vec<_> = range.map(NodeId).collect();
+        children.sort_by(|a, b| {
+            let by_size = self.size(*b).cmp(&self.size(*a));
+            by_size.then_with(|| self.name(*a).cmp(self.name(*b)))
+        });
+        children
+    }
+
+    /// The whole path.
+    pub fn path(&self, id: NodeId) -> PathBuf {
+        let mut names = Vec::new();
+        let mut current = id;
+        while let Some(parent) = self.parent(current) {
+            names.push(self.name(current));
+            current = parent;
+        }
+        let mut path = self.path.clone();
+        path.extend(names.into_iter().rev());
+        path
+    }
+
+    /// How many files and folders there are, with the root.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Never true, the root always exists.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
+/// The id for a number from [`Tree::add_children`].
+pub(crate) fn id(number: u32) -> NodeId {
+    NodeId(number)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::ffi::OsStringExt;
+
+    use super::*;
+
+    fn entry(name: &str, kind: Kind, size: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            kind,
+            size,
+        }
+    }
+
+    #[test]
+    fn folders_contain_the_sum_of_their_content() {
+        let mut tree = Tree::new("/data".into(), 1);
+        let entries = vec![
+            entry("small", Kind::File, 10),
+            entry("folder", Kind::Folder, 4),
+        ];
+        let top = tree.add_children(Tree::ROOT, entries).unwrap();
+        let folder = id(top.start + 1);
+        tree.add_children(
+            folder,
+            vec![entry("a", Kind::File, 100), entry("b", Kind::Other, 0)],
+        );
+        tree.finish();
+        assert_eq!(tree.size(Tree::ROOT), 115);
+        assert_eq!(tree.files(Tree::ROOT), 3);
+        assert_eq!(tree.size(folder), 104);
+        assert_eq!(tree.children(Tree::ROOT), [folder, id(top.start)]);
+        assert_eq!(tree.parent(folder), Some(Tree::ROOT));
+        assert_eq!(tree.parent(Tree::ROOT), None);
+    }
+
+    #[test]
+    fn very_deep_folders_do_not_overflow_the_stack() {
+        let mut tree = Tree::new("/".into(), 0);
+        let mut folder = Tree::ROOT;
+        for _ in 0..100_000 {
+            let added = tree.add_children(folder, vec![entry("d", Kind::Folder, 1)]);
+            folder = id(added.unwrap().start);
+        }
+        tree.finish();
+        assert_eq!(tree.size(Tree::ROOT), 100_000);
+        assert_eq!(tree.path(folder).components().count(), 100_001);
+    }
+
+    #[test]
+    fn names_that_are_no_valid_text_give_the_exact_path() {
+        let mut tree = Tree::new("/data".into(), 0);
+        let name = OsString::from_vec(b"\xff\xfe".to_vec());
+        let entries = vec![Entry {
+            name: name.clone(),
+            kind: Kind::File,
+            size: 1,
+        }];
+        let added = tree.add_children(Tree::ROOT, entries).unwrap();
+        assert_eq!(
+            tree.path(id(added.start)),
+            PathBuf::from("/data").join(name)
+        );
+    }
+}
