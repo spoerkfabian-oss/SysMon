@@ -8,7 +8,7 @@ use crate::format;
 use crate::state::{Action, HOT, Heat, State, sensor_heat};
 
 const ROW: f32 = 21.0;
-/// Width of the columns with numbers.
+/// Width of the columns with numbers, if there is room.
 const NUMBER: f32 = 92.0;
 const KINDS: [(SensorKind, &str); 5] = [
     (SensorKind::Temperature, "Temperatures"),
@@ -109,20 +109,21 @@ fn kinds(state: &State, sensors: &[&Sensor], ui: &mut Ui) {
 fn row(ui: &mut Ui, striped: bool, name: impl FnOnce(&mut Ui), numbers: [RichText; 3]) {
     // Very wide lines are hard to follow.
     let width = ui.available_width().min(720.0);
+    let number_width = NUMBER.min(width / 4.5);
     let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), egui::Sense::hover());
     if striped {
         ui.painter()
             .rect_filled(rect, 2.0, Color32::from_white_alpha(7));
     }
     let mut place = rect;
-    place.max.x = (rect.right() - 3.0 * NUMBER).max(rect.left());
+    place.max.x = (rect.right() - 3.0 * number_width).max(rect.left());
     let left = egui::UiBuilder::new()
         .max_rect(place)
         .layout(Layout::left_to_right(Align::Center));
     ui.scope_builder(left, name);
     for number in numbers {
         place.min.x = place.max.x;
-        place.max.x += NUMBER;
+        place.max.x += number_width;
         let right = egui::UiBuilder::new()
             .max_rect(place.shrink2(vec2(6.0, 0.0)))
             .layout(Layout::right_to_left(Align::Center));

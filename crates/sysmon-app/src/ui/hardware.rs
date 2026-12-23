@@ -411,12 +411,18 @@ impl View<'_> {
                 ("Logical processors", cpu.cores.len().to_string(), None),
             ],
         );
-        ui.columns(2, |columns| {
-            if let [left, right] = columns {
-                self.clock(left, SMALL, Series::CpuClock, ACCENT);
-                self.degrees(right, Series::CpuTemperature, ACCENT, heat);
-            }
-        });
+        // An empty graph would only show its scale, which looks like a value.
+        match (cpu_clock(cpu), temperature) {
+            (Some(_), Some(_)) => ui.columns(2, |columns| {
+                if let [left, right] = columns {
+                    self.clock(left, SMALL, Series::CpuClock, ACCENT);
+                    self.degrees(right, Series::CpuTemperature, ACCENT, heat);
+                }
+            }),
+            (Some(_), None) => self.clock(ui, SMALL, Series::CpuClock, ACCENT),
+            (None, Some(_)) => self.degrees(ui, Series::CpuTemperature, ACCENT, heat),
+            (None, None) => {}
+        }
         const WIDTH: f32 = 150.0;
         let count = ((ui.available_width() / WIDTH) as usize).clamp(1, 8);
         for cores in cpu.cores.chunks(count) {
@@ -585,20 +591,24 @@ const SECOND: Color32 = Color32::from_rgb(120, 170, 255);
 /// The upper edge of a clock graph is at least here, in MHz.
 const LEAST_CLOCK: f64 = 1000.0;
 
-/// Big values with their names above.
+/// Big values with their names above, in as many rows as needed.
 fn stats(ui: &mut Ui, values: &[(&str, String, Option<Color32>)]) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(26.0, 4.0);
-        for (name, value, color) in values {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.set_min_width(84.0);
-                ui.weak(*name);
-                let color = color.unwrap_or(ui.visuals().strong_text_color());
-                ui.label(RichText::new(value).size(19.0).color(color));
-            });
-        }
-    });
+    const WIDTH: f32 = 118.0;
+    let count = (ui.available_width() / WIDTH) as usize;
+    for values in values.chunks(count.max(1)) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (name, value, color) in values {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.set_width(WIDTH);
+                    ui.weak(*name);
+                    let color = color.unwrap_or(ui.visuals().strong_text_color());
+                    ui.label(RichText::new(value).size(19.0).color(color));
+                });
+            }
+        });
+    }
     ui.add_space(8.0);
 }
 

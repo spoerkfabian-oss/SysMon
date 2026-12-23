@@ -657,6 +657,21 @@ fn laptop(sys: &TempDir) -> Reader {
 }
 
 #[test]
+fn a_small_window_shows_all_values_and_no_empty_graphs() {
+    let mut program = Headless::new(vec2(640.0, 400.0), 1.0);
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.app.act(Action::Sample(busy_computer(1)));
+    program.wait();
+    let last = program.text("Logical processors").unwrap();
+    let first = program.text("Speed").unwrap();
+    assert!(last.x < 580.0 && last.y > first.y, "{last:?} {first:?}");
+    assert!(
+        !shows(&program, "100 °C"),
+        "this computer tells no temperature"
+    );
+}
+
+#[test]
 fn sensors_are_sorted_by_device() {
     let sys = tempfile::tempdir().unwrap();
     let mut program = program();
