@@ -62,6 +62,20 @@ pub struct ScanResult {
     pub progress: Progress,
 }
 
+impl ScanResult {
+    /// Takes out a file or folder that was moved away, so that no new scan is needed. All other
+    /// ids stay valid. Returns whether it was there.
+    pub fn remove(&mut self, id: NodeId) -> bool {
+        let Some(gone) = self.tree.remove(id) else {
+            return false;
+        };
+        let progress = &mut self.progress;
+        progress.files = progress.files.saturating_sub(gone.files);
+        progress.folders = progress.folders.saturating_sub(gone.folders);
+        true
+    }
+}
+
 #[derive(Default)]
 struct Counters {
     files: AtomicU64,
@@ -212,9 +226,7 @@ fn count_links_once(tree: &mut Tree, mut links: Vec<(u64, u64, NodeId)>) {
         let mut nodes: Vec<_> = names.iter().map(|(_, _, node)| *node).collect();
         if nodes.len() > 1 {
             nodes.sort_by_cached_key(|node| tree.path(*node));
-        }
-        for node in nodes.into_iter().skip(1) {
-            tree.clear_size(node);
+            tree.set_links(nodes);
         }
     }
 }
@@ -422,6 +434,84 @@ mod tests {
         let tree = scan(dir.path(), &Mounts::default()).tree;
         assert_eq!(tree.size(find(&tree, Path::new("z/one"))), 0);
         assert!(tree.size(find(&tree, Path::new("a"))) >= 100_000);
+    }
+
+    /// Everything that is visible of a scan, in the order of the list.
+    fn picture(result: &ScanResult) -> Vec<(PathBuf, u64, u32)> {
+        let tree = &result.tree;
+        let mut lines = Vec::new();
+        let mut open = vec![Tree::ROOT];
+        while let Some(node) = open.pop() {
+            lines.push((tree.path(node), tree.size(node), tree.files(node)));
+            open.extend(tree.children(node));
+        }
+        lines
+    }
+
+    #[test]
+    fn removing_gives_the_same_as_a_new_scan() {
+        let build = || {
+            let dir = tempfile::tempdir().unwrap();
+            let path = |name: &str| dir.path().join(name);
+            fs::create_dir_all(path("a/inner")).unwrap();
+            fs::create_dir_all(path("b/deep/deeper")).unwrap();
+            for (name, size) in [
+                ("a/linked", 300_000),
+                ("a/inner/x", 50_000),
+                ("b/deep/y", 90_000),
+                ("b/twice", 20_000),
+                ("z", 100_000),
+            ] {
+                fs::write(path(name), vec![1; size]).unwrap();
+            }
+            fs::hard_link(path("a/linked"), path("a/inner/again")).unwrap();
+            fs::hard_link(path("a/linked"), path("b/deep/deeper/again")).unwrap();
+            fs::hard_link(path("b/twice"), path("b/deep/twice")).unwrap();
+            dir
+        };
+        let names = [
+            "a",
+            "a/inner",
+            "a/inner/again",
+            "a/inner/x",
+            "a/linked",
+            "b",
+            "b/deep",
+            "b/deep/deeper",
+            "b/deep/twice",
+            "b/twice",
+            "z",
+        ];
+        for first in names {
+            for second in names {
+                let dir = build();
+                let mut result = scan(dir.path(), &Mounts::default());
+                for name in [first, second] {
+                    let path = dir.path().join(name);
+                    if !path.exists() {
+                        continue;
+                    }
+                    let node = find(&result.tree, Path::new(name));
+                    if path.is_dir() {
+                        fs::remove_dir_all(path).unwrap();
+                    } else {
+                        fs::remove_file(path).unwrap();
+                    }
+                    assert!(result.remove(node));
+                    assert!(!result.remove(node), "only once");
+                }
+                let fresh = scan(dir.path(), &Mounts::default());
+                assert_eq!(picture(&result), picture(&fresh), "{first}, {second}");
+                let counts = |p: Progress| (p.files, p.folders);
+                assert_eq!(counts(result.progress), counts(fresh.progress));
+            }
+        }
+    }
+
+    #[test]
+    fn the_root_cannot_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!scan(dir.path(), &Mounts::default()).remove(Tree::ROOT));
     }
 
     #[test]

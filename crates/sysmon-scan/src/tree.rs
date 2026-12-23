@@ -36,6 +36,7 @@ struct Node {
     children: u32,
     kind: Kind,
     unreadable: bool,
+    removed: bool,
     /// First only the node itself, after `finish` with everything in it.
     size: u64,
     files: u32,
@@ -57,6 +58,15 @@ pub struct Tree {
     nodes: Vec<Node>,
     /// The children of every folder at the same positions as in `nodes`, but the biggest first.
     sorted: Vec<NodeId>,
+    /// Files with several names. The first name has the size, the others have none.
+    links: Vec<Vec<NodeId>>,
+}
+
+/// How much [`Tree::remove`] has taken away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Removed {
+    pub(crate) files: u64,
+    pub(crate) folders: u64,
 }
 
 impl Tree {
@@ -72,6 +82,7 @@ impl Tree {
             children: 0,
             kind: Kind::Folder,
             unreadable: false,
+            removed: false,
             size,
             files: 0,
         };
@@ -79,6 +90,7 @@ impl Tree {
             path,
             nodes: vec![root],
             sorted: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -102,17 +114,19 @@ impl Tree {
             children: 0,
             kind: entry.kind,
             unreadable: false,
+            removed: false,
             size: entry.size,
             files: u32::from(matches!(entry.kind, Kind::File | Kind::Other)),
         }));
         Some(start..end)
     }
 
-    /// Takes the size away from a file, because another name of it counts already.
-    pub(crate) fn clear_size(&mut self, id: NodeId) {
-        if let Some(node) = self.nodes.get_mut(id.0 as usize) {
-            node.size = 0;
+    /// Counts a file with several names only once, at the first name.
+    pub(crate) fn set_links(&mut self, names: Vec<NodeId>) {
+        for id in names.iter().skip(1) {
+            self.nodes[id.0 as usize].size = 0;
         }
+        self.links.push(names);
     }
 
     /// Remembers that something in this folder could not be read.
@@ -135,11 +149,105 @@ impl Tree {
         let nodes = &self.nodes;
         self.sorted = (0..nodes.len() as u32).map(NodeId).collect();
         for folder in nodes.iter().filter(|node| node.children > 1) {
-            self.sorted[folder.range()].sort_unstable_by(|a, b| {
-                let (a, b) = (&nodes[a.0 as usize], &nodes[b.0 as usize]);
-                b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name))
-            });
+            sort(nodes, &mut self.sorted[folder.range()]);
         }
+    }
+
+    /// Takes out a file or folder that is no longer there. All other ids stay valid.
+    /// `None` for the root and for what is already gone.
+    pub(crate) fn remove(&mut self, id: NodeId) -> Option<Removed> {
+        let parent = self.parent(id)?;
+        if self.removed(id) {
+            return None;
+        }
+        let mut gone = Removed {
+            files: self.files(id).into(),
+            folders: 0,
+        };
+        let mut open = vec![id];
+        while let Some(id) = open.pop() {
+            let folder = matches!(self.kind(id), Kind::Folder | Kind::Foreign);
+            gone.folders += u64::from(folder);
+            open.extend(self.children(id));
+        }
+        self.move_links_out_of(id);
+
+        let (size, files) = (self.size(id), self.files(id));
+        let range = self.node(parent).range();
+        let place = self.sorted[range.clone()].iter().position(|c| *c == id)?;
+        // The last place no longer belongs to the folder.
+        self.sorted[range].get_mut(place..)?.rotate_left(1);
+        self.nodes[parent.0 as usize].children -= 1;
+        self.nodes[id.0 as usize].removed = true;
+        self.change_sizes_around(id, |node| {
+            node.size = node.size.saturating_sub(size);
+            node.files = node.files.saturating_sub(files);
+        });
+        Some(gone)
+    }
+
+    /// If a name with the size of a file is inside of `gone`, another name gets the size.
+    fn move_links_out_of(&mut self, gone: NodeId) {
+        let mut links = std::mem::take(&mut self.links);
+        for names in &mut links {
+            let Some(first) = names.first().copied() else {
+                continue;
+            };
+            names.retain(|name| !self.contains(gone, *name));
+            let Some(next) = names.first().copied().filter(|next| *next != first) else {
+                continue;
+            };
+            let size = self.size(first);
+            for (name, sign) in [(first, false), (next, true)] {
+                let change = |node: &mut Node| {
+                    node.size = if sign {
+                        node.size.saturating_add(size)
+                    } else {
+                        node.size.saturating_sub(size)
+                    };
+                };
+                change(&mut self.nodes[name.0 as usize]);
+                self.change_sizes_around(name, change);
+            }
+        }
+        links.retain(|names| names.len() > 1);
+        self.links = links;
+    }
+
+    /// Changes all folders around a node and sorts them again.
+    fn change_sizes_around(&mut self, id: NodeId, change: impl Fn(&mut Node)) {
+        let mut current = id;
+        while let Some(parent) = self.parent(current) {
+            change(&mut self.nodes[parent.0 as usize]);
+            let range = self.node(parent).range();
+            sort(&self.nodes, &mut self.sorted[range]);
+            current = parent;
+        }
+    }
+
+    /// Whether `id` is `folder` itself or somewhere inside it.
+    pub fn contains(&self, folder: NodeId, id: NodeId) -> bool {
+        // Parents have smaller numbers than their content.
+        let mut current = id;
+        while current > folder {
+            match self.parent(current) {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        current == folder
+    }
+
+    /// Whether it was taken out, alone or together with a folder around it.
+    pub fn removed(&self, id: NodeId) -> bool {
+        let mut current = Some(id);
+        while let Some(id) = current {
+            if self.node(id).removed {
+                return true;
+            }
+            current = self.parent(id);
+        }
+        false
     }
 
     // Ids only come from this tree, so they always exist.
@@ -204,6 +312,14 @@ impl Tree {
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
+}
+
+/// The biggest first.
+fn sort(nodes: &[Node], ids: &mut [NodeId]) {
+    ids.sort_unstable_by(|a, b| {
+        let (a, b) = (&nodes[a.0 as usize], &nodes[b.0 as usize]);
+        b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name))
+    });
 }
 
 /// The id for a number from [`Tree::add_children`].
