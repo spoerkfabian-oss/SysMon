@@ -38,6 +38,8 @@
   sum equals `du`.
 
 ## Known issues
+- The folder window comes from the system (desktop portal, else `zenity`). The build machine has
+  neither, so it is not tested with a real desktop yet. Without both, the button does nothing.
 - The build machine has no temperature sensors, fans, battery or graphics card. These parts are
   tested only with made-up files in the documented format, not on real hardware yet.
 - btrfs snapshots may count shared data several times.

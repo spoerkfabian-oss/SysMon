@@ -5,6 +5,7 @@ mod cli;
 mod format;
 mod headless;
 mod monitor;
+mod picker;
 mod raster;
 mod state;
 mod ui;

@@ -26,7 +26,8 @@ A phase starts only when every box of the phase before it is ticked.
 
 ## Phase 2 – Disk space tab complete
 - [x] Expandable tree list next to the treemap, linked selection
-- [ ] Folder picker and list of drives
+- [x] Folder picker
+- [ ] List of drives
 - [ ] Right click: open in file manager, copy path, move to trash (only after a confirmation)
 - [ ] Filter by file type: videos, disk images, caches, Rust `target/` folders and more
 - [ ] Hints for unusually large folders

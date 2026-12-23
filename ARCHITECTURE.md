@@ -29,6 +29,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `state` | `State` and `Action`; `State::apply` is the only place that changes the state |
 | `app` | Runs effects (start and cancel scans), takes news from the threads |
 | `ui` | Draws the state and returns actions |
+| `picker` | The system's window for choosing a folder, on its own thread |
 | `monitor` | Thread that reads the sensors once per second |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
 | `cli`, `window`, `format` | Command line, real window, German numbers |

@@ -1,12 +1,13 @@
 //! Connects the state with the window, the scanner and the sensors.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use sysmon_scan::ScanHandle;
 use sysmon_sensors::Snapshot;
 
+use crate::picker;
 use crate::state::{Action, Effect, Generation, State};
 use crate::ui::{self, Cache};
 
@@ -18,6 +19,9 @@ pub(crate) struct App {
     cache: Cache,
     scan: Option<(Generation, ScanHandle)>,
     samples: Option<Receiver<Snapshot>>,
+    /// The open window for choosing a folder.
+    picker: Option<Receiver<Option<PathBuf>>>,
+    ctx: egui::Context,
 }
 
 impl App {
@@ -29,6 +33,8 @@ impl App {
             cache: Cache::default(),
             scan: None,
             samples: None,
+            picker: None,
+            ctx: ctx.clone(),
         }
     }
 
@@ -61,17 +67,34 @@ impl App {
     }
 
     fn run(&mut self, effect: Effect) {
-        // Dropping the handle of an old scan cancels it.
-        self.scan = match effect {
-            Effect::StartScan(generation, path) => Some((generation, sysmon_scan::start(path))),
-            Effect::CancelScan => None,
-        };
+        match effect {
+            // Dropping the handle of an old scan cancels it.
+            Effect::StartScan(generation, path) => {
+                self.scan = Some((generation, sysmon_scan::start(path)));
+            }
+            Effect::CancelScan => self.scan = None,
+            Effect::PickFolder => {
+                // Only one window at a time.
+                if self.picker.is_none() {
+                    self.picker = Some(picker::open(self.ctx.clone()));
+                }
+            }
+        }
     }
 
     /// Takes over what the background threads have found out.
     pub(crate) fn news(&mut self) {
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
             self.act(Action::Sample(sample));
+        }
+        match self.picker.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => {}
+            Some(answer) => {
+                self.picker = None;
+                if let Ok(Some(folder)) = answer {
+                    self.act(Action::FolderPicked(folder));
+                }
+            }
         }
         let Some((generation, scan)) = &self.scan else {
             return;
@@ -96,6 +119,30 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_folder_is_scanned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(&egui::Context::default());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.picker = Some(receiver);
+        app.news();
+        assert!(app.picker.is_some(), "still open");
+        sender.send(Some(dir.path().into())).unwrap();
+        app.news();
+        assert!(app.picker.is_none() && app.scan.is_some());
+        assert_eq!(app.state.path, dir.path().to_string_lossy());
+    }
+
+    #[test]
+    fn closing_the_folder_window_changes_nothing() {
+        let mut app = App::new(&egui::Context::default());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.picker = Some(receiver);
+        sender.send(None).unwrap();
+        app.news();
+        assert!(app.picker.is_none() && app.scan.is_none());
+    }
 
     #[test]
     fn cancelling_drops_the_running_scan() {

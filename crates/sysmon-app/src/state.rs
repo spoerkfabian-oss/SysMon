@@ -23,6 +23,10 @@ pub(crate) enum Action {
     SetPath(String),
     /// Scans the folder in the path field.
     StartScan,
+    /// Opens the system's window for choosing a folder.
+    PickFolder,
+    /// The user has chosen this folder in that window.
+    FolderPicked(PathBuf),
     CancelScan,
     ScanProgress(Progress),
     ScanFinished(Generation, Result<ScanResult, ScanError>),
@@ -42,6 +46,7 @@ pub(crate) enum Action {
 pub(crate) enum Effect {
     StartScan(Generation, PathBuf),
     CancelScan,
+    PickFolder,
 }
 
 /// A finished scan and which part of it is shown.
@@ -108,6 +113,8 @@ impl State {
                 let path = self.typed_path();
                 return Some(self.start_scan(path));
             }
+            Action::PickFolder => return Some(Effect::PickFolder),
+            Action::FolderPicked(path) => return Some(self.start_scan(path)),
             Action::CancelScan => {
                 self.scanning = None;
                 // An answer that is already on its way is out of date now.

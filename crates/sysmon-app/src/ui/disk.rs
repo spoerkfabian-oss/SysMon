@@ -96,7 +96,7 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.label("Ordner:");
         let mut path = state.path.clone();
-        let width = (ui.available_width() - 420.0).max(120.0);
+        let width = (ui.available_width() - 480.0).max(80.0);
         let field = ui.add(TextEdit::singleline(&mut path).desired_width(width));
         if field.changed() {
             actions.push(Action::SetPath(path));
@@ -110,6 +110,9 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             let scan = egui::Button::new(RichText::new("Scannen").color(Color32::WHITE));
             if ui.add(scan.fill(ACCENT.gamma_multiply(0.7))).clicked() || enter {
                 actions.push(Action::StartScan);
+            }
+            if ui.button("Ordner wählen …").clicked() {
+                actions.push(Action::PickFolder);
             }
             let mut shortcut = |text: &str, path: &str| {
                 if ui.button(text).clicked() {
