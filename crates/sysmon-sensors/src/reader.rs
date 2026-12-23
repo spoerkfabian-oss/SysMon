@@ -34,12 +34,21 @@ struct Counters {
     disks: HashMap<String, DiskCounters>,
 }
 
+/// The second graphics card of a laptop is asked at most this often. Every question keeps it awake,
+/// and it only falls asleep after 5 seconds without one.
+const SPARING_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Intel's driver always reports 20 degrees for this zone; nothing is measured.
+const PLACEHOLDER_ZONE: &str = "INT3400 Thermal";
+
 /// Reads all values except those of NVIDIA cards, see [`crate::NvidiaWatcher`].
 ///
 /// Some sensors answer slowly, so do not use it on the thread that draws the window.
 pub struct Reader {
     roots: Roots,
     before: Option<Counters>,
+    /// Last values of cards that must not be asked all the time, by device and chip.
+    spared: HashMap<(String, String), (Duration, Vec<Sensor>)>,
 }
 
 impl Reader {
@@ -48,6 +57,7 @@ impl Reader {
         Self {
             roots,
             before: None,
+            spared: HashMap::new(),
         }
     }
 
@@ -66,7 +76,7 @@ impl Reader {
             cpu: self.cpu(&after),
             memory: parse::meminfo(&self.proc("meminfo")),
             disks: self.disks(&after),
-            sensors: self.sensors(),
+            sensors: self.sensors(now),
             gpus: Vec::new(),
             batteries: self.batteries(),
         };
@@ -140,7 +150,7 @@ impl Reader {
         disks
     }
 
-    fn sensors(&self) -> Vec<Sensor> {
+    fn sensors(&mut self, now: Duration) -> Vec<Sensor> {
         let mut sensors = Vec::new();
         let mut nameless = HashMap::new();
         let mut chips = HashSet::new();
@@ -157,7 +167,31 @@ impl Reader {
                 |path| path.to_string_lossy().into_owned(),
             );
             let model = read_text(&folder.join("device/model"));
-            chip_sensors(&folder, &chip, &place, model.as_deref(), &mut sensors);
+            let read = || {
+                let mut sensors = Vec::new();
+                chip_sensors(&folder, &chip, &place, model.as_deref(), &mut sensors);
+                sensors
+            };
+            let key = (place.clone(), chip.clone());
+            match power(&folder.join("device")) {
+                Power::Normal => sensors.extend(read()),
+                Power::Asleep => {
+                    self.spared.remove(&key);
+                }
+                Power::Sparing => {
+                    let old = self.spared.get(&key);
+                    let fresh = old.is_some_and(|(time, _)| {
+                        now.checked_sub(*time)
+                            .is_some_and(|age| age < SPARING_INTERVAL)
+                    });
+                    if !fresh {
+                        self.spared.insert(key.clone(), (now, read()));
+                    }
+                    if let Some((_, values)) = self.spared.get(&key) {
+                        sensors.extend(values.iter().cloned());
+                    }
+                }
+            }
             chips.insert(chip);
         }
         self.thermal_zones(chips.contains("coretemp"), &mut sensors);
@@ -187,7 +221,10 @@ impl Reader {
         let shown: HashSet<_> = zones.iter().filter(has_chip).map(|z| kind(z)).collect();
         for folder in &zones {
             let (name, kind) = (file_name(folder), kind(folder));
-            if shown.contains(&kind) || (coretemp && kind == "x86_pkg_temp") {
+            if kind == PLACEHOLDER_ZONE
+                || shown.contains(&kind)
+                || (coretemp && kind == "x86_pkg_temp")
+            {
                 continue;
             }
             let value = read_number(&folder.join("temp")).map(|value| value as f64 / 1000.0);
@@ -212,6 +249,30 @@ impl Reader {
             .iter()
             .filter_map(|folder| battery(folder))
             .collect()
+    }
+}
+
+/// Whether a device may be asked for its values.
+enum Power {
+    /// Always.
+    Normal,
+    /// Rarely, because every question keeps it awake.
+    Sparing,
+    /// Not at all, because a question would wake it up and empty the battery.
+    Asleep,
+}
+
+/// Reading these files does not wake the device.
+fn power(device: &Path) -> Power {
+    let is =
+        |file: &str, value: &str| read_text(&device.join(file)).is_some_and(|text| text == value);
+    if is("power/runtime_status", "suspended") {
+        Power::Asleep
+    } else if is("boot_vga", "0") && is("power/control", "auto") {
+        // A graphics card that is not the main one and may fall asleep.
+        Power::Sparing
+    } else {
+        Power::Normal
     }
 }
 
@@ -298,9 +359,9 @@ fn chip_sensors(
     }
 }
 
-/// Unconnected temperature inputs give values like -128 or 255 °C.
+/// Unconnected temperature inputs give values like -128, 127 or 255 °C.
 fn plausible(kind: SensorKind, value: f64) -> bool {
-    kind != SensorKind::Temperature || (value > -100.0 && value < 200.0)
+    kind != SensorKind::Temperature || (value > -100.0 && value < 200.0 && value != 127.0)
 }
 
 /// A key that sorts `temp2` before `temp10`.
@@ -475,6 +536,7 @@ mod tests {
             ("temp2_input", "127000"),
             ("temp2_fault", "1"),
             ("temp3_input", "-128000"),
+            ("temp5_input", "127000"),
             ("temp10_input", "30000"),
             ("temp10_max", "0"),
             ("fan1_input", "0"),
@@ -508,6 +570,47 @@ mod tests {
     }
 
     #[test]
+    fn the_second_graphics_card_can_sleep() {
+        let fake = Fake::new();
+        let card = "sys/devices/pci/card";
+        fake.write(&format!("{card}/boot_vga"), "0\n");
+        fake.write(&format!("{card}/power/control"), "auto\n");
+        fake.write(&format!("{card}/power/runtime_status"), "active\n");
+        fake.write("sys/class/hwmon/hwmon0/name", "amdgpu");
+        fake.write("sys/class/hwmon/hwmon0/temp1_input", "50000");
+        fake.link("sys/class/hwmon/hwmon0/device", card);
+        let mut reader = fake.reader();
+        let mut values = |seconds| -> Vec<f64> {
+            let sensors = reader.sample(Duration::from_secs(seconds)).sensors;
+            sensors.iter().map(|sensor| sensor.value).collect()
+        };
+        assert_eq!(values(0), [50.0]);
+        fake.write("sys/class/hwmon/hwmon0/temp1_input", "60000");
+        assert_eq!(values(9), [50.0], "not asked again yet");
+        assert_eq!(values(10), [60.0]);
+        fake.write(&format!("{card}/power/runtime_status"), "suspended\n");
+        assert_eq!(values(11), [0.0; 0], "asleep, so not asked");
+        fake.write(&format!("{card}/power/runtime_status"), "active\n");
+        fake.write("sys/class/hwmon/hwmon0/temp1_input", "40000");
+        assert_eq!(values(12), [40.0], "no old value after waking up");
+    }
+
+    #[test]
+    fn the_main_graphics_card_is_always_read() {
+        let fake = Fake::new();
+        fake.write("sys/devices/pci/card/boot_vga", "1\n");
+        fake.write("sys/devices/pci/card/power/control", "auto\n");
+        fake.write("sys/class/hwmon/hwmon0/name", "amdgpu");
+        fake.write("sys/class/hwmon/hwmon0/temp1_input", "50000");
+        fake.link("sys/class/hwmon/hwmon0/device", "sys/devices/pci/card");
+        let mut reader = fake.reader();
+        reader.sample(Duration::ZERO);
+        fake.write("sys/class/hwmon/hwmon0/temp1_input", "60000");
+        let sensors = reader.sample(Duration::from_secs(1)).sensors;
+        assert_eq!(sensors[0].value, 60.0);
+    }
+
+    #[test]
     fn equal_chips_stay_apart() {
         let fake = Fake::new();
         for number in 0..2 {
@@ -538,6 +641,7 @@ mod tests {
         zone(1, "x86_pkg_temp");
         zone(2, "iwlwifi_1");
         zone(3, "acpitz");
+        zone(4, "INT3400 Thermal");
         fake.write("sys/class/thermal/thermal_zone0/hwmon1/name", "acpitz");
         fake.write("sys/class/thermal/cooling_device0/type", "Processor");
         let labels = |fake: &Fake| -> Vec<String> {

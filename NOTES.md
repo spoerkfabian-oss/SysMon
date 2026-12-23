@@ -19,6 +19,12 @@
 - 2026-12-23: The repository uses Git's SHA-256 format. `actions/checkout@v4` fails with it, so the
   workflow clones with plain `git`.
 
+- 2026-12-23: Two sessions built phase 1 at the same time. The owner chose the version on `main`.
+- 2026-12-23: The second graphics card of a laptop is not read while it sleeps, and only every
+  10 seconds while it is awake, so that it can fall asleep. Its sensors are left out meanwhile.
+- 2026-12-23: Left out as not measured: 127 °C (nothing connected) and the zone `INT3400 Thermal`,
+  for which Intel's driver always says 20 °C.
+
 ## Open questions for the owner
 - Licence: none chosen yet. Needed before the first public package (phase 4).
 
