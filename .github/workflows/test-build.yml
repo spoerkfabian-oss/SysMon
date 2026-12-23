@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   publish:
-    # The release always marks the newest commit of `main`.
+    # Test versions come from `main` only.
     if: github.ref == 'refs/heads/main'
     # The oldest supported system, so that the program also starts on newer ones.
     runs-on: ubuntu-22.04
@@ -36,6 +36,6 @@ jobs:
           cp target/release/sysmon out/sysmon-linux-x86_64
           (cd out && sha256sum sysmon-linux-x86_64 > sysmon-linux-x86_64.sha256)
           gh release create "test-$GITHUB_RUN_NUMBER" out/* \
-            --repo "$GITHUB_REPOSITORY" \
+            --repo "$GITHUB_REPOSITORY" --target main \
             --title "Test build $GITHUB_RUN_NUMBER" --prerelease --latest=false \
             --notes "For testing, not finished. 64-bit Linux: Zorin OS 17 or newer, Ubuntu 22.04 or newer, Debian 12 or newer."
