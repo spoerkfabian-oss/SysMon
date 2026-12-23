@@ -42,7 +42,7 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
     });
     match state.tab {
         Tab::Disk => disk::show(state, cache, ui, &mut actions),
-        Tab::Hardware => hardware::show(state, ui),
+        Tab::Hardware => hardware::show(state, ui, &mut actions),
     }
     actions
 }

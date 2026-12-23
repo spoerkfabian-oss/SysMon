@@ -38,6 +38,8 @@ pub(crate) enum Action {
     /// Shows or hides the content of a folder in the list.
     ToggleFolder(NodeId),
     CloseMessage,
+    /// Forgets the lowest and highest values so far.
+    ResetRanges,
     Sample(Snapshot),
 }
 
@@ -61,7 +63,7 @@ pub(crate) struct View {
     pub(crate) open_changes: u64,
 }
 
-/// The lowest and the highest value since the start.
+/// The lowest and the highest value since the start or the last reset.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Range {
     pub(crate) min: f64,
@@ -172,6 +174,8 @@ impl State {
                 }
             }
             Action::CloseMessage => self.message = None,
+            // Until the next sample, `range` gives the current values.
+            Action::ResetRanges => self.ranges.clear(),
             Action::Sample(snapshot) => {
                 for sensor in &snapshot.sensors {
                     let value = sensor.value;

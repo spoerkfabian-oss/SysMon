@@ -1,8 +1,9 @@
 use std::fs;
+use std::time::Duration;
 
 use egui::{Key, vec2};
 use sysmon_scan::{Kind, Tree};
-use sysmon_sensors::{Core, Cpu, Gpu, Memory, Snapshot};
+use sysmon_sensors::{Core, Cpu, Gpu, Memory, Reader, Roots, Snapshot};
 use tempfile::TempDir;
 
 use crate::headless::Headless;
@@ -194,4 +195,30 @@ fn the_hardware_tab_shows_values_and_a_dash_for_missing_ones() {
     }
     click(&mut program, "Speicherplatz");
     assert_eq!(program.app.state.tab, Tab::Disk);
+}
+
+#[test]
+fn lowest_and_highest_values_can_be_reset() {
+    let sys = tempfile::tempdir().unwrap();
+    let chip = sys.path().join("class/hwmon/hwmon0");
+    fs::create_dir_all(&chip).unwrap();
+    fs::write(chip.join("name"), "k10temp").unwrap();
+    let mut reader = Reader::new(Roots {
+        proc: sys.path().into(),
+        sys: sys.path().into(),
+    });
+    let mut program = program();
+    click(&mut program, "Hardware");
+    for value in ["30000", "80000", "50000"] {
+        fs::write(chip.join("temp1_input"), value).unwrap();
+        let sample = reader.sample(Duration::ZERO);
+        program.app.act(Action::Sample(sample));
+    }
+    program.wait();
+    for text in ["30 °C", "50 °C", "80 °C"] {
+        assert!(shows(&program, text), "{text}");
+    }
+    click(&mut program, "Min/Max zurücksetzen");
+    assert!(!shows(&program, "30 °C") && !shows(&program, "80 °C"));
+    assert!(shows(&program, "50 °C"));
 }

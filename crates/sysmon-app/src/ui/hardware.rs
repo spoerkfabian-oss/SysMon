@@ -1,13 +1,22 @@
 //! The tab for hardware values.
 
-use egui::{CentralPanel, Color32, Frame, Grid, ProgressBar, RichText, ScrollArea, Ui, vec2};
+use egui::{
+    CentralPanel, Color32, Frame, Grid, Panel, ProgressBar, RichText, ScrollArea, Ui, vec2,
+};
 use sysmon_sensors::{Battery, Cpu, Disk, Gpu, Memory, Sensor, SensorKind};
 
 use super::{ACCENT, HOT, WARM, heat_color};
 use crate::format;
-use crate::state::{State, heat, sensor_heat};
+use crate::state::{Action, State, heat, sensor_heat};
 
-pub(super) fn show(state: &State, ui: &mut Ui) {
+pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    Panel::top("hardware toolbar").show(ui, |ui| {
+        ui.add_space(4.0);
+        if ui.button("Min/Max zurücksetzen").clicked() {
+            actions.push(Action::ResetRanges);
+        }
+        ui.add_space(4.0);
+    });
     CentralPanel::default().show(ui, |ui| {
         let Some(snapshot) = &state.snapshot else {
             ui.centered_and_justified(|ui| ui.label("Die Sensoren werden gelesen …"));

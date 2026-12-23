@@ -16,6 +16,7 @@ The user interface is in German. Packages (`.deb`) follow in phase 4, see `ROADM
 - Click the small arrow in front of a folder to open it inside the list. A clicked file is marked in
   the list and in the treemap.
 - Click "Hardware" for the live values. Yellow means warm, red means hot.
+  "Min/Max zurücksetzen" starts the lowest and highest values anew.
 
 ## Build
 Needs Rust (<https://rustup.rs>) and a C compiler (`sudo apt install build-essential`).
