@@ -9,6 +9,7 @@ use sysmon_sensors::{Gpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
 use crate::drives::DriveInfo;
 use crate::history::History;
 use crate::trash::{Checked, Outcome, Refusal};
+use crate::update::{Origin, Package, Release, UpdateError, explain_result};
 
 /// The two pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +76,42 @@ pub(crate) enum Action {
     ResetRanges,
     Sample(Snapshot),
     Drives(Vec<DriveInfo>),
+    CheckUpdate(Asked),
+    UpdateChecked(Asked, Result<Option<Release>, UpdateError>),
+    /// Asks the user whether to install the update.
+    AskUpdate,
+    /// The user said yes.
+    ConfirmUpdate,
+    CancelUpdate,
+    UpdateDownloaded(Result<Package, UpdateError>),
+    /// The installation could not be started.
+    UpdateFailed(String),
+    /// The program was started again after an attempt to install, which ended with this code.
+    UpdateEnded(i32),
+    CloseUpdateMessage,
+}
+
+/// Who wants to know whether there is an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    ByUser,
+    /// At the start. Says nothing without good news.
+    Automatically,
+}
+
+/// How far an update is.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Update {
+    None,
+    Checking,
+    Available(Release),
+    /// Waits for the answer of the user.
+    Asking(Release),
+    Downloading(Release),
+    /// Waits until nothing is on its way to the trash.
+    Ready(Package),
+    /// SysMon closes.
+    Installing,
 }
 
 /// What the program must do after an action.
@@ -88,6 +125,11 @@ pub(crate) enum Effect {
     /// A path, and whether it is a folder.
     CheckTrash(Target, PathBuf, bool),
     MoveToTrash(Target, Checked),
+    /// Looks for something newer than this build.
+    CheckUpdate(Asked, u32),
+    DownloadUpdate(Release),
+    /// Installs the update after closing the program.
+    InstallUpdate(Package),
 }
 
 /// A file or folder of a certain scan.
@@ -182,6 +224,10 @@ pub(crate) struct State {
     /// Good news.
     pub(crate) notice: Option<String>,
     pub(crate) trash: Option<Trash>,
+    pub(crate) update: Update,
+    /// News about updates: good news, or else a problem.
+    pub(crate) update_message: Option<Result<String, String>>,
+    pub(crate) origin: Origin,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) drives: Vec<DriveInfo>,
     ranges: HashMap<SensorId, Range>,
@@ -203,6 +249,9 @@ impl State {
             message: None,
             notice: None,
             trash: None,
+            update: Update::None,
+            update_message: None,
+            origin: Origin::Local,
             snapshot: None,
             drives: Vec::new(),
             ranges: HashMap::new(),
@@ -214,6 +263,47 @@ impl State {
 
     /// Changes the state. Returns what must be done outside of it.
     pub(crate) fn apply(&mut self, action: Action) -> Option<Effect> {
+        let effect = self.change(action);
+        effect.or_else(|| self.install_update())
+    }
+
+    /// Installs a finished download, but never while something is moved to the trash.
+    fn install_update(&mut self) -> Option<Effect> {
+        if self.trash.is_some() {
+            return None;
+        }
+        match std::mem::replace(&mut self.update, Update::Installing) {
+            Update::Ready(package) => Some(Effect::InstallUpdate(package)),
+            other => {
+                self.update = other;
+                None
+            }
+        }
+    }
+
+    fn check_update(&mut self, asked: Asked) -> Option<Effect> {
+        if self.update != Update::None {
+            return None;
+        }
+        let hint = match self.origin {
+            Origin::Package(build) => {
+                self.update = Update::Checking;
+                self.update_message = None;
+                return Some(Effect::CheckUpdate(asked, build));
+            }
+            Origin::Folder => {
+                "This copy does not update itself. Install the .deb package from SysMon's page on \
+                 GitHub to get updates."
+            }
+            Origin::Local => "This copy was built by hand and does not update itself.",
+        };
+        if asked == Asked::ByUser {
+            self.update_message = Some(Err(hint.into()));
+        }
+        None
+    }
+
+    fn change(&mut self, action: Action) -> Option<Effect> {
         match action {
             Action::SelectTab(tab) => self.tab = tab,
             Action::SelectPage(page) => self.page = page,
@@ -361,6 +451,57 @@ impl State {
                 }
             }
             Action::Drives(drives) => self.drives = drives,
+            Action::CheckUpdate(asked) => return self.check_update(asked),
+            Action::UpdateChecked(asked, result) => {
+                let by_user = asked == Asked::ByUser;
+                self.update = Update::None;
+                match result {
+                    Ok(Some(release)) if by_user => self.update = Update::Asking(release),
+                    Ok(Some(release)) => self.update = Update::Available(release),
+                    Ok(None) if by_user => {
+                        self.update_message = Some(Ok("SysMon is up to date.".into()));
+                    }
+                    Err(error) if by_user => self.update_message = Some(Err(error.to_string())),
+                    Ok(None) | Err(_) => {}
+                }
+            }
+            Action::AskUpdate => {
+                if let Update::Available(release) = &self.update {
+                    self.update = Update::Asking(release.clone());
+                }
+            }
+            Action::ConfirmUpdate => {
+                if let Update::Asking(release) = &self.update {
+                    let release = release.clone();
+                    self.update_message = None;
+                    self.update = Update::Downloading(release.clone());
+                    return Some(Effect::DownloadUpdate(release));
+                }
+            }
+            Action::CancelUpdate => {
+                if let Update::Asking(release) = &self.update {
+                    self.update = Update::Available(release.clone());
+                }
+            }
+            Action::UpdateDownloaded(result) => {
+                if let Update::Downloading(release) = &self.update {
+                    self.update = match result {
+                        Ok(package) => Update::Ready(package),
+                        Err(error) => {
+                            self.update_message = Some(Err(error.to_string()));
+                            Update::Available(release.clone())
+                        }
+                    };
+                }
+            }
+            Action::UpdateFailed(reason) => {
+                self.update = Update::None;
+                self.update_message = Some(Err(reason));
+            }
+            Action::UpdateEnded(code) => {
+                self.update_message = Some(explain_result(code).map(Into::into));
+            }
+            Action::CloseUpdateMessage => self.update_message = None,
             // Until the next sample, `range` gives the current values.
             Action::ResetRanges => self.ranges.clear(),
             Action::Sample(snapshot) => {
@@ -406,7 +547,8 @@ impl State {
         let Some(view) = &self.view else {
             return false;
         };
-        let idle = self.scanning.is_none() && self.trash.is_none();
+        let idle =
+            self.scanning.is_none() && self.trash.is_none() && self.update != Update::Installing;
         idle && node != Tree::ROOT && view.scan.tree.kind(node) != Kind::Foreign
     }
 

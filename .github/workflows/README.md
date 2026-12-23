@@ -1,5 +1,5 @@
 # Workflows
 
-- `ci.yml`: formatter, linter and all tests on every push. The installer workflow follows in phase 4.
-- `test-build.yml`: only by hand (Actions, "Test build", "Run workflow"). Publishes the program as a
-  pre-release `test-<n>`, so that the owner can try it before there are installers.
+- `ci.yml`: formatter, linter and all tests on every push.
+- `installers.yml`: on every push to `main` with more than documentation. Builds the packages, plays
+  through an update and publishes the release `build-<n>`. The five newest releases stay.

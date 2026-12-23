@@ -9,7 +9,8 @@ use tempfile::TempDir;
 
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
-use crate::state::{Action, Page, Tab};
+use crate::state::{Action, Asked, Effect, Page, Tab, Update};
+use crate::update::{Origin, Package, Release, UpdateError};
 
 fn program() -> Headless {
     Headless::new(vec2(1200.0, 700.0), 1.0)
@@ -768,4 +769,84 @@ fn a_hot_processor_is_named_once() {
     program.wait();
     assert!(program.texts().contains(&"Hot: CPU (97 °C)"));
     assert!(shows(&program, "power of the CPU"));
+}
+
+#[test]
+fn a_copy_built_by_hand_says_that_it_does_not_update() {
+    let mut program = program();
+    program.app.act(Action::CheckUpdate(Asked::Automatically));
+    assert!(
+        program.app.state.update_message.is_none(),
+        "quiet at the start"
+    );
+    click(&mut program, "Check for updates");
+    assert!(shows(&program, "does not update itself"));
+    click(&mut program, "OK");
+    assert!(!shows(&program, "does not update itself"));
+}
+
+#[test]
+fn an_update_is_installed_only_after_a_question() {
+    let mut program = program();
+    let found = Ok(Some(Release::unreachable(12)));
+    program
+        .app
+        .act(Action::UpdateChecked(Asked::Automatically, found));
+    program.wait();
+    assert!(!shows(&program, "Install the update?"));
+    click(&mut program, "Update available");
+    assert!(shows(&program, "SysMon build 12 (9.0 MB)"));
+    // The Enter key must not install anything by accident.
+    program.key(Key::Enter);
+    assert!(!shows(&program, "Install the update?"));
+    assert!(matches!(program.app.state.update, Update::Available(_)));
+    click(&mut program, "Update available");
+    click(&mut program, "Install");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "GitHub could not be reached"));
+    assert!(
+        program.button("Update available").is_some(),
+        "can be tried again"
+    );
+}
+
+#[test]
+fn only_a_check_by_the_user_reports_problems() {
+    for (asked, message) in [(Asked::ByUser, true), (Asked::Automatically, false)] {
+        for result in [Ok(None), Err(UpdateError::Answer)] {
+            let mut program = program();
+            program.app.act(Action::UpdateChecked(asked, result));
+            assert_eq!(program.app.state.update_message.is_some(), message);
+        }
+    }
+}
+
+#[test]
+fn an_update_waits_for_the_trash() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    let state = &mut program.app.state;
+    let view = state.view.as_ref().unwrap();
+    let file = view.scan.tree.children(Tree::ROOT)[0];
+    state.origin = Origin::Package(11);
+    let check = state.apply(Action::CheckUpdate(Asked::ByUser));
+    assert_eq!(check, Some(Effect::CheckUpdate(Asked::ByUser, 11)));
+    let found = Ok(Some(Release::unreachable(12)));
+    state.apply(Action::UpdateChecked(Asked::ByUser, found));
+    assert!(state.apply(Action::ConfirmUpdate).is_some());
+    assert!(state.apply(Action::AskTrash(file)).is_some());
+    let package = Package::empty();
+    assert_eq!(state.apply(Action::UpdateDownloaded(Ok(package))), None);
+    let effect = state.apply(Action::CancelTrash);
+    assert!(matches!(effect, Some(Effect::InstallUpdate(_))));
+    assert!(!state.may_trash(file), "nothing new while SysMon closes");
+}
+
+#[test]
+fn the_result_of_an_update_is_shown() {
+    let mut program = program();
+    program.app.act(Action::UpdateEnded(126));
+    program.wait();
+    assert!(shows(&program, "the password was not entered"));
 }

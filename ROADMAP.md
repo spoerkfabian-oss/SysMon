@@ -6,7 +6,7 @@
 | 1 | Core scanner, sensor reader, basic window with both tabs | done |
 | 2 | Disk space tab complete | done |
 | 3 | Hardware tab complete | done |
-| 4 | Packages and automatic updates | open |
+| 4 | Packages and automatic updates | built, waits for the first release |
 
 A phase starts only when every box of the phase before it is ticked.
 
@@ -43,8 +43,8 @@ A phase starts only when every box of the phase before it is ticked.
 
 ## Phase 4 – Packages and automatic updates
 As in `Projekt-Leitfaden.md`, section 7, Linux part only.
-- [ ] `.deb` and `.tar.gz` with menu entry, icon and AppStream `metainfo.xml`
-- [ ] Workflow "Installers": running build number (`build-<n>`), five newest releases are kept
-- [ ] Self-updater with SHA-256 check and private work folder
-- [ ] Failed updates are reported once at the next start
-- [ ] Update played through once in a container with a fake `pkexec`
+- [x] `.deb` and `.tar.gz` with menu entry, icon and AppStream `metainfo.xml`
+- [x] Workflow "Installers": running build number (`build-<n>`), five newest releases are kept
+- [x] Self-updater with SHA-256 check and private work folder
+- [x] Failed updates are reported once at the next start
+- [x] Update played through once in a container with a fake `pkexec`

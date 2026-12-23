@@ -13,7 +13,7 @@ use crate::drives::DriveInfo;
 use crate::picker;
 use crate::state::{Action, Effect, Generation, State};
 use crate::ui::{self, Cache};
-use crate::{files, trash};
+use crate::{files, trash, update};
 
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -32,6 +32,8 @@ pub(crate) struct App {
     /// How many of them are running.
     jobs: usize,
     pub(crate) trash_command: Vec<OsString>,
+    /// An update that is installed as soon as the program ends.
+    waiting: Option<update::Waiting>,
 }
 
 impl App {
@@ -49,6 +51,7 @@ impl App {
             results: channel(),
             jobs: 0,
             trash_command: trash::command(),
+            waiting: None,
         }
     }
 
@@ -115,6 +118,22 @@ impl App {
                     Some(Action::TrashDone(target, outcome))
                 });
             }
+            Effect::CheckUpdate(asked, build) => {
+                self.start_job(move || Some(Action::UpdateChecked(asked, update::check(build))));
+            }
+            Effect::DownloadUpdate(release) => {
+                self.start_job(move || Some(Action::UpdateDownloaded(update::download(&release))));
+            }
+            Effect::InstallUpdate(package) => match update::install(package) {
+                Ok(waiting) => {
+                    self.waiting = Some(waiting);
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(error) => {
+                    let reason = format!("The update could not be started ({error}).");
+                    self.act(Action::UpdateFailed(reason));
+                }
+            },
         }
     }
 

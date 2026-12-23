@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=SysMon
+GenericName=Disk space and hardware monitor
+GenericName[de]=Speicherplatz und Hardware-Monitor
+Comment=See what fills up the disk and how the hardware is doing
+Comment[de]=Zeigt, was den Speicherplatz belegt und wie es der Hardware geht
+Exec=sysmon-desktop
+Icon=sysmon-desktop
+Terminal=false
+Categories=System;Monitor;
+Keywords=disk;space;treemap;temperature;fan;CPU;GPU;Speicherplatz;Temperatur;Lüfter;
+StartupWMClass=sysmon

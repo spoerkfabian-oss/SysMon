@@ -6,8 +6,9 @@ mod hardware;
 mod sensors;
 #[cfg(test)]
 mod tests;
+mod update;
 
-use egui::{Color32, Panel, RichText, Ui};
+use egui::{Align, Color32, Layout, Panel, RichText, Ui};
 
 use crate::state::{Action, Heat, State, Tab};
 
@@ -46,13 +47,18 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
                     actions.push(Action::SelectTab(tab));
                 }
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                update::button(state, ui, &mut actions);
+            });
         });
+        update::message(state, ui, &mut actions);
         ui.add_space(4.0);
     });
     match state.tab {
         Tab::Disk => disk::show(state, cache, ui, &mut actions),
         Tab::Hardware => hardware::show(state, ui, &mut actions),
     }
+    update::dialog(state, ui, &mut actions);
     actions
 }
 

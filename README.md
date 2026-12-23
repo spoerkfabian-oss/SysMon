@@ -9,7 +9,18 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with two tabs:
 
 SysMon needs no root rights. It never deletes anything. It changes files only if you move them to the
 trash yourself, and it asks before that.
-The user interface is in English. Packages (`.deb`) follow in phase 4, see `ROADMAP.md`.
+The user interface is in English.
+
+## Install
+For 64-bit Zorin OS 17, Ubuntu 22.04, Debian 12 and newer:
+1. Open <https://github.com/spoerkfabian-oss/SysMon/releases/latest>.
+2. Download `SysMon-linux-amd64.deb` and open it with a double click.
+3. Start "SysMon" from the menu (in a terminal: `sysmon-desktop`).
+
+SysMon then asks GitHub at every start whether there is a newer version. It installs one only after
+you agree, and Linux asks for your password. "Check for updates" at the top right looks again.
+`SysMon-linux-x86_64.tar.gz` is for other distributions: unpack it and start `sysmon`. It does not
+update itself.
 
 ## Use
 - Click a drive to scan it. With a result on the screen, the drives are behind "Drives".
@@ -38,6 +49,8 @@ cargo run --release
 - Screenshot without a screen: `cargo run -- --screenshot a.png --tab disk /usr`
   (or `--tab hardware`; `--help` shows all options). It never overwrites a file.
 - Speed and memory: `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
+- Packages: `packaging/README.md`. Every push to `main` that changes more than documentation
+  publishes a release.
 - Structure: `ARCHITECTURE.md`. Plan: `ROADMAP.md`. Decisions: `NOTES.md`.
 
 ## Licence

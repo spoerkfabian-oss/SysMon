@@ -1,0 +1,7 @@
+# Runs with the rights of the user while SysMon closes; built into the program.
+# Arguments: pkexec, install-update, checksum, SysMon.
+# Input: the package. Output: a pipe that ends when the old SysMon is gone.
+cat <&1 >/dev/null
+exec >/dev/null
+"$1" "$2" "$3"
+exec "$4" --update-result "$?" </dev/null

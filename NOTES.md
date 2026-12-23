@@ -8,14 +8,13 @@
 - 2026-12-23: Answers in German, code and docs in English.
 - 2026-12-23: Licence MIT.
 - 2026-12-23: Phase 2 comes from another session. From now on only one session works on SysMon.
-- 2026-12-23: The session on branch `claude/affectionate-gauss-si8e8j` goes on with SysMon alone.
+- 2026-12-23, later: The session on branch `claude/fervent-babbage-0ba6gl` builds phase 4 and goes on
+  with SysMon alone. This replaces the earlier choice of `claude/affectionate-gauss-si8e8j`.
 - 2026-12-23: Test on the owner's Lenovo V17 G2 (Zorin OS 18): "everything works".
 - 2026-12-23: The whole user interface is in English. The hardware tab is a mix of the Windows task
   manager and HWMonitor. The lines in the treemap are thinner.
 
 ## Decisions by Claude
-- 2026-12-23: Test versions come from the workflow "Test build", which only the owner starts. Claude's
-  cloud sessions may not create releases.
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
 - 2026-12-23: `Projekt-Leitfaden.md`, agents and skills are copies from the owner's Timesaver project.
 - 2026-12-23: Folder sizes use the space really taken on disk (blocks × 512), like `du`.
@@ -53,9 +52,19 @@
 - 2026-12-23: The load of Intel graphics and the power of the processor are not shown, because Linux
   gives them only to administrators. The window says so.
 - 2026-12-23: NVIDIA cards that may sleep are asked only every 10 seconds, too. A sleeping card stays
-  in the window with the note "Schläft gerade".
+  in the window with the note that it sleeps.
 - 2026-12-23: Names of AMD and Intel cards come from `/usr/share/misc/pci.ids` (package `pci.ids`,
   which the `.deb` should recommend). Without the list only the maker is shown.
+- 2026-12-23: The package is called `sysmon-desktop` (`/opt/sysmon-desktop`, `/usr/bin/sysmon-desktop`),
+  because Microsoft already has a `sysmon` for Linux. File names, `build.txt` and tags follow the
+  owner's other apps, so that Creative Hub can install SysMon.
+- 2026-12-23: Safer than the guide, section 7: the download has no name on the disk, so there is no
+  work folder to protect or tidy up. A small program of the package checks the file again as
+  administrator, on its own copy, and refuses other packages and older versions. A release without
+  a checksum is never installed.
+- 2026-12-23: Instead of a marker file, SysMon is started again with the result of the installation.
+- 2026-12-23: `ureq` with its own encryption and certificates, so that `curl` is not needed.
+- 2026-12-23: The workflow "Test build" is gone, because every release now has a package.
 
 ## Open questions for the owner
 - None.
@@ -73,6 +82,8 @@
 - 2026-12-23, phase 3: network, graphs of the last minute, AMD and Intel cards, heat warning by the
   maker's limits, use of the battery. Drawing the full tab takes 0.5 ms in a debug build. Later:
   parts on the left like in the task manager, tables of sensors like in HWMonitor.
+- 2026-12-23, phase 4: packages, release workflow, updater. Played through with the real window, a
+  stand-in for GitHub and a fake password window: found, downloaded, installed, started again.
 
 ## Known issues
 - If `/home` is a second view (bind mount) of a folder on a scanned drive, the home folder is not
@@ -80,13 +91,14 @@
 - Moving a folder out of a scan with 100,000 files that have a second name elsewhere takes 20 ms.
 - Trash and file manager are not tested on a real desktop yet, only `gio trash` itself.
 - After moving something to the trash, a trash folder inside the scan does not grow in the window.
-- The window needs `libxkbcommon-x11.so` (package `libxkbcommon-x11-0`) and does not start under
-  X11 without it. The `.deb` in phase 4 must depend on it.
 - The folder window comes from the system (desktop portal, else `zenity`). The build machine has
-  neither, so it is not tested with a real desktop yet. Without both, the button does nothing.
-  The `.deb` in phase 4 must depend on one of them.
+  neither, so it is not tested with a real desktop yet. Without both, the button does nothing;
+  the `.deb` depends on one of them.
 - The build machine has no temperature sensors, fans, battery or graphics card. These parts are
   tested only with made-up files in the documented format, not on real hardware yet.
 - btrfs snapshots may count shared data several times.
 - Whether a laptop's second card really falls asleep while SysMon runs must be checked on a real laptop.
 - With two NVIDIA cards, `nvidia-smi` also asks a sleeping one while the other is awake.
+- The checksum of an update comes from the same GitHub account as the file. It finds damage, but does
+  not help if somebody takes over the account. Signed packages would.
+- The password window (`pkexec`) and the menu entry must still be checked on the owner's computer.

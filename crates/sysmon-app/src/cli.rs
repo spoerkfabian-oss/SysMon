@@ -9,7 +9,7 @@ use egui::{ColorImage, Vec2, vec2};
 
 use crate::headless::Headless;
 use crate::state::{Action, Tab};
-use crate::{drives, monitor, window};
+use crate::{drives, monitor, update, window};
 
 const HELP: &str = "\
 SysMon shows what takes up disk space and how the hardware is doing.
@@ -26,6 +26,8 @@ struct Arguments {
     screenshot: Option<PathBuf>,
     tab: Tab,
     size: Vec2,
+    /// How the installation of an update ended; given by `packaging/run-update`.
+    update_result: Option<i32>,
 }
 
 pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> Result<()> {
@@ -35,13 +37,22 @@ pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> Result<()> {
         return Ok(());
     }
     if arguments.iter().any(|a| a == "--version") {
-        println!("SysMon {}", env!("CARGO_PKG_VERSION"));
+        println!("SysMon {}", version());
         return Ok(());
     }
     let arguments = parse(arguments)?;
     match &arguments.screenshot {
         Some(path) => screenshot(&arguments, path),
-        None => window::run(arguments.folder, arguments.tab),
+        None => window::run(arguments.folder, arguments.tab, arguments.update_result),
+    }
+}
+
+/// The same as the version of the package.
+fn version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match update::build() {
+        Some(build) => format!("{version}.{build}"),
+        None => format!("{version} (local build)"),
     }
 }
 
@@ -51,6 +62,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
         screenshot: None,
         tab: Tab::Disk,
         size: vec2(1280.0, 800.0),
+        update_result: None,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -80,6 +92,10 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
                 let size = sides.and_then(|(width, height)| Some((side(width)?, side(height)?)));
                 let (width, height) = size.context("--size needs something like 1280x800")?;
                 result.size = vec2(width.into(), height.into());
+            }
+            Some("--update-result") => {
+                let code = value()?.to_str().and_then(|text| text.parse().ok());
+                result.update_result = Some(code.context("--update-result needs a number")?);
             }
             Some(option) if option.starts_with("--") => {
                 bail!("unknown option {option}; sysmon --help lists all")
@@ -132,7 +148,9 @@ mod tests {
 
     #[test]
     fn reads_all_options() {
-        let all = parse_words("--screenshot a.png --tab hardware --size 640x480 /usr").unwrap();
+        let words = "--screenshot a.png --tab hardware --size 640x480 --update-result 126 /usr";
+        let all = parse_words(words).unwrap();
+        assert_eq!(all.update_result, Some(126));
         assert_eq!(all.folder, Some("/usr".into()));
         assert_eq!(all.screenshot, Some("a.png".into()));
         assert_eq!((all.tab, all.size), (Tab::Hardware, vec2(640.0, 480.0)));
@@ -146,6 +164,7 @@ mod tests {
             "--size 5",
             "--size 1x99999",
             "--what",
+            "--update-result x",
             "a b",
         ] {
             assert!(parse_words(text).is_err(), "{text}");

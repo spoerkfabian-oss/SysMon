@@ -1,0 +1,106 @@
+name: Installers
+
+# Every push to `main` publishes the release `build-<n>`, which SysMon offers as an update.
+# Do not rename this file: the numbers would start again at 1 and nobody would get updates.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", ".claude/**"]
+  # On another branch this only builds the packages and does not publish them.
+  workflow_dispatch:
+
+# One after the other, so that the releases appear in the right order.
+concurrency:
+  group: installers-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # The oldest supported system, so that the program also starts on newer ones.
+    runs-on: ubuntu-22.04
+    env:
+      SYSMON_BUILD: ${{ github.run_number }}
+    steps:
+      # See ci.yml for why this is not actions/checkout.
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" clone --no-checkout \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git checkout --detach "$GITHUB_SHA"
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check.sh
+      - name: Check the menu entry and the description
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils appstream xvfb
+          desktop-file-validate packaging/sysmon.desktop
+          appstreamcli validate --no-net packaging/*.metainfo.xml
+      # Only for the test of the update; built first, so that the real build is the last one.
+      - name: Build the next version for the test
+        run: |
+          export SYSMON_BUILD=$((SYSMON_BUILD + 1)) SYSMON_PACKAGES=target/next
+          cargo build --release --locked -p sysmon-app
+          packaging/build.sh "$SYSMON_BUILD"
+      - name: Build the packages
+        run: |
+          cargo build --release --locked -p sysmon-app
+          packaging/build.sh "$SYSMON_BUILD"
+      - name: The package installs and the window opens
+        run: |
+          sudo apt-get install -y --no-install-recommends ./target/packages/SysMon-linux-amd64.deb
+          timeout 10 xvfb-run -a sysmon-desktop || code=$?
+          # Still running after 10 seconds.
+          test "${code:-0}" = 124
+      - name: An update works
+        run: scripts/test-update.sh target/packages/SysMon-linux-amd64.deb target/next/SysMon-linux-amd64.deb
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SysMon-linux
+          path: target/packages/*
+          if-no-files-found: error
+
+  release:
+    needs: linux
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: SysMon-linux
+          path: packages
+      - name: Publish
+        shell: bash
+        run: |
+          numbers() {
+            gh release list --limit 100 --json tagName --jq '.[].tagName' |
+              sed -n 's/^build-\([0-9][0-9]*\)$/\1/p' | sort -rn
+          }
+          if gh release view "build-$BUILD" > /dev/null 2>&1; then
+            echo "build-$BUILD is already published"
+            exit 0
+          fi
+          # A late run of an old build must not become the newest version.
+          newest="$(numbers | head -n 1)"
+          latest=true
+          if [ "${newest:-0}" -gt "$BUILD" ]; then latest=false; fi
+          # Stays invisible until both files are uploaded.
+          gh release create "build-$BUILD" packages/* --target main --latest="$latest" \
+            --title "SysMon build $BUILD" \
+            --notes "For 64-bit Zorin OS 17, Ubuntu 22.04, Debian 12 and newer. Download the .deb and open it."
+          # Only the five newest stay.
+          numbers | tail -n +6 | while read -r old; do
+            gh release delete "build-$old" --yes --cleanup-tag ||
+              echo "::warning::could not delete build-$old"
+          done
