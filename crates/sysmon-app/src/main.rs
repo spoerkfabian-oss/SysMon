@@ -6,6 +6,7 @@ mod drives;
 mod files;
 mod format;
 mod headless;
+mod history;
 mod monitor;
 mod picker;
 mod raster;

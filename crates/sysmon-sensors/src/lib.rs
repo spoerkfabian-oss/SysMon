@@ -10,4 +10,6 @@ mod snapshot;
 
 pub use nvidia::NvidiaWatcher;
 pub use reader::{Reader, Roots};
-pub use snapshot::{Battery, Core, Cpu, Disk, Gpu, Memory, Sensor, SensorId, SensorKind, Snapshot};
+pub use snapshot::{
+    Battery, Core, Cpu, Disk, Gpu, Memory, Network, Sensor, SensorId, SensorKind, Snapshot,
+};

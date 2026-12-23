@@ -34,7 +34,7 @@ A phase starts only when every box of the phase before it is ticked.
 - [x] Speed measured on a folder with one million files
 
 ## Phase 3 – Hardware tab complete
-- [ ] Graphs of the last 60 seconds for load, clock, temperature, memory, disk, network
+- [x] Graphs of the last 60 seconds for load, clock, temperature, memory, disk, network
 - [x] Min / current / max for every sensor, with a reset button
 - [ ] Clear colour warning when something gets hot, based on the sensor's own limits
 - [ ] NVIDIA, AMD and Intel graphics: load, memory, temperature, power, as far as the driver tells

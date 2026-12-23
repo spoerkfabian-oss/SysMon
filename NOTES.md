@@ -42,6 +42,9 @@
   about 20 ms for a million files.
 - 2026-12-23: "Große Ordner" shows caches, `target`, `node_modules` and trash from 1 GB, and folders
   whose own files reach 1 GB and 5 % of the scan. It never says that something can be deleted.
+- 2026-12-23: Only network devices with real hardware count. The data of VPNs, bridges and
+  containers also goes through them and would count twice.
+- 2026-12-23: Disk and network graphs show all devices together; the table shows each one.
 
 ## Open questions for the owner
 - None.

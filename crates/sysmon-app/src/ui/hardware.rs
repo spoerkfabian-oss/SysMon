@@ -1,13 +1,20 @@
 //! The tab for hardware values.
 
+use std::time::Duration;
+
 use egui::{
     CentralPanel, Color32, Frame, Grid, Panel, ProgressBar, RichText, ScrollArea, Ui, vec2,
 };
-use sysmon_sensors::{Battery, Cpu, Disk, Gpu, Memory, Sensor, SensorKind};
+use sysmon_sensors::{Battery, Cpu, Disk, Gpu, Memory, Network, Sensor, SensorKind};
 
+use super::graph::{self, Scale};
 use super::{ACCENT, HOT, WARM, heat_color};
 use crate::format;
-use crate::state::{Action, State, heat, sensor_heat};
+use crate::history::{Series, cpu_temperature};
+use crate::state::{Action, Heat, State, heat, sensor_heat};
+
+/// The second line in a graph.
+const SECOND: Color32 = Color32::from_rgb(190, 130, 240);
 
 pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     Panel::top("hardware toolbar").show(ui, |ui| {
@@ -27,9 +34,14 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 let [left, right] = columns else {
                     return;
                 };
-                cpu(&snapshot.cpu, left);
+                let graphs = Graphs {
+                    state,
+                    now: snapshot.time,
+                };
+                let temperature = cpu_temperature(&snapshot.sensors);
+                cpu(&snapshot.cpu, temperature, &graphs, left);
                 if let Some(value) = &snapshot.memory {
-                    memory(value, left);
+                    memory(value, &graphs, left);
                 }
                 for value in &snapshot.gpus {
                     gpu(value, left);
@@ -38,10 +50,48 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                     battery(value, left);
                 }
                 sensors(state, &snapshot.sensors, right);
-                disks(&snapshot.disks, right);
+                disks(&snapshot.disks, &graphs, right);
+                networks(&snapshot.networks, &graphs, right);
             });
         });
     });
+}
+
+/// Draws graphs of the last minute.
+struct Graphs<'a> {
+    state: &'a State,
+    now: Duration,
+}
+
+impl Graphs<'_> {
+    fn show(
+        &self,
+        ui: &mut Ui,
+        lines: &[(Series, Color32)],
+        scale: &Scale,
+        label: impl Fn(f64) -> String,
+    ) {
+        graph::show(ui, &self.state.history, self.now, lines, scale, label);
+    }
+
+    fn percent(&self, ui: &mut Ui, series: Series) {
+        self.show(ui, &[(series, ACCENT)], &Scale::Fixed(100.0), |top| {
+            format::optional(Some(top), 0, "%")
+        });
+    }
+
+    /// One line for reading or receiving, one for writing or sending.
+    fn speeds(&self, ui: &mut Ui, into: Series, out: Series) {
+        const LEAST: f64 = 100.0 * 1024.0;
+        let lines = [(into, ACCENT), (out, SECOND)];
+        self.show(ui, &lines, &Scale::Highest(LEAST), |top| speed(Some(top)));
+    }
+}
+
+fn speed(value: Option<f64>) -> String {
+    value.map_or(format::MISSING.into(), |value| {
+        format!("{}/s", format::bytes(value as u64))
+    })
 }
 
 fn card(ui: &mut Ui, title: &str, subtitle: Option<&str>, content: impl FnOnce(&mut Ui)) {
@@ -71,9 +121,38 @@ fn bar(ui: &mut Ui, percent: Option<f32>, text: String) {
     ui.add(bar.fill(color.gamma_multiply(0.6)).text(text));
 }
 
-fn cpu(cpu: &Cpu, ui: &mut Ui) {
+fn cpu(cpu: &Cpu, temperature: Option<&Sensor>, graphs: &Graphs, ui: &mut Ui) {
     card(ui, "Prozessor", cpu.name.as_deref(), |ui| {
         bar(ui, cpu.load, format::optional(cpu.load, 0, "%"));
+        graphs.percent(ui, Series::CpuLoad);
+        ui.columns(2, |columns| {
+            let [left, right] = columns else {
+                return;
+            };
+            left.weak("Takt, Durchschnitt");
+            let clock = [(Series::CpuClock, ACCENT)];
+            graphs.show(left, &clock, &Scale::Highest(1000.0), |top| {
+                format::optional(Some(top), 0, "MHz")
+            });
+            let text = temperature.map(|sensor| format::sensor(sensor.kind, sensor.value));
+            let heat = temperature.map_or(Heat::Normal, sensor_heat);
+            let color = match heat {
+                Heat::Normal => ACCENT,
+                Heat::Warm => WARM,
+                Heat::Hot => HOT,
+            };
+            right.horizontal(|ui| {
+                ui.weak("Temperatur");
+                ui.colored_label(
+                    heat_color(heat, ui),
+                    text.as_deref().unwrap_or(format::MISSING),
+                );
+            });
+            let line = [(Series::CpuTemperature, color)];
+            graphs.show(right, &line, &Scale::Fixed(100.0), |top| {
+                format::optional(Some(top), 0, "°C")
+            });
+        });
         ui.columns(2, |columns| {
             let half = cpu.cores.len().div_ceil(2);
             for (ui, cores) in columns.iter_mut().zip(cpu.cores.chunks(half.max(1))) {
@@ -99,10 +178,11 @@ fn used_of(used: u64, total: u64) -> String {
     format!("{} von {}", format::bytes(used), format::bytes(total))
 }
 
-fn memory(memory: &Memory, ui: &mut Ui) {
+fn memory(memory: &Memory, graphs: &Graphs, ui: &mut Ui) {
     card(ui, "Arbeitsspeicher", None, |ui| {
         let used = memory.used();
         bar(ui, part(used, memory.total), used_of(used, memory.total));
+        graphs.percent(ui, Series::Memory);
         if memory.swap_total > 0 {
             let used = memory.swap_used();
             let text = format!("Swap: {}", used_of(used, memory.swap_total));
@@ -153,16 +233,12 @@ fn battery(battery: &Battery, ui: &mut Ui) {
     });
 }
 
-fn disks(disks: &[Disk], ui: &mut Ui) {
+fn disks(disks: &[Disk], graphs: &Graphs, ui: &mut Ui) {
     if disks.is_empty() {
         return;
     }
     card(ui, "Datenträger", None, |ui| {
-        let speed = |value: Option<f64>| {
-            value.map_or(format::MISSING.into(), |value| {
-                format!("{}/s", format::bytes(value as u64))
-            })
-        };
+        graphs.speeds(ui, Series::DiskRead, Series::DiskWrite);
         table(
             ui,
             "disks",
@@ -171,9 +247,32 @@ fn disks(disks: &[Disk], ui: &mut Ui) {
                 for disk in disks {
                     ui.label(&disk.name)
                         .on_hover_text(disk.model.as_deref().unwrap_or("Modell unbekannt"));
-                    ui.label(speed(disk.read));
-                    ui.label(speed(disk.written));
+                    ui.colored_label(ACCENT, speed(disk.read));
+                    ui.colored_label(SECOND, speed(disk.written));
                     ui.label(format::optional(disk.busy, 0, "%"));
+                    ui.end_row();
+                }
+            },
+        );
+    });
+}
+
+fn networks(networks: &[Network], graphs: &Graphs, ui: &mut Ui) {
+    if networks.is_empty() {
+        return;
+    }
+    card(ui, "Netzwerk", None, |ui| {
+        graphs.speeds(ui, Series::NetIn, Series::NetOut);
+        table(
+            ui,
+            "networks",
+            ["Name", "Empfangen", "Senden", "Art"],
+            |ui| {
+                for network in networks {
+                    ui.label(&network.name);
+                    ui.colored_label(ACCENT, speed(network.received));
+                    ui.colored_label(SECOND, speed(network.sent));
+                    ui.label(if network.wireless { "WLAN" } else { "Kabel" });
                     ui.end_row();
                 }
             },

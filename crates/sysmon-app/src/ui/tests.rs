@@ -472,6 +472,82 @@ fn a_hint_opens_its_folder() {
     assert!(program.button("old/").is_some(), "the filter is off");
 }
 
+/// A computer with everything, `second` seconds after the start.
+fn busy_computer(second: u32) -> Snapshot {
+    use std::time::Duration;
+    use sysmon_sensors::{Disk, Network};
+    let wave = (f64::from(second) / 6.0).sin() * 0.5 + 0.5;
+    let percent = (wave * 90.0) as f32;
+    Snapshot {
+        time: Duration::from_secs(second.into()),
+        cpu: Cpu {
+            name: Some("Test CPU".into()),
+            load: Some(percent),
+            cores: (0..12)
+                .map(|number| Core {
+                    number,
+                    load: Some(percent),
+                    mhz: Some(800.0 + percent * 40.0),
+                })
+                .collect(),
+        },
+        memory: Some(Memory {
+            total: 16 << 30,
+            available: (10 << 30) - (u64::from(second) << 26),
+            swap_total: 2 << 30,
+            swap_free: 2 << 30,
+        }),
+        disks: vec![Disk {
+            name: "nvme0n1".into(),
+            model: None,
+            read: Some(wave * 3e8),
+            written: Some((1.0 - wave) * 1e8),
+            busy: Some(percent),
+        }],
+        networks: vec![Network {
+            name: "enp5s0".into(),
+            wireless: false,
+            // Pulled out for a while.
+            received: (!(20..30).contains(&second)).then_some(wave * 1e7),
+            sent: Some(2e5),
+        }],
+        ..Snapshot::default()
+    }
+}
+
+#[test]
+fn graphs_show_their_highest_value_and_the_network() {
+    let mut program = program();
+    click(&mut program, "Hardware");
+    for second in 0..70 {
+        program.app.act(Action::Sample(busy_computer(second)));
+    }
+    program.wait();
+    for part in ["enp5s0", "Kabel", "195,3 KB/s"] {
+        assert!(shows(&program, part), "{part}: {:?}", program.texts());
+    }
+}
+
+/// `GRAPHS=a.png cargo test --release -p sysmon-app -- --ignored --nocapture graph_picture`
+#[test]
+#[ignore = "measurement and picture"]
+fn graph_picture() {
+    let mut program = Headless::new(vec2(1280.0, 900.0), 1.0);
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    for second in 0..70 {
+        program.app.act(Action::Sample(busy_computer(second)));
+    }
+    program.wait();
+    let before = std::time::Instant::now();
+    for _ in 0..100 {
+        program.frame(Vec::new());
+    }
+    println!("{:?} per frame", before.elapsed() / 100);
+    if let Ok(path) = std::env::var("GRAPHS") {
+        crate::cli::save(&program.screenshot(), path.as_ref()).unwrap();
+    }
+}
+
 /// Tests may run as root, who can read everything. But nobody can open a path that is longer than
 /// the system allows, so this puts one long path into another one.
 #[test]

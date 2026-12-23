@@ -36,6 +36,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
 | `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |
 | `files` | Shows files in the file manager |
+| `history` | The last 60 seconds for the graphs. A missing value breaks the line |
 | `monitor` | Thread that reads the sensors once per second |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
 | `cli`, `window`, `format` | Command line, real window, German numbers |

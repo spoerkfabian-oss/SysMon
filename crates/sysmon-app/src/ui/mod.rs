@@ -1,6 +1,7 @@
 //! Draws the window. Reads the state and returns what the user wants; never changes anything.
 
 mod disk;
+mod graph;
 mod hardware;
 #[cfg(test)]
 mod tests;

@@ -5,7 +5,7 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with two tabs:
 - **Speicherplatz** (disk space): scans a folder or the whole system and shows what fills it up, as
   a list and as a treemap (coloured rectangles, the bigger the file, the bigger the rectangle).
 - **Hardware**: live load and clock of every processor core, memory, disks, temperatures with
-  minimum and maximum, fans, power, NVIDIA graphics cards and battery.
+  minimum and maximum, network, graphs of the last minute, fans, power, NVIDIA graphics cards and battery.
 
 SysMon needs no root rights. It never deletes anything. It changes files only if you move them to the
 trash yourself, and it asks before that.

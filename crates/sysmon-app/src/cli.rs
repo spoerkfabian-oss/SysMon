@@ -107,7 +107,7 @@ fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
     save(&program.screenshot(), path)
 }
 
-fn save(image: &ColorImage, path: &Path) -> Result<()> {
+pub(crate) fn save(image: &ColorImage, path: &Path) -> Result<()> {
     // Never overwrites a file.
     let file = File::create_new(path)
         .with_context(|| format!("{} kann nicht angelegt werden", path.display()))?;

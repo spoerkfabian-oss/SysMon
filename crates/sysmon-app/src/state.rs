@@ -7,6 +7,7 @@ use sysmon_scan::{Filter, Kind, NodeId, Progress, ScanError, ScanResult, Selecti
 use sysmon_sensors::{Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::drives::DriveInfo;
+use crate::history::History;
 use crate::trash::{Checked, Outcome, Refusal};
 
 /// The two pages.
@@ -168,6 +169,7 @@ pub(crate) struct State {
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) drives: Vec<DriveInfo>,
     ranges: HashMap<SensorId, Range>,
+    pub(crate) history: History,
     generation: Generation,
     home: Option<PathBuf>,
 }
@@ -187,6 +189,7 @@ impl State {
             snapshot: None,
             drives: Vec::new(),
             ranges: HashMap::new(),
+            history: History::default(),
             generation: Generation::default(),
             home,
         }
@@ -335,6 +338,7 @@ impl State {
             // Until the next sample, `range` gives the current values.
             Action::ResetRanges => self.ranges.clear(),
             Action::Sample(snapshot) => {
+                self.history.add(&snapshot);
                 for sensor in &snapshot.sensors {
                     let value = sensor.value;
                     let first = Range {

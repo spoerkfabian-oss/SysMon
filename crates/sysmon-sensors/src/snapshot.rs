@@ -1,14 +1,21 @@
 //! The values of one moment.
 
+use std::time::Duration;
+
 /// Everything that was measured at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
+    /// When it was measured, since the same fixed moment for all snapshots.
+    pub time: Duration,
     /// The processor.
     pub cpu: Cpu,
     /// Main memory and swap.
     pub memory: Option<Memory>,
     /// Whole disks, not their partitions.
     pub disks: Vec<Disk>,
+    /// Network devices that are switched on. Without VPNs, bridges and so on, whose data also goes
+    /// through a real device.
+    pub networks: Vec<Network>,
     /// Temperatures, fans, voltages, currents and power.
     pub sensors: Vec<Sensor>,
     /// Graphics cards.
@@ -77,6 +84,19 @@ pub struct Disk {
     pub written: Option<f64>,
     /// How much of the time the disk was busy, in percent.
     pub busy: Option<f32>,
+}
+
+/// A network device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Network {
+    /// The name in the system, for example `enp5s0`.
+    pub name: String,
+    /// Whether it works without a cable.
+    pub wireless: bool,
+    /// Bytes received per second.
+    pub received: Option<f64>,
+    /// Bytes sent per second.
+    pub sent: Option<f64>,
 }
 
 /// Names a sensor. Stays the same when the system numbers its devices differently.

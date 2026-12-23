@@ -108,6 +108,31 @@ pub fn diskstats(text: &str) -> Vec<(String, DiskCounters)> {
     text.lines().filter_map(line).collect()
 }
 
+/// What a network interface has moved since the start of the computer, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetCounters {
+    /// Received.
+    pub received: u64,
+    /// Sent.
+    pub sent: u64,
+}
+
+/// `/proc/net/dev`: all interfaces with their names.
+pub fn net_dev(text: &str) -> Vec<(String, NetCounters)> {
+    let line = |line: &str| {
+        // Old kernels write no space after the colon.
+        let (name, values) = line.rsplit_once(':')?;
+        let fields: Vec<_> = values.split_ascii_whitespace().collect();
+        let number = |i: usize| fields.get(i)?.parse::<u64>().ok();
+        let counters = NetCounters {
+            received: number(0)?,
+            sent: number(8)?,
+        };
+        Some((name.trim().to_owned(), counters))
+    };
+    text.lines().filter_map(line).collect()
+}
+
 /// `/proc/cpuinfo`: the name of the processor and the clock of every core in MHz.
 pub fn cpuinfo(text: &str) -> (Option<String>, Vec<(u32, f32)>) {
     let mut name = None;
@@ -229,6 +254,23 @@ broken
         assert_eq!(disks[1].1.written, 9_823_144 * 512);
         assert_eq!(disks[1].1.busy_ms, 98_120);
         assert_eq!(disks[2].1.busy_ms, 60);
+    }
+
+    #[test]
+    fn network_counters() {
+        let text = "\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:  912345    1200    0    0    0     0          0         0   912345    1200    0    0    0     0       0          0
+enp5s0: 7812345678 6123456    0   12    0     0          0     45123 412345678 2123456    0    0    0     0       0          0
+wlp3s0:100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0
+";
+        let names = net_dev(text);
+        assert_eq!(names.len(), 3);
+        assert_eq!(names[1].0, "enp5s0");
+        assert_eq!(names[1].1.received, 7_812_345_678);
+        assert_eq!(names[1].1.sent, 412_345_678);
+        assert_eq!((names[2].1.received, names[2].1.sent), (100, 200));
     }
 
     #[test]

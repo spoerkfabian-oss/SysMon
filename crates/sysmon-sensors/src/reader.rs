@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::parse::{self, CpuTime, DiskCounters};
-use crate::snapshot::{Battery, Core, Cpu, Disk, Sensor, SensorId, SensorKind, Snapshot};
+use crate::parse::{self, CpuTime, DiskCounters, NetCounters};
+use crate::snapshot::{Battery, Core, Cpu, Disk, Network, Sensor, SensorId, SensorKind, Snapshot};
 
 /// Where the system files are. Tests use their own folders.
 #[derive(Debug, Clone)]
@@ -32,6 +32,7 @@ struct Counters {
     all: Option<CpuTime>,
     cores: HashMap<u32, CpuTime>,
     disks: HashMap<String, DiskCounters>,
+    networks: HashMap<String, NetCounters>,
 }
 
 /// The second graphics card of a laptop is asked at most this often. Every question keeps it awake,
@@ -66,16 +67,20 @@ impl Reader {
     pub fn sample(&mut self, now: Duration) -> Snapshot {
         let (all, cores) = parse::stat(&self.proc("stat"));
         let disks = parse::diskstats(&self.proc("diskstats"));
+        let networks = parse::net_dev(&self.proc("net/dev"));
         let after = Counters {
             time: now,
             all,
             cores: cores.into_iter().collect(),
             disks: disks.into_iter().collect(),
+            networks: networks.into_iter().collect(),
         };
         let snapshot = Snapshot {
+            time: now,
             cpu: self.cpu(&after),
             memory: parse::meminfo(&self.proc("meminfo")),
             disks: self.disks(&after),
+            networks: self.networks(&after),
             sensors: self.sensors(now),
             gpus: Vec::new(),
             batteries: self.batteries(),
@@ -118,13 +123,41 @@ impl Reader {
         }
     }
 
+    /// Seconds since the last sample, `None` if there is none or no time has passed.
+    fn seconds_until(&self, after: &Counters) -> Option<f64> {
+        let time = after.time.checked_sub(self.before.as_ref()?.time)?;
+        Some(time.as_secs_f64()).filter(|seconds| *seconds > 0.0)
+    }
+
+    fn networks(&self, after: &Counters) -> Vec<Network> {
+        let seconds = self.seconds_until(after);
+        let mut networks = Vec::new();
+        for folder in folders(&self.roots.sys.join("class/net")) {
+            // Only real devices have one; VPNs, bridges and containers do not.
+            if !folder.join("device").exists()
+                || read_text(&folder.join("operstate")).as_deref() == Some("down")
+            {
+                continue;
+            }
+            let name = file_name(&folder);
+            let now = after.networks.get(&name);
+            let before = self.before.as_ref().and_then(|c| c.networks.get(&name));
+            let rate = |value: fn(&NetCounters) -> u64| {
+                let difference = value(now?).checked_sub(value(before?))?;
+                Some(difference as f64 / seconds?)
+            };
+            networks.push(Network {
+                wireless: folder.join("wireless").exists() || folder.join("phy80211").exists(),
+                received: rate(|network| network.received),
+                sent: rate(|network| network.sent),
+                name,
+            });
+        }
+        networks
+    }
+
     fn disks(&self, after: &Counters) -> Vec<Disk> {
-        let seconds = self
-            .before
-            .as_ref()
-            .and_then(|before| after.time.checked_sub(before.time))
-            .map(|time| time.as_secs_f64())
-            .filter(|seconds| *seconds > 0.0);
+        let seconds = self.seconds_until(after);
         let mut disks = Vec::new();
         for folder in folders(&self.roots.sys.join("block")) {
             // Only real disks have a device; loop devices, zram, RAID and so on do not.
@@ -613,6 +646,37 @@ mod tests {
         fake.write("sys/class/hwmon/hwmon0/temp1_input", "60000");
         let sensors = reader.sample(Duration::from_secs(1)).sensors;
         assert_eq!(sensors[0].value, 60.0);
+    }
+
+    #[test]
+    fn only_real_networks_count() {
+        let fake = Fake::new();
+        for name in ["enp5s0", "tun0", "wlp3s0"] {
+            fake.write(&format!("sys/class/net/{name}/operstate"), "up\n");
+        }
+        fake.write("sys/class/net/enp5s0/device/vendor", "0x8086");
+        fake.write("sys/class/net/wlp3s0/device/vendor", "0x8086");
+        fake.write("sys/class/net/wlp3s0/operstate", "down\n");
+        let counters = |bytes: u64| {
+            let zeros = "0 0 0 0 0 0 0";
+            let line = |name| format!("{name}: {bytes} {zeros} 5 {zeros}\n");
+            fake.write("proc/net/dev", &(line("enp5s0") + &line("tun0")));
+        };
+        let mut reader = fake.reader();
+        counters(1000);
+        let first = reader.sample(Duration::from_secs(1)).networks;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (first[0].name.as_str(), first[0].received),
+            ("enp5s0", None)
+        );
+        counters(5000);
+        let second = &reader.sample(Duration::from_secs(3)).networks[0];
+        assert_eq!((second.received, second.sent), (Some(2000.0), Some(0.0)));
+        // The driver was loaded anew.
+        counters(10);
+        let third = &reader.sample(Duration::from_secs(4)).networks[0];
+        assert_eq!(third.received, None);
     }
 
     #[test]
