@@ -67,11 +67,12 @@ pub(crate) fn sensor(kind: SensorKind, value: f64) -> String {
     optional(Some(value), digits, unit)
 }
 
-/// A file name that is safe to draw: without line breaks and invisible direction marks.
+/// A file name that is safe to draw: without line breaks and invisible characters, so that
+/// different names look different.
 pub(crate) fn name(name: &std::ffi::OsStr) -> String {
     let unsafe_char = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     };
     name.to_string_lossy().replace(unsafe_char, "\u{fffd}")
 }
@@ -107,5 +108,6 @@ mod tests {
     #[test]
     fn names_cannot_break_the_window() {
         assert_eq!(name("a\nb\u{202e}c".as_ref()), "a\u{fffd}b\u{fffd}c");
+        assert_eq!(name("a\u{200b}".as_ref()), "a\u{fffd}");
     }
 }

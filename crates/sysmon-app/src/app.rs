@@ -98,8 +98,8 @@ impl App {
                 }
             }
             Effect::CopyText(text) => self.ctx.copy_text(text),
-            Effect::ShowInFileManager(path, folder) => {
-                self.start_job(move || files::show(&path, folder).err().map(Action::Problem));
+            Effect::ShowInFileManager(path) => {
+                self.start_job(move || files::show(&path).err().map(Action::Problem));
             }
             Effect::CheckTrash(target, path, folder) => {
                 let home = self.state.home().map(Path::to_path_buf);

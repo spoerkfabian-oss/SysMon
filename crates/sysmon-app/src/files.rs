@@ -5,10 +5,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Opens the file manager. May take a while. The error is a message for the user.
-pub(crate) fn show(path: &Path, folder: bool) -> Result<(), String> {
-    if path.symlink_metadata().is_err() {
+pub(crate) fn show(path: &Path) -> Result<(), String> {
+    let Ok(data) = path.symlink_metadata() else {
         return Err("Das gibt es nicht mehr. Scanne den Ordner neu.".into());
-    }
+    };
     // This opens the folder around it and marks the file.
     let shown = run(
         "gdbus",
@@ -26,7 +26,11 @@ pub(crate) fn show(path: &Path, folder: bool) -> Result<(), String> {
         return Ok(());
     }
     // Never open a file itself, because that could start a program.
-    let folder = if folder { Some(path) } else { path.parent() };
+    let folder = if data.is_dir() {
+        Some(path)
+    } else {
+        path.parent()
+    };
     let opened = folder.is_some_and(|folder| run("xdg-open", &[&uri(folder)]));
     if opened {
         Ok(())
@@ -74,6 +78,6 @@ mod tests {
 
     #[test]
     fn a_missing_file_gives_a_message() {
-        assert!(show(Path::new("/no/such/file"), false).is_err());
+        assert!(show(Path::new("/no/such/file")).is_err());
     }
 }

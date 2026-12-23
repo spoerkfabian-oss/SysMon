@@ -8,6 +8,7 @@
 - 2026-12-23: Answers in German, code and docs in English.
 - 2026-12-23: Licence MIT.
 - 2026-12-23: Phase 2 comes from another session. From now on only one session works on SysMon.
+- 2026-12-23: The session on branch `claude/affectionate-gauss-si8e8j` goes on with SysMon alone.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
@@ -70,6 +71,9 @@
   check on the owner's computer.
 
 ## Known issues
+- If `/home` is a second view (bind mount) of a folder on a scanned drive, the home folder is not
+  recognised there. The system's own rights should still prevent moving it to the trash.
+- Moving a folder out of a scan with 100,000 files that have a second name elsewhere takes 20 ms.
 - Trash and file manager are not tested on a real desktop yet, only `gio trash` itself.
 - After moving something to the trash, a trash folder inside the scan does not grow in the window.
 - The window needs `libxkbcommon-x11.so` (package `libxkbcommon-x11-0`) and does not start under

@@ -68,6 +68,8 @@ pub(crate) enum Refusal {
 pub(crate) enum Outcome {
     /// It is in the trash.
     Moved,
+    /// It is gone, but the program reported an error.
+    Gone,
     /// Nothing was done.
     Refused(Refusal),
     /// It is still there. With the message of the program.
@@ -85,7 +87,9 @@ pub(crate) fn check(path: &Path, folder: bool, home: Option<&Path>) -> Result<Ch
         || home.join(".local/share/Trash"),
         |data| data.join("Trash"),
     );
-    allowed(path, &home, &trash, &mounts)?;
+    // The trash can be a link to another place.
+    let real_trash = trash.canonicalize().unwrap_or_else(|_| trash.clone());
+    allowed(path, &home, &[&trash, &real_trash], &mounts)?;
     let identity = identity(path)?;
     if identity.folder != folder {
         return Err(Refusal::Changed);
@@ -97,7 +101,7 @@ pub(crate) fn check(path: &Path, folder: bool, home: Option<&Path>) -> Result<Ch
     })
 }
 
-fn allowed(path: &Path, home: &Path, trash: &Path, mounts: &[PathBuf]) -> Result<(), Refusal> {
+fn allowed(path: &Path, home: &Path, trash: &[&Path], mounts: &[PathBuf]) -> Result<(), Refusal> {
     let normal = |part: Component| matches!(part, Component::RootDir | Component::Normal(_));
     if !path.is_absolute() || !path.components().all(normal) {
         return Err(Refusal::Unknown);
@@ -116,7 +120,8 @@ fn allowed(path: &Path, home: &Path, trash: &Path, mounts: &[PathBuf]) -> Result
         let name = part.as_os_str().as_bytes();
         name == b".Trash" || name.starts_with(b".Trash-")
     };
-    if path.starts_with(trash) || trash.starts_with(path) || path.components().any(is_trash) {
+    let touches = |trash: &&Path| path.starts_with(trash) || trash.starts_with(path);
+    if trash.iter().any(touches) || path.components().any(is_trash) {
         return Err(Refusal::Trash);
     }
     // If a folder on the way was replaced by a link, this would be another file.
@@ -175,10 +180,10 @@ pub(crate) fn move_there(checked: &Checked, command: &[OsString]) -> Outcome {
         Ok(now) => (now.device, now.inode) != (checked.identity.device, checked.identity.inode),
         Err(refusal) => refusal == Refusal::Missing,
     };
-    if output.status.success() && gone {
-        Outcome::Moved
-    } else {
-        Outcome::Failed(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    match (gone, output.status.success()) {
+        (true, true) => Outcome::Moved,
+        (true, false) => Outcome::Gone,
+        (false, _) => Outcome::Failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
     }
 }
 
@@ -212,7 +217,7 @@ mod tests {
         fs::create_dir_all(trash.join("files")).unwrap();
         fs::create_dir_all(base.join("usb/.Trash-1000/files")).unwrap();
         let mounts = [PathBuf::from("/"), base.join("usb/stick")];
-        let ask = |path: &Path| allowed(path, &home, &trash, &mounts);
+        let ask = |path: &Path| allowed(path, &home, &[&trash], &mounts);
         assert_eq!(ask(Path::new("/")), Err(Refusal::System));
         assert_eq!(ask(&home), Err(Refusal::Home));
         assert_eq!(ask(&base), Err(Refusal::Home));
@@ -289,6 +294,22 @@ mod tests {
         let outcome = move_there(&checked, &["sysmon-no-such-program".into()]);
         assert!(matches!(outcome, Outcome::Failed(text) if text.contains("fehlt")));
         assert!(file.exists());
+        let outcome = move_there(&checked, &shell("mv \"$1\" \"$1.x\"; exit 1"));
+        assert_eq!(outcome, Outcome::Gone);
+    }
+
+    #[test]
+    fn the_trash_is_recognised_behind_a_link() {
+        let (_dir, base) = home();
+        let home = base.join("home");
+        fs::create_dir_all(base.join("data/Trash/files")).unwrap();
+        fs::write(base.join("data/Trash/files/x"), "").unwrap();
+        fs::create_dir_all(home.join(".local/share")).unwrap();
+        symlink(base.join("data/Trash"), home.join(".local/share/Trash")).unwrap();
+        for (path, folder) in [("data/Trash", true), ("data/Trash/files/x", false)] {
+            let result = check(&base.join(path), folder, Some(&home));
+            assert_eq!(result, Err(Refusal::Trash), "{path}");
+        }
     }
 
     #[test]

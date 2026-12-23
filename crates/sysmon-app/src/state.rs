@@ -67,8 +67,7 @@ pub(crate) enum Effect {
     StartScan(Generation, PathBuf),
     CancelScan,
     PickFolder,
-    /// A path, and whether it is a folder.
-    ShowInFileManager(PathBuf, bool),
+    ShowInFileManager(PathBuf),
     CopyText(String),
     /// A path, and whether it is a folder.
     CheckTrash(Target, PathBuf, bool),
@@ -279,8 +278,7 @@ impl State {
             }
             Action::ShowInFileManager(node) => {
                 let tree = &self.view.as_ref()?.scan.tree;
-                let folder = matches!(tree.kind(node), Kind::Folder | Kind::Foreign);
-                return Some(Effect::ShowInFileManager(tree.path(node), folder));
+                return Some(Effect::ShowInFileManager(tree.path(node)));
             }
             Action::CopyPath(node) => {
                 let path = self.view.as_ref()?.scan.tree.path(node);
@@ -319,6 +317,15 @@ impl State {
                         self.notice = Some(format!(
                             "„{name}“ liegt jetzt im Papierkorb. Der Platz wird erst frei, wenn \
                              du den Papierkorb leerst."
+                        ));
+                        self.remove(target);
+                        self.trash = None;
+                    }
+                    Outcome::Gone => {
+                        let name = self.name(target.node);
+                        self.message = Some(format!(
+                            "„{name}“ ist nicht mehr da, aber beim Verschieben gab es einen \
+                             Fehler. Sieh im Papierkorb nach."
                         ));
                         self.remove(target);
                         self.trash = None;

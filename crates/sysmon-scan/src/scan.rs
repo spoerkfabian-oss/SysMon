@@ -611,6 +611,31 @@ mod tests {
         }
     }
 
+    /// Two backups that share all files. `cargo test --release -p sysmon-scan links_speed --
+    /// --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn links_speed() {
+        const FILES: u32 = 100_000;
+        let mut tree = Tree::new("/".into(), 0);
+        let folder = |name: &str| Entry::new(name.into(), Kind::Folder, 0);
+        let top = tree.add_children(Tree::ROOT, vec![folder("a"), folder("b")]);
+        let top = top.unwrap().start;
+        let [a, b] = [top, top + 1].map(|folder| {
+            let file = |i| Entry::new(format!("{i}").into(), Kind::File, 4096);
+            let files = (0..FILES).map(file).collect();
+            tree.add_children(id(folder), files).unwrap().start
+        });
+        for i in 0..FILES {
+            tree.set_links(vec![id(a + i), id(b + i)]);
+        }
+        tree.finish();
+        let before = std::time::Instant::now();
+        tree.remove(id(top)).unwrap();
+        println!("{:?}", before.elapsed());
+        assert_eq!(tree.size(Tree::ROOT), u64::from(FILES) * 4096);
+    }
+
     /// `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
     #[test]
     #[ignore = "measurement"]

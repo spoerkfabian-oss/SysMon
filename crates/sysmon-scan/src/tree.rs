@@ -1,5 +1,6 @@
 //! The result of a scan: all files and folders in one flat list.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -254,7 +255,9 @@ impl Tree {
             gone.folders += u64::from(folder);
             open.extend(self.children(id));
         }
-        self.move_links_out_of(id);
+        // Sorted once at the end, because there can be many links in the same folder.
+        let mut changed = HashSet::new();
+        self.move_links_out_of(id, &mut changed);
 
         let (size, files) = (self.size(id), self.files(id));
         let problems = self.unreadable_inside(id);
@@ -264,17 +267,21 @@ impl Tree {
         self.sorted[range].get_mut(place..)?.rotate_left(1);
         self.nodes[parent.0 as usize].children -= 1;
         self.nodes[id.0 as usize].removed = true;
-        self.change_sizes_around(id, |node| {
+        self.change_sizes_around(id, &mut changed, |node| {
             node.size = node.size.saturating_sub(size);
             node.files = node.files.saturating_sub(files);
             node.problems = node.problems.saturating_sub(problems);
         });
+        for folder in changed {
+            let range = self.node(folder).range();
+            sort(&self.nodes, &mut self.sorted[range]);
+        }
         self.find_special_folders();
         Some(gone)
     }
 
     /// If a name with the size of a file is inside of `gone`, another name gets the size.
-    fn move_links_out_of(&mut self, gone: NodeId) {
+    fn move_links_out_of(&mut self, gone: NodeId, changed: &mut HashSet<NodeId>) {
         let mut links = std::mem::take(&mut self.links);
         for names in &mut links {
             let Some(first) = names.first().copied() else {
@@ -294,20 +301,24 @@ impl Tree {
                     };
                 };
                 change(&mut self.nodes[name.0 as usize]);
-                self.change_sizes_around(name, change);
+                self.change_sizes_around(name, changed, change);
             }
         }
         links.retain(|names| names.len() > 1);
         self.links = links;
     }
 
-    /// Changes all folders around a node and sorts them again.
-    fn change_sizes_around(&mut self, id: NodeId, change: impl Fn(&mut Node)) {
+    /// Changes all folders around a node. The content of the `changed` ones must be sorted again.
+    fn change_sizes_around(
+        &mut self,
+        id: NodeId,
+        changed: &mut HashSet<NodeId>,
+        change: impl Fn(&mut Node),
+    ) {
         let mut current = id;
         while let Some(parent) = self.parent(current) {
             change(&mut self.nodes[parent.0 as usize]);
-            let range = self.node(parent).range();
-            sort(&self.nodes, &mut self.sorted[range]);
+            changed.insert(parent);
             current = parent;
         }
     }
