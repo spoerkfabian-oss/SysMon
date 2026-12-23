@@ -2,8 +2,9 @@
 
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use rustix::time::{ClockId, clock_gettime};
 use sysmon_sensors::{NvidiaWatcher, Reader, Roots, Snapshot};
 
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -29,8 +30,14 @@ pub(crate) fn two_samples() -> [Snapshot; 2] {
     [first, source.sample()]
 }
 
+/// Time since the computer was started. Also counts standby, so that the graphs have a gap there.
+fn now() -> Duration {
+    clock_gettime(ClockId::Boottime)
+        .try_into()
+        .unwrap_or_default()
+}
+
 struct Source {
-    start: Instant,
     reader: Reader,
     nvidia: NvidiaWatcher,
 }
@@ -38,14 +45,13 @@ struct Source {
 impl Source {
     fn new() -> Self {
         Self {
-            start: Instant::now(),
             reader: Reader::new(Roots::default()),
             nvidia: NvidiaWatcher::start(),
         }
     }
 
     fn sample(&mut self) -> Snapshot {
-        let mut snapshot = self.reader.sample(self.start.elapsed());
+        let mut snapshot = self.reader.sample(now());
         snapshot.gpus.extend(self.nvidia.latest());
         snapshot
     }

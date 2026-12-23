@@ -67,16 +67,27 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     });
 }
 
-/// Everything that is too hot, with its temperature.
+/// Everything that is too hot, each device once with its hottest sensor.
 pub(super) fn hot_parts(snapshot: &Snapshot) -> Vec<String> {
-    let sensors = snapshot.sensors.iter();
-    let sensors = sensors.filter(|sensor| sensor_heat(sensor) == Heat::Hot);
-    let mut hot: Vec<_> = sensors
-        .map(|sensor| {
-            let value = format::sensor(sensor.kind, sensor.value);
-            format!("{} {} ({value})", device(sensor), sensor.label)
-        })
-        .collect();
+    let mut hottest: Vec<&Sensor> = Vec::new();
+    for sensor in &snapshot.sensors {
+        if sensor_heat(sensor) != Heat::Hot {
+            continue;
+        }
+        let known = hottest
+            .iter_mut()
+            .find(|other| other.id.chip() == sensor.id.chip());
+        match known {
+            Some(other) if other.value < sensor.value => *other = sensor,
+            Some(_) => {}
+            None => hottest.push(sensor),
+        }
+    }
+    let text = |sensor: &Sensor| {
+        let value = format::sensor(sensor.kind, sensor.value);
+        format!("{} ({value})", device(sensor))
+    };
+    let mut hot: Vec<_> = hottest.into_iter().map(text).collect();
     // Cards of AMD and Intel are already there as sensors.
     let gpus = snapshot.gpus.iter();
     let gpus = gpus.filter(|gpu| gpu.maker == GpuMaker::Nvidia && gpu_heat(gpu) == Heat::Hot);
@@ -386,7 +397,7 @@ fn sensors(state: &State, sensors: &[Sensor], ui: &mut Ui) {
         });
     } else if !sensors
         .iter()
-        .any(|sensor| sensor.kind == SensorKind::Power)
+        .any(|sensor| sensor.kind == SensorKind::Power && device(sensor) == "Prozessor")
     {
         ui.weak("Die Leistung des Prozessors zeigt Linux nur Administratoren.");
     }

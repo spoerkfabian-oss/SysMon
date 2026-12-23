@@ -19,6 +19,7 @@ eframe.workspace = true
 egui.workspace = true
 png.workspace = true
 rfd.workspace = true
+rustix.workspace = true
 sysmon-scan.workspace = true
 sysmon-sensors.workspace = true
 

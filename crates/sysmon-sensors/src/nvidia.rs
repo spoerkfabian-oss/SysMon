@@ -33,7 +33,7 @@ impl NvidiaWatcher {
             latest: Arc::clone(&latest),
             stopped: Arc::clone(&stopped),
         };
-        thread::spawn(move || watch(&latest, &stopped));
+        thread::spawn(move || watch(&latest, &stopped, Path::new("/sys"), "nvidia-smi"));
         watcher
     }
 
@@ -50,10 +50,10 @@ impl Drop for NvidiaWatcher {
     }
 }
 
-fn watch(latest: &Mutex<Vec<Gpu>>, stopped: &AtomicBool) {
+fn watch(latest: &Mutex<Vec<Gpu>>, stopped: &AtomicBool, sys: &Path, program: &str) {
     while !stopped.load(Relaxed) {
         let mut gpus = Vec::new();
-        let rest = rest(Path::new("/sys"));
+        let rest = rest(sys);
         // Asking would wake up a sleeping laptop card and empty the battery.
         if let Rest::Asleep(cards) = &rest {
             let old = latest
@@ -63,7 +63,7 @@ fn watch(latest: &Mutex<Vec<Gpu>>, stopped: &AtomicBool) {
             gpus = sleeping(cards, &old);
         } else {
             let arguments = [parse::NVIDIA_QUERY, "--format=csv,noheader,nounits"];
-            match run("nvidia-smi", &arguments, TIMEOUT) {
+            match run(program, &arguments, TIMEOUT) {
                 Ok(Answer::Text(text)) => gpus = parse::nvidia_smi(&text),
                 Ok(Answer::Failed) => {}
                 Ok(Answer::TimedOut(mut child)) => {
@@ -76,7 +76,14 @@ fn watch(latest: &Mutex<Vec<Gpu>>, stopped: &AtomicBool) {
                     let _ = child.kill();
                     let _ = child.wait();
                 }
-                Err(error) if error.kind() == ErrorKind::NotFound => return,
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    // A card that was shown as sleeping is awake now, but nobody can ask it.
+                    latest
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clear();
+                    return;
+                }
                 Err(_) => {}
             }
         }
@@ -222,6 +229,18 @@ mod tests {
         assert_eq!(rest(dir.path()), Rest::Sparing);
         card(1, "0x10de\n", "0", "active\n");
         assert_eq!(rest(dir.path()), Rest::Sparing);
+    }
+
+    #[test]
+    fn without_the_tool_no_card_stays_asleep_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let latest = Mutex::new(vec![Gpu {
+            asleep: true,
+            ..Gpu::default()
+        }]);
+        let stopped = AtomicBool::new(false);
+        watch(&latest, &stopped, dir.path(), "sysmon-no-such-program");
+        assert!(latest.into_inner().unwrap().is_empty());
     }
 
     #[test]

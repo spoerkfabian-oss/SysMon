@@ -103,6 +103,13 @@ pub struct Network {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SensorId(pub(crate) String);
 
+impl SensorId {
+    /// The chip that the sensor belongs to. Different for two equal chips.
+    pub fn chip(&self) -> &str {
+        self.0.rsplit_once('/').map_or(&self.0, |(chip, _)| chip)
+    }
+}
+
 /// What a sensor measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SensorKind {

@@ -2187,6 +2187,7 @@ dependencies = [
  "egui",
  "png",
  "rfd",
+ "rustix 1.1.7",
  "sysmon-scan",
  "sysmon-sensors",
  "tempfile",

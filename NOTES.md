@@ -81,3 +81,4 @@
   tested only with made-up files in the documented format, not on real hardware yet.
 - btrfs snapshots may count shared data several times.
 - Whether a laptop's second card really falls asleep while SysMon runs must be checked on a real laptop.
+- With two NVIDIA cards, `nvidia-smi` also asks a sleeping one while the other is awake.

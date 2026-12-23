@@ -623,3 +623,33 @@ fn hot_parts_are_named_and_sleeping_cards_show_no_values() {
     assert!(shows(&program, "Schläft gerade") && !shows(&program, "Leistung"));
     assert!(!shows(&program, "Heiß:"));
 }
+
+#[test]
+fn a_hot_processor_is_named_once() {
+    let sys = tempfile::tempdir().unwrap();
+    let chip = sys.path().join("class/hwmon/hwmon0");
+    fs::create_dir_all(&chip).unwrap();
+    for (file, text) in [
+        ("name", "coretemp"),
+        ("temp1_input", "95000"),
+        ("temp1_label", "Package id 0"),
+        ("temp2_input", "97000"),
+        ("temp2_label", "Core 0"),
+        ("temp3_input", "50000"),
+    ] {
+        fs::write(chip.join(file), text).unwrap();
+    }
+    let mut reader = Reader::new(Roots {
+        proc: sys.path().into(),
+        sys: sys.path().into(),
+        ..Roots::default()
+    });
+    let mut program = program();
+    click(&mut program, "Hardware");
+    program
+        .app
+        .act(Action::Sample(reader.sample(std::time::Duration::ZERO)));
+    program.wait();
+    assert!(program.texts().contains(&"Heiß: Prozessor (97 °C)"));
+    assert!(shows(&program, "Die Leistung des Prozessors"));
+}

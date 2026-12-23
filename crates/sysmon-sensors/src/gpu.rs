@@ -16,8 +16,8 @@ pub(crate) struct Gpus {
     /// The last values, for cards that must not be asked all the time.
     held: HashMap<GpuId, Gpu>,
     names: HashMap<GpuId, Option<String>>,
-    /// Energy used so far in millionths of a joule, and when that was.
-    energy: HashMap<GpuId, (Duration, i64)>,
+    /// Energy used so far in millionths of a joule, when that was and which file said it.
+    energy: HashMap<GpuId, (Duration, i64, &'static str)>,
 }
 
 impl Gpus {
@@ -106,8 +106,11 @@ impl Gpus {
         let chip = |file: &str| read_number(&hwmon.as_ref()?.join(file));
         let power = of_kind(SensorKind::Power).map(|sensor| sensor.value);
         let power = power.or_else(|| {
-            let energy = chip("energy1_input")?;
-            let (time, before) = self.energy.insert(gpu.id, (now, energy))?;
+            // The whole card, or else only its main chip.
+            let files = ["energy1_input", "energy2_input"];
+            let (energy, file) = files.iter().find_map(|file| Some((chip(file)?, *file)))?;
+            let old = self.energy.insert(gpu.id, (now, energy, file));
+            let (time, before, _) = old.filter(|(.., old)| *old == file)?;
             let seconds = now.checked_sub(time)?.as_secs_f64();
             let used = energy.checked_sub(before).filter(|used| *used >= 0)?;
             (seconds > 0.0).then(|| used as f64 / 1e6 / seconds)
@@ -256,6 +259,13 @@ mod tests {
         fake.write("drm/card1/gt_act_freq_mhz", "1150\n");
         let second = &reader.sample(Duration::from_secs(3)).gpus[0];
         assert_eq!((second.power, second.mhz), (Some(15.0), Some(1150.0)));
+        // Another counter must not be compared with the first one.
+        fs::remove_file(fake.device().join("hwmon/hwmon4/energy1_input")).unwrap();
+        fake.write("hwmon/hwmon4/energy2_input", "95000000\n");
+        let third = reader.sample(Duration::from_secs(4)).gpus[0].power;
+        fake.write("hwmon/hwmon4/energy2_input", "105000000\n");
+        let fourth = reader.sample(Duration::from_secs(5)).gpus[0].power;
+        assert_eq!((third, fourth), (None, Some(10.0)));
     }
 
     #[test]
