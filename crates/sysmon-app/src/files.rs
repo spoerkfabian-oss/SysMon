@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 /// Opens the file manager. May take a while. The error is a message for the user.
 pub(crate) fn show(path: &Path) -> Result<(), String> {
     let Ok(data) = path.symlink_metadata() else {
-        return Err("Das gibt es nicht mehr. Scanne den Ordner neu.".into());
+        return Err("This no longer exists. Scan the folder again.".into());
     };
     // This opens the folder around it and marks the file.
     let shown = run(
@@ -35,7 +35,7 @@ pub(crate) fn show(path: &Path) -> Result<(), String> {
     if opened {
         Ok(())
     } else {
-        Err("Der Dateimanager lässt sich nicht öffnen.".into())
+        Err("The file manager cannot be opened.".into())
     }
 }
 

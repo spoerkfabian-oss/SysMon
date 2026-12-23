@@ -171,6 +171,19 @@ impl GpuId {
     }
 }
 
+/// Like the system writes it, for example `0000:01:00.0`.
+impl std::fmt::Display for GpuId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            domain,
+            bus,
+            device,
+            function,
+        } = self;
+        write!(f, "{domain:04x}:{bus:02x}:{device:02x}.{function:x}")
+    }
+}
+
 /// Who made a graphics card.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GpuMaker {

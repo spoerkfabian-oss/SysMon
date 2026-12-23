@@ -1,71 +1,76 @@
-//! The tab for hardware values.
+//! The tab for hardware values: all parts on the left, the chosen one with its graphs on the right.
 
 use std::time::Duration;
 
 use egui::{
-    CentralPanel, Color32, Frame, Grid, Panel, ProgressBar, RichText, ScrollArea, Ui, vec2,
+    Align2, CentralPanel, Color32, FontId, Panel, ProgressBar, Rect, RichText, ScrollArea, Sense,
+    Stroke, Ui, pos2, vec2,
 };
-use sysmon_sensors::{
-    Battery, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, SensorKind, Snapshot,
-};
+use sysmon_sensors::{Battery, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, Snapshot};
 
-use super::graph::{self, Scale};
-use super::{ACCENT, HOT, WARM, heat_color};
+use super::graph::{Graph, Scale};
+use super::{ACCENT, HOT, WARM, heat_color, sensors};
 use crate::format;
-use crate::history::{Series, cpu_temperature};
-use crate::state::{Action, Heat, State, gpu_heat, sensor_heat};
+use crate::history::{Series, cpu_clock, cpu_temperature};
+use crate::state::{Action, Heat, Page, State, gpu_heat, sensor_heat};
 
-/// The second line in a graph.
-const SECOND: Color32 = Color32::from_rgb(190, 130, 240);
+const MEMORY: Color32 = Color32::from_rgb(178, 124, 240);
+const DISK: Color32 = Color32::from_rgb(98, 196, 98);
+const NETWORK: Color32 = Color32::from_rgb(232, 150, 72);
+const GPU: Color32 = Color32::from_rgb(60, 196, 200);
+const BATTERY: Color32 = Color32::from_rgb(214, 200, 84);
+
+/// Height of the most important graph of a page.
+const BIG: f32 = 190.0;
+const SMALL: f32 = 84.0;
+/// Lower speeds must not look like a lot.
+const LEAST_SPEED: f64 = 100.0 * 1024.0;
 
 pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
-    Panel::top("hardware toolbar").show(ui, |ui| {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Min/Max zurücksetzen").clicked() {
-                actions.push(Action::ResetRanges);
-            }
-            let hot = state.snapshot.as_ref().map(hot_parts).unwrap_or_default();
-            if !hot.is_empty() {
-                let text = format!("Heiß: {}", hot.join(", "));
-                ui.colored_label(HOT, RichText::new(text).strong())
-                    .on_hover_text("Prüfe, ob die Lüfter laufen und frei von Staub sind.");
-            }
+    let Some(snapshot) = &state.snapshot else {
+        CentralPanel::default().show(ui, |ui| {
+            ui.centered_and_justified(|ui| ui.label("Reading the sensors …"));
         });
-        ui.add_space(4.0);
-    });
-    CentralPanel::default().show(ui, |ui| {
-        let Some(snapshot) = &state.snapshot else {
-            ui.centered_and_justified(|ui| ui.label("Die Sensoren werden gelesen …"));
-            return;
-        };
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.columns(2, |columns| {
-                let [left, right] = columns else {
-                    return;
-                };
-                let graphs = Graphs {
-                    state,
-                    now: snapshot.time,
-                };
-                let temperature = cpu_temperature(&snapshot.sensors);
-                cpu(&snapshot.cpu, temperature, &graphs, left);
-                if let Some(value) = &snapshot.memory {
-                    memory(value, &graphs, left);
+        return;
+    };
+    let entries = entries(snapshot);
+    // The chosen part can be gone, for example an unplugged disk.
+    let page = match entries.iter().any(|entry| entry.page == state.page) {
+        true => &state.page,
+        false => &Page::Cpu,
+    };
+    Panel::left("parts")
+        .default_size(250.0)
+        .size_range(190.0..=380.0)
+        .show(ui, |ui| {
+            ui.add_space(4.0);
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for entry in &entries {
+                    if entry.show(state, snapshot.time, entry.page == *page, ui) {
+                        actions.push(Action::SelectPage(entry.page.clone()));
+                    }
                 }
-                for value in &snapshot.gpus {
-                    gpu(value, &graphs, left);
-                }
-                let discharging = |battery: &&Battery| is_discharging(battery);
-                let only = snapshot.batteries.iter().filter(discharging).count() == 1;
-                for value in &snapshot.batteries {
-                    battery(value, only, left);
-                }
-                sensors(state, &snapshot.sensors, right);
-                disks(&snapshot.disks, &graphs, right);
-                networks(&snapshot.networks, &graphs, right);
             });
         });
+    CentralPanel::default().show(ui, |ui| {
+        let hot = hot_parts(snapshot);
+        if !hot.is_empty() {
+            let text = format!("Hot: {}", hot.join(", "));
+            ui.colored_label(HOT, RichText::new(text).strong())
+                .on_hover_text("Check that the fans are running and free of dust.");
+        }
+        ScrollArea::vertical()
+            .id_salt(page)
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let view = View {
+                    state,
+                    snapshot,
+                    now: snapshot.time,
+                };
+                view.page(page, ui, actions);
+            });
     });
 }
 
@@ -87,7 +92,7 @@ pub(super) fn hot_parts(snapshot: &Snapshot) -> Vec<String> {
     }
     let text = |sensor: &Sensor| {
         let value = format::sensor(sensor.kind, sensor.value);
-        format!("{} ({value})", device(sensor))
+        format!("{} ({value})", sensors::device(sensor))
     };
     let mut hot: Vec<_> = hottest.into_iter().map(text).collect();
     // Cards of AMD and Intel are already there as sensors.
@@ -95,48 +100,542 @@ pub(super) fn hot_parts(snapshot: &Snapshot) -> Vec<String> {
     let gpus = gpus.filter(|gpu| gpu.maker == GpuMaker::Nvidia && gpu_heat(gpu) == Heat::Hot);
     hot.extend(gpus.map(|gpu| {
         let value = format::optional(gpu.temperature, 0, "°C");
-        format!("Grafikkarte ({value})")
+        format!("Graphics card ({value})")
     }));
     hot
 }
 
-fn line_color(heat: Heat) -> Color32 {
-    match heat {
-        Heat::Normal => ACCENT,
-        Heat::Warm => WARM,
-        Heat::Hot => HOT,
+/// One part of the computer in the list on the left.
+struct Entry {
+    page: Page,
+    title: String,
+    /// The most important values.
+    lines: [String; 2],
+    hot: bool,
+    color: Color32,
+    graph: Option<(Series, Scale)>,
+}
+
+fn entries(snapshot: &Snapshot) -> Vec<Entry> {
+    let percent = |value: Option<f32>| format::optional(value, 0, "%");
+    let cpu = &snapshot.cpu;
+    let temperature = cpu_temperature(&snapshot.sensors);
+    let degrees = temperature.map(|sensor| format::sensor(sensor.kind, sensor.value));
+    let mut entries = vec![Entry {
+        page: Page::Cpu,
+        title: "CPU".into(),
+        lines: [
+            format!("{}   {}", percent(cpu.load), clock(cpu_clock(cpu))),
+            degrees.unwrap_or_default(),
+        ],
+        hot: temperature.is_some_and(|sensor| sensor_heat(sensor) == Heat::Hot),
+        color: ACCENT,
+        graph: Some((Series::CpuLoad, Scale::Fixed(100.0))),
+    }];
+    if let Some(memory) = &snapshot.memory {
+        entries.push(Entry {
+            page: Page::Memory,
+            title: "Memory".into(),
+            lines: [
+                used_of(memory.used(), memory.total),
+                percent(part(memory.used(), memory.total)),
+            ],
+            hot: false,
+            color: MEMORY,
+            graph: Some((Series::Memory, Scale::Fixed(100.0))),
+        });
+    }
+    for disk in &snapshot.disks {
+        entries.push(Entry {
+            page: Page::Disk(disk.name.clone()),
+            title: format!("Disk ({})", disk.name),
+            lines: match &disk.model {
+                Some(model) => [model.clone(), percent(disk.busy)],
+                None => [percent(disk.busy), String::new()],
+            },
+            hot: false,
+            color: DISK,
+            graph: Some((Series::DiskBusy(disk.name.clone()), Scale::Fixed(100.0))),
+        });
+    }
+    for network in &snapshot.networks {
+        entries.push(Entry {
+            page: Page::Network(network.name.clone()),
+            title: format!("{} ({})", network_kind(network), network.name),
+            lines: [
+                format!("Receive {}", speed(network.received)),
+                format!("Send {}", speed(network.sent)),
+            ],
+            hot: false,
+            color: NETWORK,
+            graph: Some((
+                Series::NetIn(network.name.clone()),
+                Scale::Highest(LEAST_SPEED),
+            )),
+        });
+    }
+    for (number, gpu) in snapshot.gpus.iter().enumerate() {
+        let title = match snapshot.gpus.len() {
+            1 => "GPU".into(),
+            _ => format!("GPU {number}"),
+        };
+        let (value, graph) = if gpu.asleep {
+            ("Asleep".into(), None)
+        } else if hides_load(gpu) {
+            let graph = (Series::GpuClock(gpu.id), Scale::Highest(LEAST_CLOCK));
+            (clock(gpu.mhz.map(f64::from)), Some(graph))
+        } else {
+            let graph = (Series::GpuLoad(gpu.id), Scale::Fixed(100.0));
+            (percent(gpu.load), Some(graph))
+        };
+        let degrees = gpu.temperature.map(|_| degrees_of(gpu));
+        entries.push(Entry {
+            page: Page::Gpu(gpu.id),
+            title,
+            lines: [
+                gpu_name(gpu).to_owned(),
+                format!("{value}   {}", degrees.unwrap_or_default()),
+            ],
+            hot: gpu_heat(gpu) == Heat::Hot,
+            color: GPU,
+            graph,
+        });
+    }
+    for battery in &snapshot.batteries {
+        entries.push(Entry {
+            page: Page::Battery(battery.name.clone()),
+            title: format!("Battery ({})", battery.name),
+            lines: [
+                percent(battery.percent),
+                battery_status(battery).to_lowercase(),
+            ],
+            hot: false,
+            color: BATTERY,
+            graph: Some((Series::Charge(battery.name.clone()), Scale::Fixed(100.0))),
+        });
+    }
+    let (count, hot) = (snapshot.sensors.len(), hot_parts(snapshot).len());
+    entries.push(Entry {
+        page: Page::Sensors,
+        title: "All sensors".into(),
+        lines: [
+            format!("{count} values with min and max"),
+            match hot {
+                0 => String::new(),
+                hot => format!("{hot} hot"),
+            },
+        ],
+        hot: hot > 0,
+        color: Color32::GRAY,
+        graph: None,
+    });
+    entries
+}
+
+impl Entry {
+    /// Returns whether it was clicked.
+    fn show(&self, state: &State, now: Duration, chosen: bool, ui: &mut Ui) -> bool {
+        const HEIGHT: f32 = 62.0;
+        const PICTURE: egui::Vec2 = vec2(64.0, 42.0);
+        let size = vec2(ui.available_width(), HEIGHT);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let label = || egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &self.title);
+        response.widget_info(label);
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        if chosen {
+            painter.rect_filled(rect, 4.0, Color32::from_white_alpha(22));
+        } else if response.hovered() {
+            painter.rect_filled(rect, 4.0, Color32::from_white_alpha(10));
+        }
+        let left = pos2(rect.left() + 8.0, rect.center().y);
+        let picture = Rect::from_min_size(left - vec2(0.0, PICTURE.y / 2.0), PICTURE);
+        if let Some((series, scale)) = &self.graph {
+            let lines = [(series.clone(), self.color)];
+            Graph::new(&state.history, now, &lines, scale).paint(&painter, picture, (1, 1));
+        } else {
+            painter.rect_filled(picture, 0.0, Color32::from_gray(17));
+            // Looks like a list.
+            for line in 0u8..4 {
+                let y = picture.top() + 9.0 + 8.0 * f32::from(line);
+                let stroke = Stroke::new(1.5, self.color.gamma_multiply(0.7));
+                painter.hline(picture.left() + 10.0..=picture.right() - 24.0, y, stroke);
+                painter.hline(picture.right() - 18.0..=picture.right() - 10.0, y, stroke);
+            }
+        }
+        let mut place = pos2(picture.right() + 10.0, rect.top() + 5.0);
+        let visuals = ui.visuals();
+        let strong = visuals.strong_text_color();
+        let title = FontId::proportional(14.5);
+        painter.text(place, Align2::LEFT_TOP, &self.title, title, strong);
+        place.y += 20.0;
+        let color = if self.hot { HOT } else { visuals.text_color() };
+        for line in &self.lines {
+            let font = FontId::proportional(11.5);
+            painter.text(place, Align2::LEFT_TOP, line, font, color);
+            place.y += 15.5;
+        }
+        response.clicked()
     }
 }
 
-/// Draws graphs of the last minute.
-struct Graphs<'a> {
+/// What is needed for the pages.
+struct View<'a> {
     state: &'a State,
+    snapshot: &'a Snapshot,
     now: Duration,
 }
 
-impl Graphs<'_> {
-    fn show(
+impl View<'_> {
+    fn page(&self, page: &Page, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let snapshot = self.snapshot;
+        let mut belongs: Vec<&Sensor> = Vec::new();
+        match page {
+            Page::Cpu => {
+                self.cpu(&snapshot.cpu, ui);
+                let sensors = snapshot.sensors.iter();
+                belongs.extend(sensors.filter(|sensor| sensors::device(sensor) == "CPU"));
+            }
+            Page::Memory => {
+                if let Some(memory) = &snapshot.memory {
+                    self.memory(memory, ui);
+                }
+            }
+            Page::Disk(name) => {
+                if let Some(disk) = snapshot.disks.iter().find(|disk| disk.name == *name) {
+                    self.disk(disk, ui);
+                    belongs = sensors::of_disk(disk, snapshot);
+                }
+            }
+            Page::Network(name) => {
+                let mut networks = snapshot.networks.iter();
+                if let Some(network) = networks.find(|network| network.name == *name) {
+                    self.network(network, ui);
+                }
+            }
+            Page::Gpu(id) => {
+                if let Some(gpu) = snapshot.gpus.iter().find(|gpu| gpu.id == *id) {
+                    self.gpu(gpu, ui);
+                    let address = format!("/{id}/");
+                    let sensors = snapshot.sensors.iter();
+                    belongs.extend(sensors.filter(|sensor| sensor.id.chip().contains(&address)));
+                }
+            }
+            Page::Battery(name) => {
+                let mut batteries = snapshot.batteries.iter();
+                if let Some(battery) = batteries.find(|battery| battery.name == *name) {
+                    self.battery(battery, ui);
+                }
+            }
+            Page::Sensors => {
+                title(ui, "All sensors", None);
+                sensors::all(self.state, &snapshot.sensors, ui, actions);
+            }
+        }
+        if !belongs.is_empty() {
+            ui.add_space(10.0);
+            sensors::table(self.state, &belongs, ui, actions);
+        }
+        if *page == Page::Cpu && !sensors::shows_cpu_power(&snapshot.sensors) {
+            ui.add_space(4.0);
+            ui.weak("Linux shows the power of the CPU only to administrators.");
+        }
+    }
+
+    /// A graph with its name and its highest value above it.
+    fn graph(
         &self,
         ui: &mut Ui,
+        (name, height): (&str, f32),
         lines: &[(Series, Color32)],
         scale: &Scale,
         label: impl Fn(f64) -> String,
     ) {
-        graph::show(ui, &self.state.history, self.now, lines, scale, label);
+        let graph = Graph::new(&self.state.history, self.now, lines, scale);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ends(ui, name, &label(graph.top));
+        let size = vec2(ui.available_width(), height);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        if ui.is_rect_visible(rect) {
+            graph.paint(ui.painter(), rect, (12, if height > 100.0 { 5 } else { 2 }));
+        }
+        if height > 100.0 {
+            ends(ui, "60 seconds", "now");
+        }
+        ui.add_space(6.0);
     }
 
-    fn percent(&self, ui: &mut Ui, series: Series) {
-        self.show(ui, &[(series, ACCENT)], &Scale::Fixed(100.0), |top| {
+    fn percent(&self, ui: &mut Ui, name: (&str, f32), series: Series, color: Color32) {
+        let lines = [(series, color)];
+        self.graph(ui, name, &lines, &Scale::Fixed(100.0), |top| {
             format::optional(Some(top), 0, "%")
         });
     }
 
-    /// One line for reading or receiving, one for writing or sending.
-    fn speeds(&self, ui: &mut Ui, into: Series, out: Series) {
-        const LEAST: f64 = 100.0 * 1024.0;
-        let lines = [(into, ACCENT), (out, SECOND)];
-        self.show(ui, &lines, &Scale::Highest(LEAST), |top| speed(Some(top)));
+    fn degrees(&self, ui: &mut Ui, series: Series, color: Color32, heat: Heat) {
+        let color = match heat {
+            Heat::Normal => color,
+            Heat::Warm => WARM,
+            Heat::Hot => HOT,
+        };
+        let name = ("Temperature", SMALL);
+        self.graph(ui, name, &[(series, color)], &Scale::Fixed(100.0), |top| {
+            format::optional(Some(top), 0, "°C")
+        });
     }
+
+    fn clock(&self, ui: &mut Ui, height: f32, series: Series, color: Color32) {
+        let scale = Scale::Highest(LEAST_CLOCK);
+        let lines = [(series, color)];
+        self.graph(ui, ("Speed", height), &lines, &scale, |top| {
+            clock(Some(top))
+        });
+    }
+
+    fn cpu(&self, cpu: &Cpu, ui: &mut Ui) {
+        title(ui, "CPU", cpu.name.as_deref());
+        self.percent(ui, ("Utilization", BIG), Series::CpuLoad, ACCENT);
+        let temperature = cpu_temperature(&self.snapshot.sensors);
+        let heat = temperature.map_or(Heat::Normal, sensor_heat);
+        let degrees = temperature.map(|sensor| format::sensor(sensor.kind, sensor.value));
+        let color = (heat != Heat::Normal).then(|| heat_color(heat, ui));
+        stats(
+            ui,
+            &[
+                ("Utilization", format::optional(cpu.load, 0, "%"), None),
+                ("Speed", clock(cpu_clock(cpu)), None),
+                (
+                    "Temperature",
+                    degrees.unwrap_or(format::MISSING.into()),
+                    color,
+                ),
+                ("Logical processors", cpu.cores.len().to_string(), None),
+            ],
+        );
+        ui.columns(2, |columns| {
+            if let [left, right] = columns {
+                self.clock(left, SMALL, Series::CpuClock, ACCENT);
+                self.degrees(right, Series::CpuTemperature, ACCENT, heat);
+            }
+        });
+        const WIDTH: f32 = 150.0;
+        let count = ((ui.available_width() / WIDTH) as usize).clamp(1, 8);
+        for cores in cpu.cores.chunks(count) {
+            ui.columns(count, |columns| {
+                for (ui, core) in columns.iter_mut().zip(cores) {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let load = format::optional(core.load, 0, "%");
+                    let text = format!("{load}  {}", clock(core.mhz.map(f64::from)));
+                    ends(ui, &format!("Core {}", core.number), &text);
+                    let size = vec2(ui.available_width(), 34.0);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    if ui.is_rect_visible(rect) {
+                        let lines = [(Series::Core(core.number), ACCENT)];
+                        let scale = Scale::Fixed(100.0);
+                        let graph = Graph::new(&self.state.history, self.now, &lines, &scale);
+                        graph.paint(ui.painter(), rect, (1, 1));
+                    }
+                }
+            });
+        }
+    }
+
+    fn memory(&self, memory: &Memory, ui: &mut Ui) {
+        title(ui, "Memory", Some(&format::bytes(memory.total)));
+        self.percent(ui, ("Memory usage", BIG), Series::Memory, MEMORY);
+        let used = memory.used();
+        stats(
+            ui,
+            &[
+                ("In use", format::bytes(used), None),
+                ("Available", format::bytes(memory.available), None),
+                (
+                    "Usage",
+                    format::optional(part(used, memory.total), 0, "%"),
+                    None,
+                ),
+            ],
+        );
+        if memory.swap_total > 0 {
+            let used = memory.swap_used();
+            let text = format!("Swap: {}", used_of(used, memory.swap_total));
+            bar(ui, part(used, memory.swap_total), text, MEMORY);
+        } else {
+            ui.weak("No swap is set up.");
+        }
+    }
+
+    fn disk(&self, disk: &Disk, ui: &mut Ui) {
+        title(ui, &format!("Disk ({})", disk.name), disk.model.as_deref());
+        let busy = Series::DiskBusy(disk.name.clone());
+        self.percent(ui, ("Active time", BIG), busy, DISK);
+        self.speeds(
+            ui,
+            ("Transfer rate", SMALL),
+            Series::DiskRead(disk.name.clone()),
+            Series::DiskWrite(disk.name.clone()),
+            DISK,
+        );
+        stats(
+            ui,
+            &[
+                ("Active time", format::optional(disk.busy, 0, "%"), None),
+                ("Read speed", speed(disk.read), Some(DISK)),
+                ("Write speed", speed(disk.written), Some(SECOND)),
+            ],
+        );
+    }
+
+    /// One line for reading or receiving, one for writing or sending.
+    fn speeds(&self, ui: &mut Ui, name: (&str, f32), into: Series, out: Series, color: Color32) {
+        let lines = [(into, color), (out, SECOND)];
+        self.graph(ui, name, &lines, &Scale::Highest(LEAST_SPEED), |top| {
+            speed(Some(top))
+        });
+    }
+
+    fn network(&self, network: &Network, ui: &mut Ui) {
+        title(ui, network_kind(network), Some(&network.name));
+        self.speeds(
+            ui,
+            ("Throughput", BIG),
+            Series::NetIn(network.name.clone()),
+            Series::NetOut(network.name.clone()),
+            NETWORK,
+        );
+        stats(
+            ui,
+            &[
+                ("Receive", speed(network.received), Some(NETWORK)),
+                ("Send", speed(network.sent), Some(SECOND)),
+            ],
+        );
+    }
+
+    fn gpu(&self, gpu: &Gpu, ui: &mut Ui) {
+        title(ui, "GPU", Some(gpu_name(gpu)));
+        if gpu.asleep {
+            ui.weak("Asleep right now to save power.");
+            return;
+        }
+        if hides_load(gpu) {
+            self.clock(ui, BIG, Series::GpuClock(gpu.id), GPU);
+            ui.weak("Intel's driver shows the utilization only to administrators.");
+        } else {
+            self.percent(ui, ("Utilization", BIG), Series::GpuLoad(gpu.id), GPU);
+        }
+        let heat = gpu_heat(gpu);
+        let color = (heat != Heat::Normal).then(|| heat_color(heat, ui));
+        let fan = match gpu.fan_rpm {
+            Some(rpm) => format::optional(Some(rpm), 0, "rpm"),
+            None => format::optional(gpu.fan, 0, "%"),
+        };
+        let mut values = vec![
+            ("Speed", clock(gpu.mhz.map(f64::from)), None),
+            ("Temperature", degrees_of(gpu), color),
+            ("Power", format::optional(gpu.power, 1, "W"), None),
+            ("Fan", fan, None),
+        ];
+        if !hides_load(gpu) {
+            let load = format::optional(gpu.load, 0, "%");
+            values.insert(0, ("Utilization", load, None));
+        }
+        stats(ui, &values);
+        if let (Some(used), Some(total)) = (gpu.memory_used, gpu.memory_total) {
+            let text = format!("Memory: {}", used_of(used, total));
+            bar(ui, part(used, total), text, GPU);
+            ui.add_space(6.0);
+        }
+        if gpu.temperature.is_some() {
+            self.degrees(ui, Series::GpuTemperature(gpu.id), GPU, heat);
+        }
+    }
+
+    fn battery(&self, battery: &Battery, ui: &mut Ui) {
+        title(ui, "Battery", Some(&battery.name));
+        let charge = Series::Charge(battery.name.clone());
+        self.percent(ui, ("Charge", BIG), charge, BATTERY);
+        let discharging = |battery: &&Battery| is_discharging(battery);
+        let only = self.snapshot.batteries.iter().filter(discharging).count() == 1;
+        let power = match battery.status.as_deref() {
+            // It feeds everything, so this is what the whole computer uses.
+            Some("Discharging") if only => "Computer uses",
+            Some("Discharging") => "Supplies",
+            Some("Charging") => "Charging with",
+            _ => "Power",
+        };
+        stats(
+            ui,
+            &[
+                ("Charge", format::optional(battery.percent, 0, "%"), None),
+                ("Status", battery_status(battery).into(), None),
+                (power, format::optional(battery.power, 1, "W"), None),
+                ("Health", format::optional(battery.health, 0, "%"), None),
+            ],
+        );
+        let series = Series::BatteryPower(battery.name.clone());
+        let lines = [(series, BATTERY)];
+        self.graph(ui, (power, SMALL), &lines, &Scale::Highest(5.0), |top| {
+            format::optional(Some(top), 1, "W")
+        });
+    }
+}
+
+/// The second line in a graph.
+const SECOND: Color32 = Color32::from_rgb(120, 170, 255);
+/// The upper edge of a clock graph is at least here, in MHz.
+const LEAST_CLOCK: f64 = 1000.0;
+
+/// Big values with their names above.
+fn stats(ui: &mut Ui, values: &[(&str, String, Option<Color32>)]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(26.0, 4.0);
+        for (name, value, color) in values {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.set_min_width(84.0);
+                ui.weak(*name);
+                let color = color.unwrap_or(ui.visuals().strong_text_color());
+                ui.label(RichText::new(value).size(19.0).color(color));
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
+
+fn title(ui: &mut Ui, name: &str, product: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(name).size(22.0).strong());
+        if let Some(product) = product {
+            ui.add(egui::Label::new(RichText::new(product).size(14.0).weak()).truncate());
+        }
+    });
+    ui.add_space(4.0);
+}
+
+/// Small text at both ends of a line.
+fn ends(ui: &mut Ui, left: &str, right: &str) {
+    ui.horizontal(|ui| {
+        ui.weak(RichText::new(left).size(11.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(right).size(11.0).weak()).truncate());
+        });
+    });
+}
+
+/// A bar with text in it. Without a value it is empty.
+fn bar(ui: &mut Ui, percent: Option<f32>, text: String, color: Color32) {
+    let color = match percent {
+        Some(percent) if percent >= 95.0 => HOT,
+        Some(percent) if percent >= 80.0 => WARM,
+        _ => color,
+    };
+    let bar = ProgressBar::new(percent.unwrap_or(0.0) / 100.0);
+    let text = RichText::new(text).color(Color32::WHITE);
+    ui.add(
+        bar.fill(color.gamma_multiply(0.6))
+            .corner_radius(2.0)
+            .text(text),
+    );
 }
 
 fn speed(value: Option<f64>) -> String {
@@ -145,75 +644,8 @@ fn speed(value: Option<f64>) -> String {
     })
 }
 
-fn card(ui: &mut Ui, title: &str, subtitle: Option<&str>, content: impl FnOnce(&mut Ui)) {
-    Frame::group(ui.style())
-        .fill(ui.visuals().faint_bg_color)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(15.0).strong());
-                if let Some(subtitle) = subtitle {
-                    ui.add(egui::Label::new(RichText::new(subtitle).weak()).truncate());
-                }
-            });
-            content(ui);
-        });
-}
-
-/// A bar with text in it. Without a value it is empty.
-fn bar(ui: &mut Ui, percent: Option<f32>, text: String) {
-    let color = match percent {
-        Some(percent) if percent >= 95.0 => HOT,
-        Some(percent) if percent >= 80.0 => WARM,
-        _ => ACCENT,
-    };
-    let bar = ProgressBar::new(percent.unwrap_or(0.0) / 100.0);
-    let text = RichText::new(text).color(Color32::WHITE);
-    ui.add(bar.fill(color.gamma_multiply(0.6)).text(text));
-}
-
-fn cpu(cpu: &Cpu, temperature: Option<&Sensor>, graphs: &Graphs, ui: &mut Ui) {
-    card(ui, "Prozessor", cpu.name.as_deref(), |ui| {
-        bar(ui, cpu.load, format::optional(cpu.load, 0, "%"));
-        graphs.percent(ui, Series::CpuLoad);
-        ui.columns(2, |columns| {
-            let [left, right] = columns else {
-                return;
-            };
-            left.weak("Takt, Durchschnitt");
-            let clock = [(Series::CpuClock, ACCENT)];
-            graphs.show(left, &clock, &Scale::Highest(1000.0), |top| {
-                format::optional(Some(top), 0, "MHz")
-            });
-            let text = temperature.map(|sensor| format::sensor(sensor.kind, sensor.value));
-            let heat = temperature.map_or(Heat::Normal, sensor_heat);
-            right.horizontal(|ui| {
-                ui.weak("Temperatur");
-                ui.colored_label(
-                    heat_color(heat, ui),
-                    text.as_deref().unwrap_or(format::MISSING),
-                );
-            });
-            let line = [(Series::CpuTemperature, line_color(heat))];
-            graphs.show(right, &line, &Scale::Fixed(100.0), |top| {
-                format::optional(Some(top), 0, "°C")
-            });
-        });
-        ui.columns(2, |columns| {
-            let half = cpu.cores.len().div_ceil(2);
-            for (ui, cores) in columns.iter_mut().zip(cpu.cores.chunks(half.max(1))) {
-                for core in cores {
-                    let load = format::optional(core.load, 0, "%");
-                    let clock = format::optional(core.mhz, 0, "MHz");
-                    bar(
-                        ui,
-                        core.load,
-                        format!("Kern {}: {load}, {clock}", core.number),
-                    );
-                }
-            }
-        });
-    });
+fn clock(mhz: Option<f64>) -> String {
+    format::optional(mhz.map(|mhz| mhz / 1000.0), 2, "GHz")
 }
 
 fn part(used: u64, total: u64) -> Option<f32> {
@@ -221,242 +653,44 @@ fn part(used: u64, total: u64) -> Option<f32> {
 }
 
 fn used_of(used: u64, total: u64) -> String {
-    format!("{} von {}", format::bytes(used), format::bytes(total))
+    format!("{} of {}", format::bytes(used), format::bytes(total))
 }
 
-fn memory(memory: &Memory, graphs: &Graphs, ui: &mut Ui) {
-    card(ui, "Arbeitsspeicher", None, |ui| {
-        let used = memory.used();
-        bar(ui, part(used, memory.total), used_of(used, memory.total));
-        graphs.percent(ui, Series::Memory);
-        if memory.swap_total > 0 {
-            let used = memory.swap_used();
-            let text = format!("Swap: {}", used_of(used, memory.swap_total));
-            bar(ui, part(used, memory.swap_total), text);
-        } else {
-            ui.weak("Kein Swap eingerichtet");
-        }
-    });
+fn network_kind(network: &Network) -> &'static str {
+    if network.wireless {
+        "Wi-Fi"
+    } else {
+        "Ethernet"
+    }
 }
 
-fn gpu(gpu: &Gpu, graphs: &Graphs, ui: &mut Ui) {
-    let maker = match gpu.maker {
+fn gpu_name(gpu: &Gpu) -> &str {
+    gpu.name.as_deref().unwrap_or(match gpu.maker {
         GpuMaker::Nvidia => "NVIDIA",
         GpuMaker::Amd => "AMD",
         GpuMaker::Intel => "Intel",
-    };
-    let name = gpu.name.as_deref().unwrap_or(maker);
-    card(ui, "Grafikkarte", Some(name), |ui| {
-        if gpu.asleep {
-            ui.weak("Schläft gerade, um Strom zu sparen.");
-            return;
-        }
-        if gpu.load.is_none() && gpu.maker == GpuMaker::Intel {
-            ui.weak("Die Auslastung zeigt Intels Treiber nur Administratoren.");
-        } else {
-            bar(ui, gpu.load, format::optional(gpu.load, 0, "%"));
-            graphs.percent(ui, Series::GpuLoad(gpu.id));
-        }
-        if let (Some(used), Some(total)) = (gpu.memory_used, gpu.memory_total) {
-            let text = format!("Speicher: {}", used_of(used, total));
-            bar(ui, part(used, total), text);
-        }
-        let heat = gpu_heat(gpu);
-        ui.horizontal_wrapped(|ui| {
-            let text = format!("Temperatur {}", format::optional(gpu.temperature, 0, "°C"));
-            ui.colored_label(heat_color(heat, ui), text);
-            let fan = match gpu.fan_rpm {
-                Some(rpm) => format::sensor(SensorKind::Fan, rpm.into()),
-                None => format::optional(gpu.fan, 0, "%"),
-            };
-            ui.label(format!("Lüfter {fan}"));
-            ui.label(format!("Leistung {}", format::optional(gpu.power, 1, "W")));
-            ui.label(format!("Takt {}", format::optional(gpu.mhz, 0, "MHz")));
-        });
-        if gpu.temperature.is_some() {
-            let line = [(Series::GpuTemperature(gpu.id), line_color(heat))];
-            graphs.show(ui, &line, &Scale::Fixed(100.0), |top| {
-                format::optional(Some(top), 0, "°C")
-            });
-        }
-    });
+    })
+}
+
+/// Intel's driver does not tell the load.
+fn hides_load(gpu: &Gpu) -> bool {
+    gpu.load.is_none() && gpu.maker == GpuMaker::Intel
+}
+
+fn degrees_of(gpu: &Gpu) -> String {
+    format::optional(gpu.temperature, 0, "°C")
 }
 
 fn is_discharging(battery: &Battery) -> bool {
     battery.status.as_deref() == Some("Discharging")
 }
 
-/// `only` means that a single battery feeds the computer.
-fn battery(battery: &Battery, only: bool, ui: &mut Ui) {
-    card(ui, "Akku", Some(&battery.name), |ui| {
-        let status = match battery.status.as_deref() {
-            Some("Charging") => "lädt",
-            Some("Discharging") => "entlädt",
-            Some("Full") => "voll",
-            Some("Not charging") => "lädt nicht",
-            _ => "Zustand unbekannt",
-        };
-        // Not `bar`: a full battery is no reason for a warning.
-        let text = format!("{}, {status}", format::optional(battery.percent, 0, "%"));
-        let bar = ProgressBar::new(battery.percent.unwrap_or(0.0) / 100.0);
-        ui.add(bar.fill(ACCENT.gamma_multiply(0.6)).text(text));
-        let power = match battery.status.as_deref() {
-            // It feeds everything, so this is what the whole computer uses.
-            Some("Discharging") if only => "Verbrauch des Computers",
-            Some("Discharging") => "Liefert gerade",
-            Some("Charging") => "Lädt mit",
-            _ => "Leistung",
-        };
-        ui.label(format!(
-            "{power} {}, Gesundheit {}",
-            format::optional(battery.power, 1, "W"),
-            format::optional(battery.health, 0, "%")
-        ));
-    });
-}
-
-fn disks(disks: &[Disk], graphs: &Graphs, ui: &mut Ui) {
-    if disks.is_empty() {
-        return;
+fn battery_status(battery: &Battery) -> &'static str {
+    match battery.status.as_deref() {
+        Some("Charging") => "Charging",
+        Some("Discharging") => "On battery",
+        Some("Full") => "Full",
+        Some("Not charging") => "Not charging",
+        _ => "Unknown",
     }
-    card(ui, "Datenträger", None, |ui| {
-        graphs.speeds(ui, Series::DiskRead, Series::DiskWrite);
-        table(
-            ui,
-            "disks",
-            ["Name", "Lesen", "Schreiben", "Ausgelastet"],
-            |ui| {
-                for disk in disks {
-                    ui.label(&disk.name)
-                        .on_hover_text(disk.model.as_deref().unwrap_or("Modell unbekannt"));
-                    ui.colored_label(ACCENT, speed(disk.read));
-                    ui.colored_label(SECOND, speed(disk.written));
-                    ui.label(format::optional(disk.busy, 0, "%"));
-                    ui.end_row();
-                }
-            },
-        );
-    });
-}
-
-fn networks(networks: &[Network], graphs: &Graphs, ui: &mut Ui) {
-    if networks.is_empty() {
-        return;
-    }
-    card(ui, "Netzwerk", None, |ui| {
-        graphs.speeds(ui, Series::NetIn, Series::NetOut);
-        table(
-            ui,
-            "networks",
-            ["Name", "Empfangen", "Senden", "Art"],
-            |ui| {
-                for network in networks {
-                    ui.label(&network.name);
-                    ui.colored_label(ACCENT, speed(network.received));
-                    ui.colored_label(SECOND, speed(network.sent));
-                    ui.label(if network.wireless { "WLAN" } else { "Kabel" });
-                    ui.end_row();
-                }
-            },
-        );
-    });
-}
-
-fn sensors(state: &State, sensors: &[Sensor], ui: &mut Ui) {
-    let mut found = false;
-    for (kind, title) in [
-        (SensorKind::Temperature, "Temperaturen"),
-        (SensorKind::Fan, "Lüfter"),
-        (SensorKind::Power, "Leistung"),
-        (SensorKind::Voltage, "Spannungen"),
-        (SensorKind::Current, "Ströme"),
-    ] {
-        let sensors: Vec<_> = sensors
-            .iter()
-            .filter(|sensor| sensor.kind == kind)
-            .collect();
-        if sensors.is_empty() {
-            continue;
-        }
-        found = true;
-        card(ui, title, None, |ui| {
-            table(ui, title, ["Sensor", "Min", "Aktuell", "Max"], |ui| {
-                for sensor in sensors {
-                    let range = state.range(sensor);
-                    let device = device(sensor);
-                    ui.label(format!("{device}: {}", sensor.label));
-                    ui.weak(format::sensor(kind, range.min));
-                    let color = heat_color(sensor_heat(sensor), ui);
-                    let mut text = format::sensor(kind, sensor.value);
-                    if sensor_heat(sensor) == Heat::Hot {
-                        text.push_str(" heiß");
-                    }
-                    ui.label(RichText::new(text).color(color).strong())
-                        .on_hover_text(limit_text(sensor));
-                    ui.weak(format::sensor(kind, range.max));
-                    ui.end_row();
-                }
-            });
-        });
-    }
-    if !found {
-        card(ui, "Sensoren", None, |ui| {
-            ui.weak("Dieser Computer zeigt keine Temperaturen oder Lüfter an.");
-        });
-    } else if !sensors
-        .iter()
-        .any(|sensor| sensor.kind == SensorKind::Power && device(sensor) == "Prozessor")
-    {
-        ui.weak("Die Leistung des Prozessors zeigt Linux nur Administratoren.");
-    }
-}
-
-/// From when on a value is shown as hot.
-fn limit_text(sensor: &Sensor) -> String {
-    match (
-        sensor.kind,
-        sensor
-            .high
-            .into_iter()
-            .chain(sensor.critical)
-            .reduce(f64::min),
-    ) {
-        (SensorKind::Temperature, Some(limit)) => {
-            format!(
-                "Heiß ab {} (vom Hersteller)",
-                format::sensor(sensor.kind, limit)
-            )
-        }
-        (SensorKind::Temperature, None) => {
-            let limit = format::sensor(sensor.kind, crate::state::HOT);
-            format!("Heiß ab {limit} (üblicher Wert, der Hersteller nennt keinen)")
-        }
-        _ => "Aktueller Wert".into(),
-    }
-}
-
-/// A name for the chip that says something to people.
-fn device(sensor: &Sensor) -> &str {
-    match (sensor.chip.as_str(), &sensor.model) {
-        (_, Some(model)) => model,
-        ("coretemp" | "k10temp" | "zenpower", _) => "Prozessor",
-        ("amdgpu" | "radeon" | "nouveau" | "i915" | "xe", _) => "Grafikkarte",
-        ("nvme" | "drivetemp", _) => "Datenträger",
-        ("acpitz" | "thermal", _) => "System",
-        (chip, _) => chip,
-    }
-}
-
-fn table(ui: &mut Ui, id: &str, titles: [&str; 4], rows: impl FnOnce(&mut Ui)) {
-    Grid::new(id)
-        .num_columns(titles.len())
-        .striped(true)
-        .spacing(vec2(20.0, 5.0))
-        .show(ui, |ui| {
-            for title in titles {
-                ui.weak(title);
-            }
-            ui.end_row();
-            rows(ui);
-        });
 }

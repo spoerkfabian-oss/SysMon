@@ -9,6 +9,9 @@
 - 2026-12-23: Licence MIT.
 - 2026-12-23: Phase 2 comes from another session. From now on only one session works on SysMon.
 - 2026-12-23: The session on branch `claude/affectionate-gauss-si8e8j` goes on with SysMon alone.
+- 2026-12-23: Test on the owner's Lenovo V17 G2 (Zorin OS 18): "everything works".
+- 2026-12-23: The whole user interface is in English. The hardware tab is a mix of the Windows task
+  manager and HWMonitor. The lines in the treemap are thinner.
 
 ## Decisions by Claude
 - 2026-12-23: Test versions come from the workflow "Test build", which only the owner starts. Claude's
@@ -16,7 +19,6 @@
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
 - 2026-12-23: `Projekt-Leitfaden.md`, agents and skills are copies from the owner's Timesaver project.
 - 2026-12-23: Folder sizes use the space really taken on disk (blocks × 512), like `du`.
-- 2026-12-23: The user interface is in German, because the owner and the examples in the task are.
 - 2026-12-23: Sizes are shown in steps of 1024 (1 GB = 1024 MB), like WizTree.
 - 2026-12-23: The scanner stays on one file system, so `/proc`, network and USB drives are not
   counted when `/` is scanned. Each drive can be scanned on its own.
@@ -43,7 +45,7 @@
 - 2026-12-23: One filter at a time. A `target` folder counts as Rust's only with `.rustc_info.json` in
   it or `Cargo.toml` next to it. The filter runs in the window's thread, because it takes only
   about 20 ms for a million files.
-- 2026-12-23: "Große Ordner" shows caches, `target`, `node_modules` and trash from 1 GB, and folders
+- 2026-12-23: "Large folders" shows caches, `target`, `node_modules` and trash from 1 GB, and folders
   whose own files reach 1 GB and 5 % of the scan. It never says that something can be deleted.
 - 2026-12-23: Only network devices with real hardware count. The data of VPNs, bridges and
   containers also goes through them and would count twice.
@@ -69,8 +71,8 @@
   filter 20 ms, treemap 8 ms, removing a folder 14 ms, 108 MB of memory. Before the filter was
   added, one million files took 0.6 s, and 2.6 s after emptying the memory cache.
 - 2026-12-23, phase 3: network, graphs of the last minute, AMD and Intel cards, heat warning by the
-  maker's limits, use of the battery. Drawing the full tab takes 0.5 ms in a debug build. Open: the
-  check on the owner's computer.
+  maker's limits, use of the battery. Drawing the full tab takes 0.5 ms in a debug build. Later:
+  parts on the left like in the task manager, tables of sensors like in HWMonitor.
 
 ## Known issues
 - If `/home` is a second view (bind mount) of a folder on a scanned drive, the home folder is not

@@ -3,15 +3,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use sysmon_sensors::{Gpu, GpuId, Sensor, SensorKind, Snapshot};
+use sysmon_sensors::{Cpu, GpuId, Sensor, SensorKind, Snapshot};
 
 /// How far the graphs go back.
 pub(crate) const LENGTH: Duration = Duration::from_secs(60);
 /// Between two points further apart, nothing was measured.
 const GAP: Duration = Duration::from_secs(3);
 
-/// One line in a graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// One line in a graph. Disks, networks and batteries by their names.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Series {
     /// Percent.
     CpuLoad,
@@ -20,62 +20,74 @@ pub(crate) enum Series {
     /// Degrees Celsius.
     CpuTemperature,
     /// Percent.
+    Core(u32),
+    /// Percent.
     Memory,
-    /// Bytes per second of all disks together, as the next three.
-    DiskRead,
-    DiskWrite,
-    NetIn,
-    NetOut,
+    /// Percent of the time.
+    DiskBusy(String),
+    /// Bytes per second, as the next three.
+    DiskRead(String),
+    DiskWrite(String),
+    NetIn(String),
+    NetOut(String),
     /// Percent.
     GpuLoad(GpuId),
+    /// MHz.
+    GpuClock(GpuId),
     /// Degrees Celsius.
     GpuTemperature(GpuId),
+    /// Percent.
+    Charge(String),
+    /// Watts.
+    BatteryPower(String),
 }
 
-impl Series {
-    /// Those that every computer has.
-    const ALWAYS: [Self; 8] = [
-        Self::CpuLoad,
-        Self::CpuClock,
-        Self::CpuTemperature,
-        Self::Memory,
-        Self::DiskRead,
-        Self::DiskWrite,
-        Self::NetIn,
-        Self::NetOut,
+/// All values of a snapshot that can be drawn.
+fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
+    let cpu = &snapshot.cpu;
+    let temperature = cpu_temperature(&snapshot.sensors).map(|sensor| sensor.value);
+    let mut values = vec![
+        (Series::CpuLoad, cpu.load.map(f64::from)),
+        (Series::CpuClock, cpu_clock(cpu)),
+        (Series::CpuTemperature, temperature),
     ];
-
-    fn value(self, snapshot: &Snapshot) -> Option<f64> {
-        let disks = &snapshot.disks;
-        let networks = &snapshot.networks;
-        let gpu = |id: GpuId| -> Option<&Gpu> { snapshot.gpus.iter().find(|gpu| gpu.id == id) };
-        match self {
-            Self::CpuLoad => snapshot.cpu.load.map(f64::from),
-            Self::CpuClock => {
-                let clocks = snapshot.cpu.cores.iter().filter_map(|core| core.mhz);
-                let (count, total) = clocks.fold((0u32, 0.0), |(count, total), mhz| {
-                    (count + 1, total + f64::from(mhz))
-                });
-                (count > 0).then(|| total / f64::from(count))
-            }
-            Self::CpuTemperature => cpu_temperature(&snapshot.sensors).map(|sensor| sensor.value),
-            Self::Memory => {
-                let memory = snapshot.memory.filter(|memory| memory.total > 0)?;
-                Some(memory.used() as f64 / memory.total as f64 * 100.0)
-            }
-            Self::DiskRead => sum(disks.iter().map(|disk| disk.read)),
-            Self::DiskWrite => sum(disks.iter().map(|disk| disk.written)),
-            Self::NetIn => sum(networks.iter().map(|network| network.received)),
-            Self::NetOut => sum(networks.iter().map(|network| network.sent)),
-            Self::GpuLoad(id) => gpu(id)?.load.map(f64::from),
-            Self::GpuTemperature(id) => gpu(id)?.temperature.map(f64::from),
-        }
+    for core in &cpu.cores {
+        values.push((Series::Core(core.number), core.load.map(f64::from)));
     }
+    let memory = snapshot.memory.filter(|memory| memory.total > 0);
+    let memory = memory.map(|memory| memory.used() as f64 / memory.total as f64 * 100.0);
+    values.push((Series::Memory, memory));
+    for disk in &snapshot.disks {
+        let name = || disk.name.clone();
+        values.push((Series::DiskBusy(name()), disk.busy.map(f64::from)));
+        values.push((Series::DiskRead(name()), disk.read));
+        values.push((Series::DiskWrite(name()), disk.written));
+    }
+    for network in &snapshot.networks {
+        values.push((Series::NetIn(network.name.clone()), network.received));
+        values.push((Series::NetOut(network.name.clone()), network.sent));
+    }
+    for gpu in &snapshot.gpus {
+        values.push((Series::GpuLoad(gpu.id), gpu.load.map(f64::from)));
+        values.push((Series::GpuClock(gpu.id), gpu.mhz.map(f64::from)));
+        let temperature = gpu.temperature.map(f64::from);
+        values.push((Series::GpuTemperature(gpu.id), temperature));
+    }
+    for battery in &snapshot.batteries {
+        let name = || battery.name.clone();
+        values.push((Series::Charge(name()), battery.percent.map(f64::from)));
+        values.push((Series::BatteryPower(name()), battery.power));
+    }
+    values
 }
 
-/// `None` if nothing was measured at all.
-fn sum(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
-    values.flatten().reduce(|a, b| a + b)
+/// The average of all cores in MHz.
+pub(crate) fn cpu_clock(cpu: &Cpu) -> Option<f64> {
+    let clocks = cpu.cores.iter().filter_map(|core| core.mhz);
+    let (count, total) = clocks.fold((0u32, 0.0), |(count, total), mhz| {
+        (count + 1, total + f64::from(mhz))
+    });
+    (count > 0).then(|| total / f64::from(count))
 }
 
 /// The sensor that stands for the whole processor.
@@ -107,29 +119,32 @@ pub(crate) struct History(HashMap<Series, Points>);
 impl History {
     /// Adds a snapshot and forgets what is too old.
     pub(crate) fn add(&mut self, snapshot: &Snapshot) {
-        let gpus = snapshot.gpus.iter();
-        let gpus = gpus.flat_map(|gpu| [Series::GpuLoad(gpu.id), Series::GpuTemperature(gpu.id)]);
-        for series in Series::ALWAYS.into_iter().chain(gpus) {
-            self.0.entry(series).or_default();
+        let mut now: HashMap<_, _> = values(snapshot).into_iter().collect();
+        for series in now.keys() {
+            if !self.0.contains_key(series) {
+                self.0.insert(series.clone(), Points::new());
+            }
         }
-        // Also those of a card that is gone, so that its line ends.
+        // Also those of a part that is gone, so that its line ends.
         for (series, points) in &mut self.0 {
             // Time never runs backwards, so this is the same moment again.
             points.pop_back_if(|(time, _)| *time >= snapshot.time);
-            points.push_back((snapshot.time, series.value(snapshot)));
+            points.push_back((snapshot.time, now.remove(series).flatten()));
             let start = snapshot.time.saturating_sub(LENGTH);
             // One older point stays, so that the line reaches the left edge.
             while points.get(1).is_some_and(|(time, _)| *time <= start) {
                 points.pop_front();
             }
         }
+        self.0
+            .retain(|_, points| points.iter().any(|(_, value)| value.is_some()));
     }
 
     /// The unbroken pieces of a line, each with at least one point.
-    pub(crate) fn pieces(&self, series: Series) -> Vec<Vec<(Duration, f64)>> {
+    pub(crate) fn pieces(&self, series: &Series) -> Vec<Vec<(Duration, f64)>> {
         let mut pieces: Vec<Vec<(Duration, f64)>> = Vec::new();
         let mut last = None;
-        for (time, value) in self.0.get(&series).into_iter().flatten() {
+        for (time, value) in self.0.get(series).into_iter().flatten() {
             if let Some(value) = value {
                 let connected = last.is_some_and(|last| time.saturating_sub(last) <= GAP);
                 match pieces.last_mut().filter(|_| connected) {
@@ -145,7 +160,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use sysmon_sensors::{Cpu, Disk};
+    use sysmon_sensors::{Disk, Gpu};
 
     use super::*;
 
@@ -161,7 +176,7 @@ mod tests {
     }
 
     fn times(history: &History) -> Vec<Vec<u64>> {
-        let pieces = history.pieces(Series::CpuLoad).into_iter();
+        let pieces = history.pieces(&Series::CpuLoad).into_iter();
         pieces
             .map(|piece| piece.iter().map(|(time, _)| time.as_secs()).collect())
             .collect()
@@ -181,7 +196,7 @@ mod tests {
             history.add(&load(time, value));
         }
         assert_eq!(times(&history), [vec![2, 3], vec![5], vec![20]]);
-        assert!(history.pieces(Series::DiskRead).is_empty());
+        assert!(history.pieces(&Series::Memory).is_empty());
     }
 
     #[test]
@@ -193,7 +208,7 @@ mod tests {
         let expected: Vec<_> = (139..200).collect();
         assert_eq!(times(&history), [expected]);
         history.add(&load(199, Some(2.0)));
-        let pieces = history.pieces(Series::CpuLoad);
+        let pieces = history.pieces(&Series::CpuLoad);
         assert_eq!(pieces[0].len(), 61, "the same moment counts once");
         assert_eq!(pieces[0][60].1, 2.0);
     }
@@ -221,24 +236,37 @@ mod tests {
                 ..Snapshot::default()
             });
         }
-        assert_eq!(history.pieces(Series::GpuLoad(id)).len(), 3);
-        assert!(history.pieces(Series::GpuTemperature(id)).is_empty());
+        assert_eq!(history.pieces(&Series::GpuLoad(id)).len(), 3);
+        assert!(history.pieces(&Series::GpuTemperature(id)).is_empty());
     }
 
     #[test]
-    fn disks_are_added_up_without_inventing_values() {
-        let disk = |read| Disk {
-            name: "sda".into(),
+    fn every_disk_has_its_own_line_until_it_is_forgotten() {
+        let disk = |name: &str, read| Disk {
+            name: name.into(),
             model: None,
             read,
             written: None,
             busy: None,
         };
-        let snapshot = Snapshot {
-            disks: vec![disk(Some(5.0)), disk(None), disk(Some(2.0))],
+        let sample = |time, disks| Snapshot {
+            time: Duration::from_secs(time),
+            disks,
             ..Snapshot::default()
         };
-        assert_eq!(Series::DiskRead.value(&snapshot), Some(7.0));
-        assert_eq!(Series::DiskWrite.value(&snapshot), None);
+        let line = |history: &History, name: &str| history.pieces(&Series::DiskRead(name.into()));
+        let mut history = History::default();
+        history.add(&sample(
+            0,
+            vec![disk("sda", Some(5.0)), disk("sdb", Some(7.0))],
+        ));
+        history.add(&sample(1, vec![disk("sda", Some(6.0)), disk("sdc", None)]));
+        assert_eq!(line(&history, "sda")[0].len(), 2);
+        assert_eq!(line(&history, "sdb"), [[(Duration::ZERO, 7.0)]]);
+        assert!(line(&history, "sdc").is_empty());
+        for time in 2..70 {
+            history.add(&sample(time, vec![disk("sda", Some(6.0))]));
+        }
+        assert_eq!(history.0.len(), 1, "no memory for disks that are long gone");
     }
 }

@@ -12,13 +12,13 @@ use crate::state::{Action, Tab};
 use crate::{drives, monitor, window};
 
 const HELP: &str = "\
-SysMon zeigt, was den Speicherplatz belegt und wie es der Hardware geht.
+SysMon shows what takes up disk space and how the hardware is doing.
 
-  sysmon [ORDNER]             Fenster öffnen und den Ordner gleich scannen
-  sysmon --screenshot BILD    Bild (PNG) ohne Bildschirm speichern
-      --tab disk|hardware     welcher Tab im Bild ist
-      --size BREITExHÖHE      Größe des Bildes, zum Beispiel 1280x800
-  sysmon --version            Version anzeigen";
+  sysmon [FOLDER]             open the window and scan the folder
+  sysmon --screenshot FILE    save a picture (PNG) without a screen
+      --tab disk|hardware     which tab the picture shows
+      --size WIDTHxHEIGHT     size of the picture, for example 1280x800
+  sysmon --version            show the version";
 
 #[derive(Debug, PartialEq)]
 struct Arguments {
@@ -58,7 +58,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
             let name = argument.to_string_lossy();
             arguments
                 .next()
-                .with_context(|| format!("nach {name} fehlt eine Angabe"))
+                .with_context(|| format!("{name} needs a value"))
         };
         match argument.to_str() {
             Some("--screenshot") => result.screenshot = Some(value()?.into()),
@@ -66,7 +66,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
                 result.tab = match value()?.to_str() {
                     Some("disk") => Tab::Disk,
                     Some("hardware") => Tab::Hardware,
-                    _ => bail!("--tab kennt nur disk und hardware"),
+                    _ => bail!("--tab knows only disk and hardware"),
                 }
             }
             Some("--size") => {
@@ -78,13 +78,13 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
                         .filter(|s| (100..=8000).contains(s))
                 };
                 let size = sides.and_then(|(width, height)| Some((side(width)?, side(height)?)));
-                let (width, height) = size.context("--size braucht etwas wie 1280x800")?;
+                let (width, height) = size.context("--size needs something like 1280x800")?;
                 result.size = vec2(width.into(), height.into());
             }
             Some(option) if option.starts_with("--") => {
-                bail!("unbekannte Option {option}; sysmon --help zeigt alle")
+                bail!("unknown option {option}; sysmon --help lists all")
             }
-            _ if result.folder.is_some() => bail!("bitte nur einen Ordner angeben"),
+            _ if result.folder.is_some() => bail!("please give only one folder"),
             _ => result.folder = Some(argument.into()),
         }
     }
@@ -109,8 +109,8 @@ fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
 
 pub(crate) fn save(image: &ColorImage, path: &Path) -> Result<()> {
     // Never overwrites a file.
-    let file = File::create_new(path)
-        .with_context(|| format!("{} kann nicht angelegt werden", path.display()))?;
+    let file =
+        File::create_new(path).with_context(|| format!("{} cannot be created", path.display()))?;
     let [width, height] = image.resolution();
     let mut encoder = png::Encoder::new(file, width as u32, height as u32);
     encoder.set_color(png::ColorType::Rgba);

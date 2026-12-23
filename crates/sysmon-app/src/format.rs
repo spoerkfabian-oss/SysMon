@@ -1,11 +1,11 @@
-//! Numbers as German text.
+//! Numbers as English text.
 
 use sysmon_sensors::SensorKind;
 
 /// What stands in place of a value that the computer does not tell.
 pub(crate) const MISSING: &str = "–";
 
-/// Bytes with a fitting unit, for example `1,5 GB`. Counts in steps of 1024, like WizTree.
+/// Bytes with a fitting unit, for example `1.5 GB`. Counts in steps of 1024, like WizTree.
 pub(crate) fn bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {
@@ -24,34 +24,35 @@ pub(crate) fn bytes(bytes: u64) -> String {
     format!("{} {unit}", decimal(value, 1))
 }
 
-/// A number with a comma.
+/// A number with this many decimal places.
 pub(crate) fn decimal(value: f64, digits: usize) -> String {
-    format!("{value:.digits$}").replace('.', ",")
+    format!("{value:.digits$}")
 }
 
-/// A whole number with dots, for example `1.234.567`.
+/// A whole number with commas, for example `1,234,567`.
 pub(crate) fn count(number: u64) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (i, digit) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push('.');
+            text.push(',');
         }
         text.push(digit);
     }
     text
 }
 
-/// A number of files, for example `1 Datei`.
+/// A number of files, for example `1 file`.
 pub(crate) fn files(number: u64) -> String {
-    let word = if number == 1 { "Datei" } else { "Dateien" };
+    let word = if number == 1 { "file" } else { "files" };
     format!("{} {word}", count(number))
 }
 
 /// A value with its unit, or a dash.
 pub(crate) fn optional(value: Option<impl Into<f64>>, digits: usize, unit: &str) -> String {
     value.map_or(MISSING.into(), |value| {
-        format!("{} {unit}", decimal(value.into(), digits))
+        let space = if unit == "%" { "" } else { " " };
+        format!("{}{space}{unit}", decimal(value.into(), digits))
     })
 }
 
@@ -59,7 +60,7 @@ pub(crate) fn optional(value: Option<impl Into<f64>>, digits: usize, unit: &str)
 pub(crate) fn sensor(kind: SensorKind, value: f64) -> String {
     let (digits, unit) = match kind {
         SensorKind::Temperature => (0, "°C"),
-        SensorKind::Fan => (0, "U/min"),
+        SensorKind::Fan => (0, "rpm"),
         SensorKind::Power => (1, "W"),
         SensorKind::Voltage => (3, "V"),
         SensorKind::Current => (2, "A"),
@@ -86,23 +87,24 @@ mod tests {
         for (value, text) in [
             (0, "0 B"),
             (1023, "1023 B"),
-            (1024, "1,0 KB"),
-            (1_048_575, "1,0 MB"),
-            (1_610_612_736, "1,5 GB"),
-            (u64::MAX, "16384,0 PB"),
+            (1024, "1.0 KB"),
+            (1_048_575, "1.0 MB"),
+            (1_610_612_736, "1.5 GB"),
+            (u64::MAX, "16384.0 PB"),
         ] {
             assert_eq!(bytes(value), text);
         }
     }
 
     #[test]
-    fn numbers_in_german() {
-        assert_eq!(count(1_234_567), "1.234.567");
+    fn numbers_in_english() {
+        assert_eq!(count(1_234_567), "1,234,567");
         assert_eq!(count(999), "999");
-        assert_eq!((files(1), files(2)), ("1 Datei".into(), "2 Dateien".into()));
-        assert_eq!(optional(Some(3.25f32), 2, "W"), "3,25 W");
+        assert_eq!((files(1), files(2)), ("1 file".into(), "2 files".into()));
+        assert_eq!(optional(Some(3.25f32), 2, "W"), "3.25 W");
+        assert_eq!(optional(Some(42.4f32), 0, "%"), "42%");
         assert_eq!(optional(None::<f32>, 2, "W"), MISSING);
-        assert_eq!(sensor(SensorKind::Fan, 1210.0), "1210 U/min");
+        assert_eq!(sensor(SensorKind::Fan, 1210.0), "1210 rpm");
     }
 
     #[test]

@@ -371,7 +371,7 @@ NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.
     #[test]
     fn addresses_of_cards() {
         let short = GpuId::parse("0000:0a:00.1");
-        assert!(short.is_some());
+        assert_eq!(short.unwrap().to_string(), "0000:0a:00.1");
         assert_eq!(short, GpuId::parse("00000000:0A:00.1\n"));
         assert_ne!(short, GpuId::parse("0000:0b:00.1"));
         for wrong in ["", "0000:0a:00", "0a:00.1", "[N/A]", "0:0:0:0.1"] {

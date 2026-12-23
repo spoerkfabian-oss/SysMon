@@ -8,7 +8,7 @@ use std::thread;
 pub(crate) fn open(ctx: egui::Context) -> Receiver<Option<PathBuf>> {
     let (sender, receiver) = channel();
     thread::spawn(move || {
-        let dialog = rfd::FileDialog::new().set_title("Ordner zum Scannen wählen");
+        let dialog = rfd::FileDialog::new().set_title("Choose a folder to scan");
         // Nobody listens any more if the program was closed.
         let _ = sender.send(dialog.pick_folder());
         ctx.request_repaint();

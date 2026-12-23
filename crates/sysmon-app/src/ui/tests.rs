@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
-use crate::state::{Action, Tab};
+use crate::state::{Action, Page, Tab};
 
 fn program() -> Headless {
     Headless::new(vec2(1200.0, 700.0), 1.0)
@@ -43,7 +43,7 @@ fn scanned(dir: &TempDir) -> Headless {
 
 fn click_scan(program: &mut Headless) {
     program.frame(Vec::new());
-    click(program, "Scannen");
+    click(program, "Scan");
 }
 
 fn shown(program: &Headless) -> String {
@@ -62,7 +62,7 @@ fn scan_shows_the_biggest_first_and_list_clicks_zoom() {
     assert_eq!(shown(&program), "films");
     click(&mut program, "old/");
     assert_eq!(shown(&program), "old");
-    click(&mut program, "Nach oben");
+    click(&mut program, "Up");
     assert_eq!(shown(&program), "films");
     program.key(Key::Backspace);
     program.key(Key::Backspace);
@@ -86,15 +86,15 @@ fn folders_open_inside_the_list() {
     let dir = folder();
     let mut program = scanned(&dir);
     assert!(program.button("a.mkv").is_none());
-    click(&mut program, "Aufklappen: films");
-    click(&mut program, "Aufklappen: old");
+    click(&mut program, "Expand: films");
+    click(&mut program, "Expand: old");
     let place = |program: &Headless, name: &str| program.button(name).unwrap().y;
     let order = ["films/", "old/", "a.mkv", "notes.txt"].map(|name| place(&program, name));
     assert!(order.is_sorted(), "{order:?}");
     let view = program.app.state.view.as_ref().unwrap();
     assert_eq!(view.folder, Tree::ROOT, "the arrow does not zoom");
 
-    click(&mut program, "Zuklappen: films");
+    click(&mut program, "Collapse: films");
     assert!(program.button("a.mkv").is_none());
     assert!(program.button("notes.txt").is_some());
 }
@@ -167,7 +167,7 @@ fn a_click_on_a_drive_scans_it() {
     };
     drives(&mut program);
     let label = format!(
-        "Laufwerk: {}",
+        "Drive: {}",
         dir.path().file_name().unwrap().to_string_lossy()
     );
     click(&mut program, &label);
@@ -176,7 +176,7 @@ fn a_click_on_a_drive_scans_it() {
     assert!(program.button(&label).is_none());
     // With a result on the screen, the drives are in a menu.
     click(&mut program, "films/");
-    click(&mut program, "Laufwerke");
+    click(&mut program, "Drives");
     click(&mut program, &label);
     program.wait();
     let view = program.app.state.view.as_ref().unwrap();
@@ -190,9 +190,9 @@ fn cancel_stops_the_scan_at_once() {
     program.app.state.start_scan("/".into());
     program.frame(Vec::new());
     program.frame(Vec::new());
-    click(&mut program, "Abbrechen");
+    click(&mut program, "Cancel");
     assert!(program.app.state.scanning.is_none());
-    assert!(program.button("Scannen").is_some());
+    assert!(program.button("Scan").is_some());
 }
 
 #[test]
@@ -201,9 +201,9 @@ fn a_wrong_folder_gives_a_message_that_can_be_closed() {
     let mut program = program();
     program.app.scan(&dir.path().join("missing"));
     program.wait();
-    assert!(shows(&program, "lässt sich nicht öffnen"));
-    click(&mut program, "Meldung schließen");
-    assert!(!shows(&program, "lässt sich nicht öffnen"));
+    assert!(shows(&program, "cannot be opened"));
+    click(&mut program, "Close message");
+    assert!(!shows(&program, "cannot be opened"));
 }
 
 #[test]
@@ -236,19 +236,21 @@ fn the_hardware_tab_shows_values_and_a_dash_for_missing_ones() {
         ..Snapshot::default()
     }));
     program.wait();
-    for part in [
-        "Test CPU",
-        "42 %",
-        "Kern 3: –, 3700 MHz",
-        "2,0 GB von 8,0 GB",
-        "Kein Swap",
-        "Temperatur 61 °C",
-        "Leistung –",
-        "keine Temperaturen",
-    ] {
+    for part in ["Test CPU", "42%", "Core 3", "–  3.70 GHz"] {
         assert!(shows(&program, part), "{part}: {:?}", program.texts());
     }
-    click(&mut program, "Speicherplatz");
+    let pages: [(&str, &[&str]); 3] = [
+        ("Memory", &["2.0 GB", "6.0 GB", "25%", "No swap"]),
+        ("GPU", &["GTX 1070 Ti", "61 °C", "–"]),
+        ("All sensors", &["no temperatures"]),
+    ];
+    for (page, parts) in pages {
+        click(&mut program, page);
+        for part in parts {
+            assert!(shows(&program, part), "{part}: {:?}", program.texts());
+        }
+    }
+    click(&mut program, "Disk space");
     assert_eq!(program.app.state.tab, Tab::Disk);
 }
 
@@ -265,6 +267,7 @@ fn lowest_and_highest_values_can_be_reset() {
     });
     let mut program = program();
     click(&mut program, "Hardware");
+    program.app.act(Action::SelectPage(Page::Sensors));
     for value in ["30000", "80000", "50000"] {
         fs::write(chip.join("temp1_input"), value).unwrap();
         let sample = reader.sample(Duration::ZERO);
@@ -274,12 +277,12 @@ fn lowest_and_highest_values_can_be_reset() {
     for text in ["30 °C", "50 °C", "80 °C"] {
         assert!(shows(&program, text), "{text}");
     }
-    click(&mut program, "Min/Max zurücksetzen");
+    click(&mut program, "Reset min/max");
     assert!(!shows(&program, "30 °C") && !shows(&program, "80 °C"));
     assert!(shows(&program, "50 °C"));
 }
 
-const TO_TRASH: &str = "In den Papierkorb verschieben …";
+const TO_TRASH: &str = "Move to trash …";
 
 /// Replaces the real trash by a script; the path is `$1`.
 fn set_trash(program: &mut Headless, home: &TempDir, script: &str) {
@@ -309,8 +312,8 @@ fn trash_only_after_a_yes() {
     ask_for_trash(&mut program, "films/");
     let path = film.canonicalize().unwrap();
     assert!(shows(&program, &path.to_string_lossy()), "the whole path");
-    assert!(shows(&program, "Ordner mit 1 Datei, 2,9 MB"));
-    click(&mut program, "Abbrechen");
+    assert!(shows(&program, "Folder with 1 file, 2.9 MB"));
+    click(&mut program, "Cancel");
     wait_for_jobs(&mut program);
     assert!(film.exists() && program.app.state.trash.is_none());
 
@@ -325,13 +328,13 @@ fn trash_only_after_a_yes() {
     }
 
     ask_for_trash(&mut program, "films/");
-    click(&mut program, "In den Papierkorb");
+    click(&mut program, "Move to trash");
     wait_for_jobs(&mut program);
     assert!(!film.exists() && dir.path().join("notes.txt").exists());
     assert!(program.button("films/").is_none());
     assert!(program.button("notes.txt").is_some());
-    assert!(shows(&program, "liegt jetzt im Papierkorb"));
-    assert!(shows(&program, "in 1 Datei und 0 Ordnern"));
+    assert!(shows(&program, "is now in the trash"));
+    assert!(shows(&program, "in 1 file and 0 folders"));
     // The film is gone from the treemap, too.
     program.click(egui::pos2(650.0, 400.0));
     let view = program.app.state.view.as_ref().unwrap();
@@ -344,14 +347,14 @@ fn a_failed_trash_keeps_everything() {
     let mut program = scanned(&dir);
     set_trash(&mut program, &home, "echo not possible >&2; exit 1");
     ask_for_trash(&mut program, "notes.txt");
-    click(&mut program, "In den Papierkorb");
+    click(&mut program, "Move to trash");
     wait_for_jobs(&mut program);
-    assert!(shows(&program, "wurde nicht gelöscht. not possible"));
+    assert!(shows(&program, "was not deleted. not possible"));
     assert!(program.button("notes.txt").is_some());
     // It works again after a failure, and a file that is gone disappears.
     std::fs::remove_file(dir.path().join("notes.txt")).unwrap();
     ask_for_trash(&mut program, "notes.txt");
-    assert!(shows(&program, "gibt es nicht mehr"));
+    assert!(shows(&program, "no longer exists"));
     assert!(program.button("notes.txt").is_none());
 }
 
@@ -410,10 +413,10 @@ fn the_menu_copies_the_path_in_list_and_treemap() {
         (egui::pos2(650.0, 400.0), "films/old/a.mkv"),
     ] {
         program.right_click(place);
-        click(&mut program, "Pfad kopieren");
+        click(&mut program, "Copy path");
         let path = root.join(file).to_string_lossy().into_owned();
         assert_eq!(program.copied.take(), Some(path));
-        assert!(program.button("Pfad kopieren").is_none(), "closed");
+        assert!(program.button("Copy path").is_none(), "closed");
     }
 }
 
@@ -421,15 +424,15 @@ fn the_menu_copies_the_path_in_list_and_treemap() {
 fn a_filter_shows_only_its_files_in_list_and_treemap() {
     let dir = folder();
     let mut program = scanned(&dir);
-    click(&mut program, "Dokumente");
+    click(&mut program, "Documents");
     assert!(program.button("films/").is_none());
     assert!(program.button("notes.txt").is_some());
     program.click(egui::pos2(650.0, 400.0));
     let view = program.app.state.view.as_ref().unwrap();
     assert_eq!(view.scan.tree.name(view.selected.unwrap()), "notes.txt");
-    click(&mut program, "Musik");
-    assert!(shows(&program, "Hier passt nichts zum Filter"));
-    click(&mut program, "Musik");
+    click(&mut program, "Music");
+    assert!(shows(&program, "Nothing here matches the filter"));
+    click(&mut program, "Music");
     assert!(program.button("films/").is_some(), "a second click ends it");
 }
 
@@ -439,11 +442,11 @@ fn trash_with_a_filter_shows_the_whole_size() {
     fs::write(dir.path().join("films/list.txt"), vec![1; 1_000_000]).unwrap();
     let mut program = scanned(&dir);
     set_trash(&mut program, &home, "rm -r -- \"$1\"");
-    click(&mut program, "Dokumente");
+    click(&mut program, "Documents");
     ask_for_trash(&mut program, "films/");
-    assert!(shows(&program, "Ordner mit 2 Dateien, 3,8 MB"));
-    assert!(shows(&program, "was der Filter gerade ausblendet"));
-    click(&mut program, "In den Papierkorb");
+    assert!(shows(&program, "Folder with 2 files, 3.8 MB"));
+    assert!(shows(&program, "that the filter hides right now"));
+    click(&mut program, "Move to trash");
     wait_for_jobs(&mut program);
     assert!(program.button("films/").is_none());
     assert!(program.button("notes.txt").is_some());
@@ -452,7 +455,7 @@ fn trash_with_a_filter_shows_the_whole_size() {
 #[test]
 fn a_hint_opens_its_folder() {
     let mut program = scanned(&folder());
-    assert!(!shows(&program, "Große Ordner"));
+    assert!(!shows(&program, "Large folders"));
     let scan = &mut program.app.state.view.as_mut().unwrap().scan;
     let films = scan.tree.children(Tree::ROOT)[0];
     scan.hints.push(Hint {
@@ -460,12 +463,12 @@ fn a_hint_opens_its_folder() {
         reason: Reason::Files,
         size: 3 << 30,
     });
-    click(&mut program, "Musik");
-    click(&mut program, "Große Ordner (1)");
+    click(&mut program, "Music");
+    click(&mut program, "Large folders (1)");
     let label = program
         .texts()
         .into_iter()
-        .find(|t| t.starts_with("3,0 GB"));
+        .find(|t| t.starts_with("3.0 GB"));
     let label = label.unwrap().to_owned();
     assert!(label.contains("films"), "{label}");
     click(&mut program, &label);
@@ -547,8 +550,9 @@ fn one_of_two_batteries_is_not_the_whole_computer() {
     snapshot.batteries.push(second);
     program.app.act(Action::Sample(snapshot));
     program.wait();
-    assert!(shows(&program, "Liefert gerade 18,0 W"));
-    assert!(!shows(&program, "Verbrauch des Computers"));
+    click(&mut program, "Battery (BAT1)");
+    assert!(shows(&program, "Supplies") && shows(&program, "18.0 W"));
+    assert!(!shows(&program, "Computer uses"));
 }
 
 #[test]
@@ -559,26 +563,41 @@ fn graphs_show_their_highest_value_and_the_network() {
         program.app.act(Action::Sample(busy_computer(second)));
     }
     program.wait();
-    for part in [
-        "enp5s0",
-        "Kabel",
-        "195,3 KB/s",
-        "Radeon RX 6800",
-        "Lüfter 1210 U/min",
-        "Verbrauch des Computers 18,0 W",
-    ] {
-        assert!(shows(&program, part), "{part}: {:?}", program.texts());
+    let pages: [(&str, &[&str]); 5] = [
+        ("CPU", &["Test CPU", "12", "Core 11"]),
+        ("Disk (nvme0n1)", &["Active time", "286.1 MB/s"]),
+        ("Ethernet (enp5s0)", &["195.3 KB/s", "9.5 MB/s"]),
+        ("GPU", &["Radeon RX 6800", "1210 rpm", "120.5 W"]),
+        ("Battery (BAT0)", &["Computer uses", "18.0 W", "91%"]),
+    ];
+    for (page, parts) in pages {
+        click(&mut program, page);
+        for part in parts {
+            assert!(shows(&program, part), "{part}: {:?}", program.texts());
+        }
     }
+    // The part is gone, for example unplugged.
+    program.app.act(Action::Sample(Snapshot {
+        time: Duration::from_secs(70),
+        ..Snapshot::default()
+    }));
+    program.wait();
+    assert!(program.button("Battery (BAT0)").is_none());
+    assert!(shows(&program, "Logical processors"));
 }
 
-/// `GRAPHS=a.png cargo test --release -p sysmon-app -- --ignored --nocapture graph_picture`
+/// `GRAPHS=folder cargo test --release -p sysmon-app -- --ignored --nocapture graph_picture`
 #[test]
-#[ignore = "measurement and picture"]
+#[ignore = "measurement and pictures"]
 fn graph_picture() {
-    let mut program = Headless::new(vec2(1280.0, 900.0), 1.0);
+    let mut program = Headless::new(vec2(1280.0, 800.0), 1.0);
     program.app.act(Action::SelectTab(Tab::Hardware));
+    let sys = tempfile::tempdir().unwrap();
+    let mut reader = laptop(&sys);
     for second in 0..70 {
-        program.app.act(Action::Sample(busy_computer(second)));
+        let mut sample = busy_computer(second);
+        sample.sensors = reader.sample(sample.time).sensors;
+        program.app.act(Action::Sample(sample));
     }
     program.wait();
     let before = std::time::Instant::now();
@@ -586,9 +605,74 @@ fn graph_picture() {
         program.frame(Vec::new());
     }
     println!("{:?} per frame", before.elapsed() / 100);
-    if let Ok(path) = std::env::var("GRAPHS") {
-        crate::cli::save(&program.screenshot(), path.as_ref()).unwrap();
+    let Some(folder) = std::env::var_os("GRAPHS") else {
+        return;
+    };
+    let folder = std::path::PathBuf::from(folder);
+    for (page, file) in [
+        ("CPU", "cpu.png"),
+        ("Disk (nvme0n1)", "disk.png"),
+        ("Ethernet (enp5s0)", "net.png"),
+        ("GPU", "gpu.png"),
+        ("All sensors", "sensors.png"),
+    ] {
+        click(&mut program, page);
+        crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
     }
+}
+
+/// The sensors of a usual laptop.
+fn laptop(sys: &TempDir) -> Reader {
+    for (file, text) in [
+        ("hwmon0/name", "coretemp"),
+        ("hwmon0/temp1_input", "71000"),
+        ("hwmon0/temp1_label", "Package id 0"),
+        ("hwmon0/temp1_max", "100000"),
+        ("hwmon0/temp2_input", "69000"),
+        ("hwmon0/temp2_label", "Core 0"),
+        ("hwmon0/temp3_input", "71000"),
+        ("hwmon0/temp3_label", "Core 1"),
+        ("hwmon1/name", "nvme"),
+        ("hwmon1/temp1_input", "93000"),
+        ("hwmon1/temp1_label", "Composite"),
+        ("hwmon1/temp1_max", "84000"),
+        ("hwmon2/name", "ideapad"),
+        ("hwmon2/fan1_input", "2900"),
+        ("hwmon3/name", "acpitz"),
+        ("hwmon3/temp1_input", "52000"),
+        ("hwmon4/name", "iwlwifi_1"),
+        ("hwmon4/temp1_input", "44000"),
+        ("hwmon5/name", "BAT0"),
+        ("hwmon5/in0_input", "11800"),
+    ] {
+        let path = sys.path().join("class/hwmon").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    Reader::new(Roots {
+        proc: sys.path().into(),
+        sys: sys.path().into(),
+        ..Roots::default()
+    })
+}
+
+#[test]
+fn sensors_are_sorted_by_device() {
+    let sys = tempfile::tempdir().unwrap();
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let sample = laptop(&sys).sample(Duration::ZERO);
+    program.app.act(Action::Sample(sample));
+    program.wait();
+    // The page of the CPU has only its own sensors.
+    assert!(shows(&program, "Package id 0") && !shows(&program, "Composite"));
+    click(&mut program, "All sensors");
+    let height = |name: &str| program.text(name).unwrap_or_else(|| panic!("{name}")).y;
+    let order = ["CPU", "Package id 0", "Disk", "Composite", "System"];
+    let order = order.map(height);
+    assert!(order[1..].is_sorted(), "{order:?}");
+    assert!(shows(&program, "93 °C hot") && shows(&program, "2900 rpm"));
+    assert!(shows(&program, "Voltage 0"), "in0 has no name");
 }
 
 /// Tests may run as root, who can read everything. But nobody can open a path that is longer than
@@ -603,10 +687,10 @@ fn the_trash_question_warns_about_unreadable_content() {
     fs::rename(&second, first.join(&long).join("more")).unwrap();
     let mut program = scanned(&dir);
     set_trash(&mut program, &home, "exit 1");
-    let warning = "Nicht alles darin war lesbar";
+    let warning = "Not everything in it could be read";
     ask_for_trash(&mut program, "deep/");
     assert!(shows(&program, warning), "{:?}", program.texts());
-    click(&mut program, "Abbrechen");
+    click(&mut program, "Cancel");
     ask_for_trash(&mut program, "films/");
     assert!(!shows(&program, warning));
 }
@@ -626,16 +710,19 @@ fn hot_parts_are_named_and_sleeping_cards_show_no_values() {
             ..Snapshot::default()
         })
     };
+    program
+        .app
+        .act(Action::SelectPage(Page::Gpu(GpuId::default())));
     program.app.act(sample(gpu(Some(60.0), false)));
     program.wait();
-    assert!(!shows(&program, "Heiß:"));
+    assert!(!shows(&program, "Hot:"));
     program.app.act(sample(gpu(Some(95.0), false)));
     program.wait();
-    assert!(shows(&program, "Heiß: Grafikkarte (95 °C)"));
+    assert!(shows(&program, "Hot: Graphics card (95 °C)"));
     program.app.act(sample(gpu(None, true)));
     program.wait();
-    assert!(shows(&program, "Schläft gerade") && !shows(&program, "Leistung"));
-    assert!(!shows(&program, "Heiß:"));
+    assert!(shows(&program, "Asleep right now") && !shows(&program, "Power"));
+    assert!(!shows(&program, "Hot:"));
 }
 
 #[test]
@@ -664,6 +751,6 @@ fn a_hot_processor_is_named_once() {
         .app
         .act(Action::Sample(reader.sample(std::time::Duration::ZERO)));
     program.wait();
-    assert!(program.texts().contains(&"Heiß: Prozessor (97 °C)"));
-    assert!(shows(&program, "Die Leistung des Prozessors"));
+    assert!(program.texts().contains(&"Hot: CPU (97 °C)"));
+    assert!(shows(&program, "power of the CPU"));
 }

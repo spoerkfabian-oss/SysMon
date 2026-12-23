@@ -40,7 +40,7 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab) -> Result<()> {
     );
     start.map_err(|error| {
         // This error cannot be sent to other threads, which `anyhow` needs.
-        anyhow!("{error}; vielleicht fehlt der Grafiktreiber oder er ist zu alt")
+        anyhow!("{error}; the graphics driver may be missing or too old")
     })
 }
 

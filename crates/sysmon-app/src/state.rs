@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sysmon_scan::{Filter, Kind, NodeId, Progress, ScanError, ScanResult, Selection, Shown, Tree};
-use sysmon_sensors::{Gpu, Sensor, SensorId, SensorKind, Snapshot};
+use sysmon_sensors::{Gpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::drives::DriveInfo;
 use crate::history::History;
@@ -17,6 +17,20 @@ pub(crate) enum Tab {
     Hardware,
 }
 
+/// What the hardware tab shows.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Page {
+    Cpu,
+    Memory,
+    /// Disks, networks and batteries by their names.
+    Disk(String),
+    Network(String),
+    Gpu(GpuId),
+    Battery(String),
+    /// All sensors in one list.
+    Sensors,
+}
+
 /// Counts the scans, so that a late answer of an old one is recognised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Generation(u64);
@@ -24,6 +38,8 @@ pub(crate) struct Generation(u64);
 /// Something that happened: a click or news from the background.
 pub(crate) enum Action {
     SelectTab(Tab),
+    /// Shows this part of the computer in the hardware tab.
+    SelectPage(Page),
     SetPath(String),
     /// Scans the folder in the path field.
     StartScan,
@@ -153,6 +169,7 @@ pub(crate) struct Range {
 
 pub(crate) struct State {
     pub(crate) tab: Tab,
+    pub(crate) page: Page,
     /// The text in the path field.
     pub(crate) path: String,
     /// The folder behind `path`, whose name may not be valid text. `None` after typing.
@@ -178,6 +195,7 @@ impl State {
         let path = home.as_deref().unwrap_or(Path::new("/"));
         Self {
             tab: Tab::Disk,
+            page: Page::Cpu,
             path: path.to_string_lossy().into_owned(),
             exact_path: None,
             scanning: None,
@@ -198,6 +216,7 @@ impl State {
     pub(crate) fn apply(&mut self, action: Action) -> Option<Effect> {
         match action {
             Action::SelectTab(tab) => self.tab = tab,
+            Action::SelectPage(page) => self.page = page,
             Action::SetPath(path) => {
                 self.path = path;
                 self.exact_path = None;
@@ -315,8 +334,8 @@ impl State {
                     Outcome::Moved => {
                         let name = self.name(target.node);
                         self.notice = Some(format!(
-                            "„{name}“ liegt jetzt im Papierkorb. Der Platz wird erst frei, wenn \
-                             du den Papierkorb leerst."
+                            "“{name}” is now in the trash. The space only becomes free when you \
+                             empty the trash."
                         ));
                         self.remove(target);
                         self.trash = None;
@@ -324,8 +343,8 @@ impl State {
                     Outcome::Gone => {
                         let name = self.name(target.node);
                         self.message = Some(format!(
-                            "„{name}“ ist nicht mehr da, aber beim Verschieben gab es einen \
-                             Fehler. Sieh im Papierkorb nach."
+                            "“{name}” is gone, but there was an error while moving it. Look in \
+                             the trash."
                         ));
                         self.remove(target);
                         self.trash = None;
@@ -334,8 +353,8 @@ impl State {
                     Outcome::Failed(reason) => {
                         let name = self.name(target.node);
                         self.message = Some(format!(
-                            "„{name}“ ließ sich nicht in den Papierkorb verschieben und wurde \
-                             nicht gelöscht. {reason}"
+                            "“{name}” could not be moved to the trash and was not deleted. \
+                             {reason}"
                         ));
                         self.trash = None;
                     }
@@ -397,17 +416,17 @@ impl State {
         let reason = match refusal {
             Refusal::Missing => {
                 self.remove(target);
-                self.notice = Some(format!("„{name}“ gibt es nicht mehr."));
+                self.notice = Some(format!("“{name}” no longer exists."));
                 return;
             }
-            Refusal::Changed => "Es hat sich seit dem Scan geändert. Scanne den Ordner neu.",
-            Refusal::System => "Das ist das ganze System.",
-            Refusal::Home => "Darin liegt dein persönlicher Ordner.",
-            Refusal::Drive => "Darin ist ein anderes Laufwerk eingehängt.",
-            Refusal::Trash => "Das gehört zum Papierkorb.",
-            Refusal::Unknown => "Es ließ sich nicht prüfen, ob das sicher ist.",
+            Refusal::Changed => "It has changed since the scan. Scan the folder again.",
+            Refusal::System => "This is the whole system.",
+            Refusal::Home => "Your home folder is in it.",
+            Refusal::Drive => "Another drive is mounted in it.",
+            Refusal::Trash => "This belongs to the trash.",
+            Refusal::Unknown => "Could not check whether this is safe.",
         };
-        self.message = Some(format!("„{name}“ wurde nicht verschoben. {reason}"));
+        self.message = Some(format!("“{name}” was not moved. {reason}"));
     }
 
     fn remove(&mut self, target: Target) {
@@ -429,7 +448,7 @@ impl State {
     pub(crate) fn start_scan(&mut self, path: PathBuf) -> Option<Effect> {
         let trash = self.trash.as_ref();
         if trash.is_some_and(|trash| trash.step == TrashStep::Moving) {
-            self.message = Some("Warte, bis alles im Papierkorb ist.".into());
+            self.message = Some("Wait until everything is in the trash.".into());
             return None;
         }
         self.trash = None;
@@ -475,15 +494,13 @@ impl State {
 fn explain(error: &ScanError) -> String {
     match error {
         ScanError::Root { path, .. } => format!(
-            "Der Ordner „{}“ lässt sich nicht öffnen. Prüfe, ob er richtig geschrieben ist \
-             und ob du ihn öffnen darfst.",
+            "The folder “{}” cannot be opened. Check that it is spelled correctly and that you \
+             are allowed to open it.",
             crate::format::name(path.as_os_str())
         ),
-        ScanError::TooManyFiles => {
-            "Das sind zu viele Dateien. Wähle einen kleineren Ordner.".into()
-        }
-        ScanError::Cancelled => "Der Scan wurde abgebrochen.".into(),
-        ScanError::Broken => "Der Scan ist fehlgeschlagen. Bitte versuche es noch einmal.".into(),
+        ScanError::TooManyFiles => "These are too many files. Choose a smaller folder.".into(),
+        ScanError::Cancelled => "The scan was cancelled.".into(),
+        ScanError::Broken => "The scan failed. Please try again.".into(),
     }
 }
 

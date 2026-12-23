@@ -19,12 +19,11 @@ use crate::trash::Checked;
 
 /// Height of the line with the name of a folder in the treemap.
 const HEADER: f32 = 16.0;
-const BORDER: f32 = 2.0;
+const BORDER: f32 = 1.0;
 const ROW: f32 = 24.0;
 /// Width of the arrow that opens a folder in the list, and of one level.
 const ARROW: f32 = 16.0;
-const UNREADABLE: &str =
-    "Hier war nicht alles lesbar. In Wirklichkeit ist dieser Ordner vielleicht größer.";
+const UNREADABLE: &str = "Not everything here could be read. This folder may really be bigger.";
 
 /// Pictures that are slow to make. They stay until something else is shown.
 #[derive(Default)]
@@ -70,7 +69,7 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
     let Some(view) = &state.view else {
         CentralPanel::default().show(ui, |ui| {
             if state.scanning.is_some() {
-                let text = RichText::new("Der Ordner wird gescannt …").size(18.0);
+                let text = RichText::new("Scanning the folder …").size(18.0);
                 ui.centered_and_justified(|ui| ui.label(text));
             } else {
                 welcome(state, ui, actions);
@@ -106,8 +105,8 @@ fn welcome(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.vertical_centered(|ui| {
             ui.set_max_width(520.0);
             ui.add_space(24.0);
-            ui.label(RichText::new("Was belegt den Speicherplatz?").size(20.0));
-            ui.label("Klicke auf ein Laufwerk oder wähle oben einen Ordner.");
+            ui.label(RichText::new("What takes up your disk space?").size(20.0));
+            ui.label("Click a drive or choose a folder above.");
             ui.add_space(12.0);
             drives(state, ui, actions);
         });
@@ -119,7 +118,7 @@ fn drives(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     const HEIGHT: f32 = 50.0;
     const FULL: f32 = 0.9;
     if state.drives.is_empty() {
-        ui.weak("Die Laufwerke werden gesucht …");
+        ui.weak("Looking for drives …");
     }
     for DriveInfo { drive, space } in &state.drives {
         let name = match drive.point.file_name() {
@@ -129,7 +128,7 @@ fn drives(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         let size = vec2(ui.available_width(), HEIGHT);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Laufwerk: {name}"))
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Drive: {name}"))
         });
         let fill = if response.hovered() { 45 } else { 34 };
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -137,11 +136,11 @@ fn drives(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         let inner = rect.shrink2(vec2(10.0, 7.0));
         let free = match space {
             Some(space) => format!(
-                "{} frei von {}",
+                "{} free of {}",
                 format::bytes(space.available),
                 format::bytes(space.total)
             ),
-            None => format!("frei: {}", format::MISSING),
+            None => format!("free: {}", format::MISSING),
         };
         let font = FontId::proportional(13.0);
         let (strong, weak) = (
@@ -198,7 +197,7 @@ fn drives(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
-        ui.label("Ordner:");
+        ui.label("Folder:");
         let mut path = state.path.clone();
         let width = (ui.available_width() - 480.0).max(80.0);
         let field = ui.add(TextEdit::singleline(&mut path).desired_width(width));
@@ -207,15 +206,15 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
         let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
         if state.scanning.is_some() {
-            if ui.button("Abbrechen").clicked() {
+            if ui.button("Cancel").clicked() {
                 actions.push(Action::CancelScan);
             }
         } else {
-            let scan = egui::Button::new(RichText::new("Scannen").color(Color32::WHITE));
+            let scan = egui::Button::new(RichText::new("Scan").color(Color32::WHITE));
             if ui.add(scan.fill(ACCENT.gamma_multiply(0.7))).clicked() || enter {
                 actions.push(Action::StartScan);
             }
-            if ui.button("Ordner wählen …").clicked() {
+            if ui.button("Choose folder …").clicked() {
                 actions.push(Action::PickFolder);
             }
             let mut shortcut = |text: &str, path: &str| {
@@ -225,9 +224,9 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 }
             };
             if state.home().is_some() {
-                shortcut("Persönlicher Ordner", "~");
+                shortcut("Home folder", "~");
             }
-            ui.menu_button("Laufwerke", |ui| {
+            ui.menu_button("Drives", |ui| {
                 ui.set_min_width(300.0);
                 drives(state, ui, actions);
             });
@@ -237,7 +236,7 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(format!(
-                "{}, {} Ordner, {}",
+                "{}, {} folders, {}",
                 format::files(progress.files),
                 format::count(progress.folders),
                 format::bytes(progress.bytes)
@@ -250,7 +249,7 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     if state.trash.as_ref().filter(moving).is_some() {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Wird in den Papierkorb verschoben …");
+            ui.label("Moving to trash …");
         });
     }
     if let Some(notice) = &state.notice {
@@ -264,7 +263,7 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     if let Some(message) = &state.message {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(ui.visuals().error_fg_color, message);
-            if ui.button("Meldung schließen").clicked() {
+            if ui.button("Close message").clicked() {
                 actions.push(Action::CloseMessage);
             }
         });
@@ -275,19 +274,19 @@ fn summary(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
     let progress = view.scan.progress;
     ui.horizontal_wrapped(|ui| {
         ui.weak(format!(
-            "{} in {} und {} Ordnern",
+            "{} in {} and {} folders",
             format::bytes(view.scan.tree.size(Tree::ROOT)),
             format::files(progress.files),
             format::count(progress.folders)
         ));
         if progress.unreadable > 0 {
             let count = format::count(progress.unreadable);
-            ui.colored_label(WARM, format!("{count} nicht lesbar"))
-                .on_hover_text("Diese Ordner gehören dem System oder anderen Benutzern.");
+            ui.colored_label(WARM, format!("{count} not readable"))
+                .on_hover_text("These folders belong to the system or to other users.");
         }
         let hints = &view.scan.hints;
         if !hints.is_empty() {
-            ui.menu_button(format!("Große Ordner ({})", hints.len()), |ui| {
+            ui.menu_button(format!("Large folders ({})", hints.len()), |ui| {
                 ui.set_max_width(520.0);
                 for hint in hints {
                     self::hint(view, hint, ui, actions);
@@ -301,7 +300,7 @@ fn summary(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
 fn hint(view: &View, hint: &Hint, ui: &mut Ui, actions: &mut Vec<Action>) {
     let what = match hint.reason {
         Reason::Special(special) => special_name(special),
-        Reason::Files => "Große Dateien direkt in diesem Ordner",
+        Reason::Files => "Large files directly in this folder",
     };
     let path = format::name(view.scan.tree.path(hint.folder).as_os_str());
     let name = format::name(view.scan.tree.name(hint.folder));
@@ -322,10 +321,10 @@ fn hint(view: &View, hint: &Hint, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 fn special_name(special: Special) -> &'static str {
     match special {
-        Special::Cache => "Cache (Zwischenspeicher)",
-        Special::RustTarget => "Rust-Bauordner (target)",
-        Special::NodeModules => "JavaScript-Pakete (node_modules)",
-        Special::Trash => "Papierkorb",
+        Special::Cache => "Cache",
+        Special::RustTarget => "Rust build folder (target)",
+        Special::NodeModules => "JavaScript packages (node_modules)",
+        Special::Trash => "Trash",
     }
 }
 
@@ -333,9 +332,9 @@ fn special_name(special: Special) -> &'static str {
 fn location(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
     let tree = &view.scan.tree;
     ui.horizontal(|ui| {
-        let up = egui::Button::new("Nach oben");
+        let up = egui::Button::new("Up");
         let up = ui.add_enabled(tree.parent(view.folder).is_some(), up);
-        if up.on_hover_text("Rücktaste").clicked() {
+        if up.on_hover_text("Backspace key").clicked() {
             actions.push(Action::ZoomUp);
         }
         ui.strong(format::bytes(view.shown().size(view.folder)));
@@ -389,9 +388,9 @@ fn list(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mu
     };
     if rows.is_empty() {
         ui.weak(if view.filter.is_some() {
-            "Hier passt nichts zum Filter."
+            "Nothing here matches the filter."
         } else {
-            "Dieser Ordner ist leer oder nicht lesbar."
+            "This folder is empty or cannot be read."
         });
         return;
     }
@@ -440,15 +439,15 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
     let font = FontId::proportional(13.0);
     let color = ui.visuals().text_color();
     let size = if foreign {
-        "anderes Laufwerk".into()
+        "other drive".into()
     } else {
         let note = if tree.unreadable(node) {
-            "nicht lesbar   "
+            "not readable   "
         } else {
             ""
         };
         format!(
-            "{note}{}   {} %",
+            "{note}{}   {}%",
             format::bytes(size),
             format::decimal(f64::from(part) * 100.0, 1)
         )
@@ -471,7 +470,7 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
     let painter = painter.with_clip_rect(clip);
     painter.text(left, Align2::LEFT_CENTER, &label, font, color);
     let hint = if foreign {
-        format!("{label}\nIst nicht mitgezählt. Klicke oben auf „Laufwerke“, um es zu scannen.")
+        format!("{label}\nNot counted here. Click “Drives” above to scan it.")
     } else if tree.unreadable(node) {
         format!("{label}\n{UNREADABLE}")
     } else {
@@ -504,7 +503,7 @@ fn arrow(view: &View, row: Row, start: Pos2, ui: &Ui) -> bool {
         Sense::click(),
     );
     response.widget_info(|| {
-        let what = if open { "Zuklappen" } else { "Aufklappen" };
+        let what = if open { "Collapse" } else { "Expand" };
         let name = format::name(view.scan.tree.name(row.node));
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what}: {name}"))
     });
@@ -535,22 +534,21 @@ fn menu(state: &State, view: &View, node: NodeId, ui: &mut Ui, actions: &mut Vec
         }
     };
     item(
-        "Im Dateimanager zeigen",
+        "Show in file manager",
         true,
         "",
         Action::ShowInFileManager(node),
     );
     item(
-        "Pfad kopieren",
+        "Copy path",
         path.to_str().is_some(),
-        "Der Name enthält Zeichen, die kein Text sind.",
+        "The name contains characters that are not text.",
         Action::CopyPath(node),
     );
     item(
-        "In den Papierkorb verschieben …",
+        "Move to trash …",
         state.may_trash(node),
-        "Das geht nicht während eines Scans, nicht mit dem gescannten Ordner selbst und nicht \
-         mit anderen Laufwerken.",
+        "Not possible during a scan, with the scanned folder itself or with other drives.",
         Action::AskTrash(node),
     );
 }
@@ -569,7 +567,7 @@ fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Actio
     let (tree, node) = (&view.scan.tree, trash.target.node);
     let modal = egui::Modal::new(egui::Id::unique("trash")).show(ui.ctx(), |ui| {
         ui.set_width(480.0);
-        ui.heading("In den Papierkorb verschieben?");
+        ui.heading("Move to trash?");
         ui.add_space(6.0);
         let path = format::name(tree.path(node).as_os_str());
         ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
@@ -580,26 +578,26 @@ fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Actio
         let mut size = format::bytes(size.unwrap_or_else(|| tree.size(node)));
         if tree.kind(node) == Kind::Folder {
             let files = format::files(tree.files(node).into());
-            size = format!("Ordner mit {files}, {size} beim Scan");
+            size = format!("Folder with {files}, {size} when scanned");
         }
         ui.label(size);
         ui.add_space(6.0);
         if tree.unreadable_inside(node) > 0 {
             ui.colored_label(
                 WARM,
-                "Nicht alles darin war lesbar. Es kann viel mehr sein, als hier steht.",
+                "Not everything in it could be read. It may be much more than shown here.",
             );
         }
         if tree.kind(node) == Kind::Folder && view.filter.is_some() {
             ui.colored_label(
                 WARM,
-                "Auch alles, was der Filter gerade ausblendet, kommt mit.",
+                "Everything that the filter hides right now goes with it.",
             );
         }
-        ui.weak("Du kannst es im Papierkorb wiederherstellen, bis du ihn leerst.");
+        ui.weak("You can restore it from the trash until you empty it.");
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let cancel = ui.button("Abbrechen");
+            let cancel = ui.button("Cancel");
             // So that the Enter key never moves anything by accident.
             if ui.memory(|memory| memory.focused().is_none()) {
                 cancel.request_focus();
@@ -607,14 +605,14 @@ fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Actio
             if cancel.clicked() {
                 actions.push(Action::CancelTrash);
             }
-            let text = RichText::new("In den Papierkorb").color(Color32::WHITE);
+            let text = RichText::new("Move to trash").color(Color32::WHITE);
             let button = egui::Button::new(text).fill(HOT.gamma_multiply(0.6));
             if ui.add_enabled(checked.is_some(), button).clicked() {
                 actions.push(Action::ConfirmTrash);
             }
             if checked.is_none() {
                 ui.spinner();
-                ui.label("Wird geprüft …");
+                ui.label("Checking …");
             }
         });
     });
@@ -732,19 +730,29 @@ impl Treemap {
     }
 }
 
-/// A rectangle that gets darker to the lower right, with a thin gap to its neighbours.
+/// A rectangle that gets darker to the lower right, with one soft thin line to its neighbours.
 fn add_cell(mesh: &mut Mesh, rect: Rect, color: Color32) {
+    let line = (rect.width().min(rect.height()) / 6.0).min(1.0);
+    let dark = |part| color.lerp_to_gamma(Color32::BLACK, part);
+    add_rect(mesh, rect, [dark(0.5); 4]);
+    let inner = Rect::from_min_max(rect.min, rect.max - vec2(line, line));
+    add_rect(mesh, inner, [color, dark(0.15), dark(0.35), dark(0.15)]);
+}
+
+/// The colours belong to the corners, clockwise from the upper left.
+fn add_rect(mesh: &mut Mesh, rect: Rect, colors: [Color32; 4]) {
     let Ok(first) = u32::try_from(mesh.vertices.len()) else {
         return;
     };
-    let gap = (rect.width().min(rect.height()) / 8.0).min(0.5);
-    let rect = rect.shrink(gap);
-    let dark = color.lerp_to_gamma(Color32::BLACK, 0.35);
-    let middle = color.lerp_to_gamma(Color32::BLACK, 0.15);
-    mesh.colored_vertex(rect.left_top(), color);
-    mesh.colored_vertex(rect.right_top(), middle);
-    mesh.colored_vertex(rect.right_bottom(), dark);
-    mesh.colored_vertex(rect.left_bottom(), middle);
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    for (corner, color) in corners.into_iter().zip(colors) {
+        mesh.colored_vertex(corner, color);
+    }
     mesh.add_triangle(first, first + 1, first + 2);
     mesh.add_triangle(first, first + 2, first + 3);
 }
@@ -813,7 +821,7 @@ fn legend(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.spacing_mut().button_padding = vec2(5.0, 2.0);
         ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
         if ui
-            .selectable_label(view.filter.is_none(), RichText::new("Alles").small())
+            .selectable_label(view.filter.is_none(), RichText::new("All").small())
             .clicked()
         {
             actions.push(Action::SetFilter(None));
@@ -829,14 +837,14 @@ fn legend(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
         for category in Category::ALL {
             let text = match category {
                 Category::Video => "Videos",
-                Category::Image => "Bilder",
-                Category::Audio => "Musik",
-                Category::Archive => "Archive",
-                Category::DiskImage => "ISOs und Abbilder",
-                Category::Document => "Dokumente",
+                Category::Image => "Images",
+                Category::Audio => "Music",
+                Category::Archive => "Archives",
+                Category::DiskImage => "Disk images",
+                Category::Document => "Documents",
                 Category::Code => "Code",
-                Category::Program => "Programme",
-                Category::Other => "Sonstiges",
+                Category::Program => "Programs",
+                Category::Other => "Other",
             };
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter()
@@ -849,7 +857,7 @@ fn legend(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
                 Special::Cache => "Caches",
                 Special::RustTarget => "Rust target",
                 Special::NodeModules => "node_modules",
-                Special::Trash => "Papierkorb",
+                Special::Trash => "Trash",
             };
             chip(ui, Filter::Special(special), text);
         }

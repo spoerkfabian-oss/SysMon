@@ -171,7 +171,7 @@ pub(crate) fn move_there(checked: &Checked, command: &[OsString]) -> Outcome {
         Ok(output) => output,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             let program = OsStr::to_string_lossy(program);
-            return Outcome::Failed(format!("Das Programm „{program}“ fehlt."));
+            return Outcome::Failed(format!("The program “{program}” is missing."));
         }
         Err(error) => return Outcome::Failed(error.to_string()),
     };
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(outcome, failed("no"));
         assert_eq!(move_there(&checked, &shell("exit 0")), failed(""));
         let outcome = move_there(&checked, &["sysmon-no-such-program".into()]);
-        assert!(matches!(outcome, Outcome::Failed(text) if text.contains("fehlt")));
+        assert!(matches!(outcome, Outcome::Failed(text) if text.contains("missing")));
         assert!(file.exists());
         let outcome = move_there(&checked, &shell("mv \"$1\" \"$1.x\"; exit 1"));
         assert_eq!(outcome, Outcome::Gone);

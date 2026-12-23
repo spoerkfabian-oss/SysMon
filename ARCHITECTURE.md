@@ -41,7 +41,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `history` | The last 60 seconds for the graphs. A missing value breaks the line |
 | `monitor` | Thread that reads the sensors once per second |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
-| `cli`, `window`, `format` | Command line, real window, German numbers |
+| `cli`, `window`, `format` | Command line, real window, numbers as text |
 
 ## Data flow
 Click or news from a thread → `Action` → `State::apply` → maybe an `Effect` (start or cancel a scan)
