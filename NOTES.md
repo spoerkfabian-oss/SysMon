@@ -38,6 +38,8 @@
   sum equals `du`.
 
 ## Known issues
+- The window needs `libxkbcommon-x11.so` (package `libxkbcommon-x11-0`) and does not start under
+  X11 without it. The `.deb` in phase 4 must depend on it.
 - The folder window comes from the system (desktop portal, else `zenity`). The build machine has
   neither, so it is not tested with a real desktop yet. Without both, the button does nothing.
 - The build machine has no temperature sensors, fans, battery or graphics card. These parts are
