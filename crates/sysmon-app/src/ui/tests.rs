@@ -79,6 +79,56 @@ fn a_click_on_a_file_in_the_treemap_opens_its_folder() {
 }
 
 #[test]
+fn folders_open_inside_the_list() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    assert!(program.button("a.mkv").is_none());
+    click(&mut program, "Aufklappen: films");
+    click(&mut program, "Aufklappen: old");
+    let place = |program: &Headless, name: &str| program.button(name).unwrap().y;
+    let order = ["films/", "old/", "a.mkv", "notes.txt"].map(|name| place(&program, name));
+    assert!(order.is_sorted(), "{order:?}");
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.folder, Tree::ROOT, "the arrow does not zoom");
+
+    click(&mut program, "Zuklappen: films");
+    assert!(program.button("a.mkv").is_none());
+    assert!(program.button("notes.txt").is_some());
+}
+
+#[test]
+fn the_same_file_is_selected_in_list_and_treemap() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    let selected = |program: &Headless| {
+        let view = program.app.state.view.as_ref().unwrap();
+        let name = view.scan.tree.name(view.selected.unwrap());
+        name.to_string_lossy().into_owned()
+    };
+    click(&mut program, "notes.txt");
+    assert_eq!(selected(&program), "notes.txt");
+    program.click(egui::pos2(650.0, 400.0));
+    assert_eq!(selected(&program), "a.mkv");
+    assert!(program.button("a.mkv").is_some(), "visible in the list");
+}
+
+#[test]
+fn a_click_in_the_treemap_scrolls_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    for number in 0..200 {
+        let size = 100_000 - number * 400;
+        fs::write(dir.path().join(format!("{number}.txt")), vec![1; size]).unwrap();
+    }
+    let mut program = scanned(&dir);
+    // The smallest files are at the lower right, and far down in the list.
+    program.click(egui::pos2(1190.0, 640.0));
+    let view = program.app.state.view.as_ref().unwrap();
+    let name = view.scan.tree.name(view.selected.unwrap());
+    let place = program.button(&name.to_string_lossy()).unwrap();
+    assert!((100.0..640.0).contains(&place.y), "{place:?}");
+}
+
+#[test]
 fn cancel_stops_the_scan_at_once() {
     let mut program = program();
     program.app.state.start_scan("/".into());

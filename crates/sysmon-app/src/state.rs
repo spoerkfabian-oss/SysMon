@@ -1,6 +1,6 @@
 //! Everything the window shows, and the only place that changes it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sysmon_scan::{Kind, NodeId, Progress, ScanError, ScanResult, Tree};
@@ -29,6 +29,10 @@ pub(crate) enum Action {
     /// Shows the content of this folder.
     ZoomTo(NodeId),
     ZoomUp,
+    /// Marks a file in the list and in the treemap.
+    Select(NodeId),
+    /// Shows or hides the content of a folder in the list.
+    ToggleFolder(NodeId),
     CloseMessage,
     Sample(Snapshot),
 }
@@ -45,6 +49,11 @@ pub(crate) struct View {
     pub(crate) generation: Generation,
     pub(crate) scan: ScanResult,
     pub(crate) folder: NodeId,
+    pub(crate) selected: Option<NodeId>,
+    /// The folders whose content is shown in the list.
+    pub(crate) open: HashSet<NodeId>,
+    /// Grows with every change of `open`, so that finished rows are recognised as old.
+    pub(crate) open_changes: u64,
 }
 
 /// The lowest and the highest value since the start.
@@ -118,6 +127,9 @@ impl State {
                             generation,
                             scan,
                             folder: Tree::ROOT,
+                            selected: None,
+                            open: HashSet::new(),
+                            open_changes: 0,
                         });
                     }
                     Err(ScanError::Cancelled) => {}
@@ -137,6 +149,19 @@ impl State {
                     && let Some(parent) = view.scan.tree.parent(view.folder)
                 {
                     view.folder = parent;
+                }
+            }
+            Action::Select(node) => {
+                if let Some(view) = &mut self.view {
+                    view.selected = Some(node);
+                }
+            }
+            Action::ToggleFolder(folder) => {
+                if let Some(view) = &mut self.view {
+                    if !view.open.remove(&folder) {
+                        view.open.insert(folder);
+                    }
+                    view.open_changes += 1;
                 }
             }
             Action::CloseMessage => self.message = None,

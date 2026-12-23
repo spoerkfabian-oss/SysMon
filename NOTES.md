@@ -25,6 +25,9 @@
 - 2026-12-23: Left out as not measured: 127 °C (nothing connected) and the zone `INT3400 Thermal`,
   for which Intel's driver always says 20 °C.
 
+- 2026-12-23: In the list, the arrow opens a folder and its name zooms into it. A click on a file in
+  the treemap opens the folder around it and marks the file.
+
 ## Open questions for the owner
 - Licence: none chosen yet. Needed before the first public package (phase 4).
 

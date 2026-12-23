@@ -4,7 +4,7 @@
 |---|---|---|
 | 0 | Project setup | done |
 | 1 | Core scanner, sensor reader, basic window with both tabs | done |
-| 2 | Disk space tab complete | open |
+| 2 | Disk space tab complete | in progress |
 | 3 | Hardware tab complete | open |
 | 4 | Packages and automatic updates | open |
 
@@ -25,7 +25,7 @@ A phase starts only when every box of the phase before it is ticked.
 - [x] Headless UI tests cover tabs, scan, cancel and zoom
 
 ## Phase 2 – Disk space tab complete
-- [ ] Expandable tree list next to the treemap, linked selection
+- [x] Expandable tree list next to the treemap, linked selection
 - [ ] Folder picker and list of drives
 - [ ] Right click: open in file manager, copy path, move to trash (only after a confirmation)
 - [ ] Filter by file type: videos, disk images, caches, Rust `target/` folders and more

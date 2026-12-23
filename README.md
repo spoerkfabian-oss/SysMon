@@ -13,6 +13,8 @@ The user interface is in German. Packages (`.deb`) follow in phase 4, see `ROADM
 ## Use
 - Click "Persönlicher Ordner" or type a folder and click "Scannen". "Abbrechen" stops the scan.
 - Click a folder in the list or in the treemap to look inside. "Nach oben" or Backspace goes back.
+- Click the small arrow in front of a folder to open it inside the list. A clicked file is marked in
+  the list and in the treemap.
 - Click "Hardware" for the live values. Yellow means warm, red means hot.
 
 ## Build
