@@ -1,0 +1,41 @@
+name: Test build
+
+# Only by hand: the owner clicks "Run workflow". Publishes a marked test version, not a release for
+# everybody. The installers of phase 4 will replace it.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # The release always marks the newest commit of `main`.
+    if: github.ref == 'refs/heads/main'
+    # The oldest supported system, so that the program also starts on newer ones.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      # See ci.yml for why this is not actions/checkout.
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" clone --no-checkout \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git checkout --detach "$GITHUB_SHA"
+      - run: rustup toolchain install
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p sysmon-app
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir out
+          cp target/release/sysmon out/sysmon-linux-x86_64
+          (cd out && sha256sum sysmon-linux-x86_64 > sysmon-linux-x86_64.sha256)
+          gh release create "test-$GITHUB_RUN_NUMBER" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Test build $GITHUB_RUN_NUMBER" --prerelease --latest=false \
+            --notes "For testing, not finished. 64-bit Linux: Zorin OS 17 or newer, Ubuntu 22.04 or newer, Debian 12 or newer."

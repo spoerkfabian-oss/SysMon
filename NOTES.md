@@ -11,6 +11,8 @@
 - 2026-12-23: The session on branch `claude/affectionate-gauss-si8e8j` goes on with SysMon alone.
 
 ## Decisions by Claude
+- 2026-12-23: Test versions come from the workflow "Test build", which only the owner starts. Claude's
+  cloud sessions may not create releases.
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
 - 2026-12-23: `Projekt-Leitfaden.md`, agents and skills are copies from the owner's Timesaver project.
 - 2026-12-23: Folder sizes use the space really taken on disk (blocks × 512), like `du`.
