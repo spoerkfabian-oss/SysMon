@@ -5,7 +5,7 @@
 | 0 | Project setup | done |
 | 1 | Core scanner, sensor reader, basic window with both tabs | done |
 | 2 | Disk space tab complete | done |
-| 3 | Hardware tab complete | open |
+| 3 | Hardware tab complete | waits for the check on the owner's computer |
 | 4 | Packages and automatic updates | open |
 
 A phase starts only when every box of the phase before it is ticked.
@@ -36,9 +36,9 @@ A phase starts only when every box of the phase before it is ticked.
 ## Phase 3 – Hardware tab complete
 - [x] Graphs of the last 60 seconds for load, clock, temperature, memory, disk, network
 - [x] Min / current / max for every sensor, with a reset button
-- [ ] Clear colour warning when something gets hot, based on the sensor's own limits
-- [ ] NVIDIA, AMD and Intel graphics: load, memory, temperature, power, as far as the driver tells
-- [ ] Fans, battery and power use
+- [x] Clear colour warning when something gets hot, based on the sensor's own limits
+- [x] NVIDIA, AMD and Intel graphics: load, memory, temperature, power, as far as the driver tells
+- [x] Fans, battery and power use
 - [ ] Checked on the owner's real computer
 
 ## Phase 4 – Packages and automatic updates

@@ -5,13 +5,15 @@ use std::time::Duration;
 use egui::{
     CentralPanel, Color32, Frame, Grid, Panel, ProgressBar, RichText, ScrollArea, Ui, vec2,
 };
-use sysmon_sensors::{Battery, Cpu, Disk, Gpu, Memory, Network, Sensor, SensorKind};
+use sysmon_sensors::{
+    Battery, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, SensorKind, Snapshot,
+};
 
 use super::graph::{self, Scale};
 use super::{ACCENT, HOT, WARM, heat_color};
 use crate::format;
 use crate::history::{Series, cpu_temperature};
-use crate::state::{Action, Heat, State, heat, sensor_heat};
+use crate::state::{Action, Heat, State, gpu_heat, sensor_heat};
 
 /// The second line in a graph.
 const SECOND: Color32 = Color32::from_rgb(190, 130, 240);
@@ -19,9 +21,17 @@ const SECOND: Color32 = Color32::from_rgb(190, 130, 240);
 pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     Panel::top("hardware toolbar").show(ui, |ui| {
         ui.add_space(4.0);
-        if ui.button("Min/Max zurücksetzen").clicked() {
-            actions.push(Action::ResetRanges);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Min/Max zurücksetzen").clicked() {
+                actions.push(Action::ResetRanges);
+            }
+            let hot = state.snapshot.as_ref().map(hot_parts).unwrap_or_default();
+            if !hot.is_empty() {
+                let text = format!("Heiß: {}", hot.join(", "));
+                ui.colored_label(HOT, RichText::new(text).strong())
+                    .on_hover_text("Prüfe, ob die Lüfter laufen und frei von Staub sind.");
+            }
+        });
         ui.add_space(4.0);
     });
     CentralPanel::default().show(ui, |ui| {
@@ -44,7 +54,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                     memory(value, &graphs, left);
                 }
                 for value in &snapshot.gpus {
-                    gpu(value, left);
+                    gpu(value, &graphs, left);
                 }
                 for value in &snapshot.batteries {
                     battery(value, left);
@@ -55,6 +65,34 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         });
     });
+}
+
+/// Everything that is too hot, with its temperature.
+pub(super) fn hot_parts(snapshot: &Snapshot) -> Vec<String> {
+    let sensors = snapshot.sensors.iter();
+    let sensors = sensors.filter(|sensor| sensor_heat(sensor) == Heat::Hot);
+    let mut hot: Vec<_> = sensors
+        .map(|sensor| {
+            let value = format::sensor(sensor.kind, sensor.value);
+            format!("{} {} ({value})", device(sensor), sensor.label)
+        })
+        .collect();
+    // Cards of AMD and Intel are already there as sensors.
+    let gpus = snapshot.gpus.iter();
+    let gpus = gpus.filter(|gpu| gpu.maker == GpuMaker::Nvidia && gpu_heat(gpu) == Heat::Hot);
+    hot.extend(gpus.map(|gpu| {
+        let value = format::optional(gpu.temperature, 0, "°C");
+        format!("Grafikkarte ({value})")
+    }));
+    hot
+}
+
+fn line_color(heat: Heat) -> Color32 {
+    match heat {
+        Heat::Normal => ACCENT,
+        Heat::Warm => WARM,
+        Heat::Hot => HOT,
+    }
 }
 
 /// Draws graphs of the last minute.
@@ -136,11 +174,6 @@ fn cpu(cpu: &Cpu, temperature: Option<&Sensor>, graphs: &Graphs, ui: &mut Ui) {
             });
             let text = temperature.map(|sensor| format::sensor(sensor.kind, sensor.value));
             let heat = temperature.map_or(Heat::Normal, sensor_heat);
-            let color = match heat {
-                Heat::Normal => ACCENT,
-                Heat::Warm => WARM,
-                Heat::Hot => HOT,
-            };
             right.horizontal(|ui| {
                 ui.weak("Temperatur");
                 ui.colored_label(
@@ -148,7 +181,7 @@ fn cpu(cpu: &Cpu, temperature: Option<&Sensor>, graphs: &Graphs, ui: &mut Ui) {
                     text.as_deref().unwrap_or(format::MISSING),
                 );
             });
-            let line = [(Series::CpuTemperature, color)];
+            let line = [(Series::CpuTemperature, line_color(heat))];
             graphs.show(right, &line, &Scale::Fixed(100.0), |top| {
                 format::optional(Some(top), 0, "°C")
             });
@@ -193,22 +226,46 @@ fn memory(memory: &Memory, graphs: &Graphs, ui: &mut Ui) {
     });
 }
 
-fn gpu(gpu: &Gpu, ui: &mut Ui) {
-    card(ui, "Grafikkarte", Some(&gpu.name), |ui| {
-        bar(ui, gpu.load, format::optional(gpu.load, 0, "%"));
+fn gpu(gpu: &Gpu, graphs: &Graphs, ui: &mut Ui) {
+    let maker = match gpu.maker {
+        GpuMaker::Nvidia => "NVIDIA",
+        GpuMaker::Amd => "AMD",
+        GpuMaker::Intel => "Intel",
+    };
+    let name = gpu.name.as_deref().unwrap_or(maker);
+    card(ui, "Grafikkarte", Some(name), |ui| {
+        if gpu.asleep {
+            ui.weak("Schläft gerade, um Strom zu sparen.");
+            return;
+        }
+        if gpu.load.is_none() && gpu.maker == GpuMaker::Intel {
+            ui.weak("Die Auslastung zeigt Intels Treiber nur Administratoren.");
+        } else {
+            bar(ui, gpu.load, format::optional(gpu.load, 0, "%"));
+            graphs.percent(ui, Series::GpuLoad(gpu.id));
+        }
         if let (Some(used), Some(total)) = (gpu.memory_used, gpu.memory_total) {
             let text = format!("Speicher: {}", used_of(used, total));
             bar(ui, part(used, total), text);
         }
+        let heat = gpu_heat(gpu);
         ui.horizontal_wrapped(|ui| {
             let text = format!("Temperatur {}", format::optional(gpu.temperature, 0, "°C"));
-            let color = gpu.temperature.map(|value| heat(value.into(), None, None));
-            let color = color.map_or(ui.visuals().text_color(), |heat| heat_color(heat, ui));
-            ui.colored_label(color, text);
-            ui.label(format!("Lüfter {}", format::optional(gpu.fan, 0, "%")));
+            ui.colored_label(heat_color(heat, ui), text);
+            let fan = match gpu.fan_rpm {
+                Some(rpm) => format::sensor(SensorKind::Fan, rpm.into()),
+                None => format::optional(gpu.fan, 0, "%"),
+            };
+            ui.label(format!("Lüfter {fan}"));
             ui.label(format!("Leistung {}", format::optional(gpu.power, 1, "W")));
             ui.label(format!("Takt {}", format::optional(gpu.mhz, 0, "MHz")));
         });
+        if gpu.temperature.is_some() {
+            let line = [(Series::GpuTemperature(gpu.id), line_color(heat))];
+            graphs.show(ui, &line, &Scale::Fixed(100.0), |top| {
+                format::optional(Some(top), 0, "°C")
+            });
+        }
     });
 }
 
@@ -225,8 +282,14 @@ fn battery(battery: &Battery, ui: &mut Ui) {
         let text = format!("{}, {status}", format::optional(battery.percent, 0, "%"));
         let bar = ProgressBar::new(battery.percent.unwrap_or(0.0) / 100.0);
         ui.add(bar.fill(ACCENT.gamma_multiply(0.6)).text(text));
+        // The battery feeds everything, so this is what the whole computer uses.
+        let power = match battery.status.as_deref() {
+            Some("Discharging") => "Verbrauch des Computers",
+            Some("Charging") => "Lädt mit",
+            _ => "Leistung",
+        };
         ui.label(format!(
-            "Leistung {}, Gesundheit {}",
+            "{power} {}, Gesundheit {}",
             format::optional(battery.power, 1, "W"),
             format::optional(battery.health, 0, "%")
         ));
@@ -305,11 +368,12 @@ fn sensors(state: &State, sensors: &[Sensor], ui: &mut Ui) {
                     ui.label(format!("{device}: {}", sensor.label));
                     ui.weak(format::sensor(kind, range.min));
                     let color = heat_color(sensor_heat(sensor), ui);
-                    ui.label(
-                        RichText::new(format::sensor(kind, sensor.value))
-                            .color(color)
-                            .strong(),
-                    );
+                    let mut text = format::sensor(kind, sensor.value);
+                    if sensor_heat(sensor) == Heat::Hot {
+                        text.push_str(" heiß");
+                    }
+                    ui.label(RichText::new(text).color(color).strong())
+                        .on_hover_text(limit_text(sensor));
                     ui.weak(format::sensor(kind, range.max));
                     ui.end_row();
                 }
@@ -320,6 +384,35 @@ fn sensors(state: &State, sensors: &[Sensor], ui: &mut Ui) {
         card(ui, "Sensoren", None, |ui| {
             ui.weak("Dieser Computer zeigt keine Temperaturen oder Lüfter an.");
         });
+    } else if !sensors
+        .iter()
+        .any(|sensor| sensor.kind == SensorKind::Power)
+    {
+        ui.weak("Die Leistung des Prozessors zeigt Linux nur Administratoren.");
+    }
+}
+
+/// From when on a value is shown as hot.
+fn limit_text(sensor: &Sensor) -> String {
+    match (
+        sensor.kind,
+        sensor
+            .high
+            .into_iter()
+            .chain(sensor.critical)
+            .reduce(f64::min),
+    ) {
+        (SensorKind::Temperature, Some(limit)) => {
+            format!(
+                "Heiß ab {} (vom Hersteller)",
+                format::sensor(sensor.kind, limit)
+            )
+        }
+        (SensorKind::Temperature, None) => {
+            let limit = format::sensor(sensor.kind, crate::state::HOT);
+            format!("Heiß ab {limit} (üblicher Wert, der Hersteller nennt keinen)")
+        }
+        _ => "Aktueller Wert".into(),
     }
 }
 

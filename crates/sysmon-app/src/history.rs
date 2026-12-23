@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use sysmon_sensors::{Sensor, SensorKind, Snapshot};
+use sysmon_sensors::{Gpu, GpuId, Sensor, SensorKind, Snapshot};
 
 /// How far the graphs go back.
 pub(crate) const LENGTH: Duration = Duration::from_secs(60);
@@ -26,10 +26,15 @@ pub(crate) enum Series {
     DiskWrite,
     NetIn,
     NetOut,
+    /// Percent.
+    GpuLoad(GpuId),
+    /// Degrees Celsius.
+    GpuTemperature(GpuId),
 }
 
 impl Series {
-    const ALL: [Self; 8] = [
+    /// Those that every computer has.
+    const ALWAYS: [Self; 8] = [
         Self::CpuLoad,
         Self::CpuClock,
         Self::CpuTemperature,
@@ -43,6 +48,7 @@ impl Series {
     fn value(self, snapshot: &Snapshot) -> Option<f64> {
         let disks = &snapshot.disks;
         let networks = &snapshot.networks;
+        let gpu = |id: GpuId| -> Option<&Gpu> { snapshot.gpus.iter().find(|gpu| gpu.id == id) };
         match self {
             Self::CpuLoad => snapshot.cpu.load.map(f64::from),
             Self::CpuClock => {
@@ -61,6 +67,8 @@ impl Series {
             Self::DiskWrite => sum(disks.iter().map(|disk| disk.written)),
             Self::NetIn => sum(networks.iter().map(|network| network.received)),
             Self::NetOut => sum(networks.iter().map(|network| network.sent)),
+            Self::GpuLoad(id) => gpu(id)?.load.map(f64::from),
+            Self::GpuTemperature(id) => gpu(id)?.temperature.map(f64::from),
         }
     }
 }
@@ -99,8 +107,13 @@ pub(crate) struct History(HashMap<Series, Points>);
 impl History {
     /// Adds a snapshot and forgets what is too old.
     pub(crate) fn add(&mut self, snapshot: &Snapshot) {
-        for series in Series::ALL {
-            let points = self.0.entry(series).or_default();
+        let gpus = snapshot.gpus.iter();
+        let gpus = gpus.flat_map(|gpu| [Series::GpuLoad(gpu.id), Series::GpuTemperature(gpu.id)]);
+        for series in Series::ALWAYS.into_iter().chain(gpus) {
+            self.0.entry(series).or_default();
+        }
+        // Also those of a card that is gone, so that its line ends.
+        for (series, points) in &mut self.0 {
             // Time never runs backwards, so this is the same moment again.
             points.pop_back_if(|(time, _)| *time >= snapshot.time);
             points.push_back((snapshot.time, series.value(snapshot)));
@@ -183,6 +196,33 @@ mod tests {
         let pieces = history.pieces(Series::CpuLoad);
         assert_eq!(pieces[0].len(), 61, "the same moment counts once");
         assert_eq!(pieces[0][60].1, 2.0);
+    }
+
+    #[test]
+    fn the_line_of_a_sleeping_or_missing_card_ends() {
+        let id = GpuId::parse("0000:01:00.0").unwrap();
+        let gpu = |load| Gpu {
+            id,
+            load,
+            ..Gpu::default()
+        };
+        let mut history = History::default();
+        let steps = [
+            vec![gpu(Some(5.0))],
+            vec![gpu(None)],
+            vec![gpu(Some(6.0))],
+            vec![],
+            vec![gpu(Some(7.0))],
+        ];
+        for (time, gpus) in steps.into_iter().enumerate() {
+            history.add(&Snapshot {
+                time: Duration::from_secs(time as u64),
+                gpus,
+                ..Snapshot::default()
+            });
+        }
+        assert_eq!(history.pieces(Series::GpuLoad(id)).len(), 3);
+        assert!(history.pieces(Series::GpuTemperature(id)).is_empty());
     }
 
     #[test]

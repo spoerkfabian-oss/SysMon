@@ -46,7 +46,7 @@ impl Source {
 
     fn sample(&mut self) -> Snapshot {
         let mut snapshot = self.reader.sample(self.start.elapsed());
-        snapshot.gpus = self.nvidia.latest();
+        snapshot.gpus.extend(self.nvidia.latest());
         snapshot
     }
 }

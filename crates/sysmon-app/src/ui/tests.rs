@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use egui::{Key, vec2};
 use sysmon_scan::{Drive, Hint, Kind, Reason, Tree};
-use sysmon_sensors::{Core, Cpu, Gpu, Memory, Reader, Roots, Snapshot};
+use sysmon_sensors::{Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Reader, Roots, Snapshot};
 use tempfile::TempDir;
 
 use crate::drives::DriveInfo;
@@ -212,7 +212,7 @@ fn the_hardware_tab_shows_values_and_a_dash_for_missing_ones() {
     click(&mut program, "Hardware");
     assert_eq!(program.app.state.tab, Tab::Hardware);
     let gpu = Gpu {
-        name: "GTX 1070 Ti".into(),
+        name: Some("GTX 1070 Ti".into()),
         temperature: Some(61.0),
         ..Gpu::default()
     };
@@ -261,6 +261,7 @@ fn lowest_and_highest_values_can_be_reset() {
     let mut reader = Reader::new(Roots {
         proc: sys.path().into(),
         sys: sys.path().into(),
+        ..Roots::default()
     });
     let mut program = program();
     click(&mut program, "Hardware");
@@ -511,6 +512,27 @@ fn busy_computer(second: u32) -> Snapshot {
             received: (!(20..30).contains(&second)).then_some(wave * 1e7),
             sent: Some(2e5),
         }],
+        gpus: vec![Gpu {
+            id: GpuId::parse("0000:03:00.0").unwrap(),
+            maker: GpuMaker::Amd,
+            name: Some("Radeon RX 6800".into()),
+            load: Some(percent),
+            memory_used: Some(3 << 30),
+            memory_total: Some(16 << 30),
+            temperature: Some(40.0 + percent / 2.0),
+            critical: Some(100.0),
+            fan_rpm: Some(1210.0),
+            power: Some(120.5),
+            mhz: Some(2100.0),
+            ..Gpu::default()
+        }],
+        batteries: vec![Battery {
+            name: "BAT0".into(),
+            percent: Some(83.0),
+            status: Some("Discharging".into()),
+            power: Some(18.0),
+            health: Some(91.0),
+        }],
         ..Snapshot::default()
     }
 }
@@ -523,7 +545,14 @@ fn graphs_show_their_highest_value_and_the_network() {
         program.app.act(Action::Sample(busy_computer(second)));
     }
     program.wait();
-    for part in ["enp5s0", "Kabel", "195,3 KB/s"] {
+    for part in [
+        "enp5s0",
+        "Kabel",
+        "195,3 KB/s",
+        "Radeon RX 6800",
+        "Lüfter 1210 U/min",
+        "Verbrauch des Computers 18,0 W",
+    ] {
         assert!(shows(&program, part), "{part}: {:?}", program.texts());
     }
 }
@@ -566,4 +595,31 @@ fn the_trash_question_warns_about_unreadable_content() {
     click(&mut program, "Abbrechen");
     ask_for_trash(&mut program, "films/");
     assert!(!shows(&program, warning));
+}
+
+#[test]
+fn hot_parts_are_named_and_sleeping_cards_show_no_values() {
+    let mut program = program();
+    click(&mut program, "Hardware");
+    let gpu = |temperature, asleep| Gpu {
+        temperature,
+        asleep,
+        ..Gpu::default()
+    };
+    let sample = |gpu| {
+        Action::Sample(Snapshot {
+            gpus: vec![gpu],
+            ..Snapshot::default()
+        })
+    };
+    program.app.act(sample(gpu(Some(60.0), false)));
+    program.wait();
+    assert!(!shows(&program, "Heiß:"));
+    program.app.act(sample(gpu(Some(95.0), false)));
+    program.wait();
+    assert!(shows(&program, "Heiß: Grafikkarte (95 °C)"));
+    program.app.act(sample(gpu(None, true)));
+    program.wait();
+    assert!(shows(&program, "Schläft gerade") && !shows(&program, "Leistung"));
+    assert!(!shows(&program, "Heiß:"));
 }

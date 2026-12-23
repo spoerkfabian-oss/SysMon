@@ -1,6 +1,6 @@
 //! Turns the text of system files into numbers. No function here reads a file.
 
-use crate::snapshot::{Gpu, Memory};
+use crate::snapshot::{Gpu, GpuId, GpuMaker, Memory};
 
 /// The kernel counts disk sectors of this size, whatever the disk uses.
 const SECTOR: u64 = 512;
@@ -160,20 +160,33 @@ pub fn number(text: &str) -> Option<i64> {
 
 /// The columns to ask `nvidia-smi` for. The name is last, because it may contain commas.
 pub const NVIDIA_QUERY: &str = "--query-gpu=utilization.gpu,memory.used,memory.total,\
-temperature.gpu,fan.speed,power.draw,clocks.gr,name";
+temperature.gpu,fan.speed,power.draw,clocks.gr,pci.bus_id,name";
 
 /// The answer of `nvidia-smi` to [`NVIDIA_QUERY`] with `--format=csv,noheader,nounits`.
 pub fn nvidia_smi(text: &str) -> Vec<Gpu> {
     let line = |line: &str| {
-        let fields: Vec<_> = line.splitn(8, ',').map(str::trim).collect();
-        let [load, used, total, temperature, fan, power, mhz, name] = fields[..] else {
+        let fields: Vec<_> = line.splitn(9, ',').map(str::trim).collect();
+        let [
+            load,
+            used,
+            total,
+            temperature,
+            fan,
+            power,
+            mhz,
+            address,
+            name,
+        ] = fields[..]
+        else {
             return None;
         };
         // Missing values look like "[N/A]" or "[Not Supported]".
         let number = |field: &str| field.parse::<f32>().ok().filter(|value| value.is_finite());
         let mib = |field: &str| field.parse::<u64>().ok()?.checked_mul(1 << 20);
         Some(Gpu {
-            name: name.to_owned(),
+            id: GpuId::parse(address)?,
+            maker: GpuMaker::Nvidia,
+            name: Some(name.to_owned()),
             load: number(load),
             memory_used: mib(used),
             memory_total: mib(total),
@@ -181,9 +194,32 @@ pub fn nvidia_smi(text: &str) -> Vec<Gpu> {
             fan: number(fan),
             power: number(power),
             mhz: number(mhz),
+            ..Gpu::default()
         })
     };
     text.lines().filter_map(line).collect()
+}
+
+/// Looks up a product in the list `pci.ids`. The numbers are written like `0x1002`. If there is a
+/// name for customers in brackets, only that is given.
+pub fn pci_name(list: &str, vendor: &str, device: &str) -> Option<String> {
+    let vendor = vendor.trim().strip_prefix("0x")?.to_ascii_lowercase();
+    let device = device.trim().strip_prefix("0x")?.to_ascii_lowercase();
+    let is_vendor = |line: &str| {
+        line.strip_prefix(vendor.as_str())
+            .is_some_and(|l| l.starts_with(' '))
+    };
+    let products = list.lines().skip_while(|line| !is_vendor(line)).skip(1);
+    // The products of a vendor start with a tab, comments with "#".
+    let mut products = products.take_while(|line| line.starts_with(['\t', '#']));
+    let name = products.find_map(|line| {
+        let line = line.strip_prefix('\t')?.strip_prefix(device.as_str())?;
+        line.starts_with(' ').then(|| line.trim())
+    })?;
+    let inside = name
+        .rsplit_once('[')
+        .and_then(|(_, end)| end.strip_suffix(']'));
+    Some(inside.unwrap_or(name).to_owned())
 }
 
 #[cfg(test)]
@@ -293,17 +329,54 @@ cpu MHz\t\t: 800.000
     #[test]
     fn graphics_cards_with_missing_values() {
         let text = "\
-7, 1021, 8192, 46, 23, 38.52, 1506, NVIDIA GeForce GTX 1070 Ti
-0, 12, 6144, 40, [N/A], [Not Supported], 210, Laptop GPU, special
+7, 1021, 8192, 46, 23, 38.52, 1506, 00000000:01:00.0, NVIDIA GeForce GTX 1070 Ti
+0, 12, 6144, 40, [N/A], [Not Supported], 210, 00000000:02:00.0, Laptop GPU, special
 NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.
 ";
         let gpus = nvidia_smi(text);
         assert_eq!(gpus.len(), 2);
-        assert_eq!(gpus[0].name, "NVIDIA GeForce GTX 1070 Ti");
+        assert_eq!(gpus[0].name.as_deref(), Some("NVIDIA GeForce GTX 1070 Ti"));
+        assert_eq!(Some(gpus[0].id), GpuId::parse("0000:01:00.0"));
         assert_eq!(gpus[0].memory_total, Some(8 << 30));
         assert_eq!(gpus[0].power, Some(38.52));
         assert_eq!((gpus[1].fan, gpus[1].power), (None, None));
-        assert_eq!(gpus[1].name, "Laptop GPU, special");
+        assert_eq!(gpus[1].name.as_deref(), Some("Laptop GPU, special"));
+    }
+
+    #[test]
+    fn product_names() {
+        let list = "\
+# comment
+1002  Advanced Micro Devices, Inc. [AMD/ATI]
+\t1638  Cezanne [Radeon Vega Series / Radeon Vega Mobile Series]
+\t73bf  Navi 21 [Radeon RX 6800/6800 XT / 6900 XT]
+\t\t1002 0e3a  Radeon RX 6900 XT
+8086  Intel Corporation
+\t3e92  CoffeeLake-S GT2 [UHD Graphics 630]
+\t46a6  Alder Lake-P GT2
+";
+        let name = |vendor, device| pci_name(list, vendor, device);
+        assert_eq!(
+            name("0x1002\n", "0x73BF\n").as_deref(),
+            Some("Radeon RX 6800/6800 XT / 6900 XT")
+        );
+        assert_eq!(
+            name("0x8086", "0x46a6").as_deref(),
+            Some("Alder Lake-P GT2")
+        );
+        assert_eq!(name("0x1002", "0x3e92"), None, "a product of someone else");
+        assert_eq!(name("0x1234", "0x73bf"), None);
+    }
+
+    #[test]
+    fn addresses_of_cards() {
+        let short = GpuId::parse("0000:0a:00.1");
+        assert!(short.is_some());
+        assert_eq!(short, GpuId::parse("00000000:0A:00.1\n"));
+        assert_ne!(short, GpuId::parse("0000:0b:00.1"));
+        for wrong in ["", "0000:0a:00", "0a:00.1", "[N/A]", "0:0:0:0.1"] {
+            assert_eq!(GpuId::parse(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

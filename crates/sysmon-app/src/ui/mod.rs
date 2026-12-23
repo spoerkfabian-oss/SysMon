@@ -33,7 +33,11 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (tab, text) in [(Tab::Disk, "Speicherplatz"), (Tab::Hardware, "Hardware")] {
-                let text = RichText::new(text).size(16.0);
+                let mut text = RichText::new(text).size(16.0);
+                let hot = state.snapshot.as_ref().map(hardware::hot_parts);
+                if tab == Tab::Hardware && hot.is_some_and(|hot| !hot.is_empty()) {
+                    text = text.color(HOT);
+                }
                 if ui.selectable_label(state.tab == tab, text).clicked() {
                     actions.push(Action::SelectTab(tab));
                 }

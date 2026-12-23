@@ -11,7 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::parse;
-use crate::snapshot::Gpu;
+use crate::power::{Power, SPARING_INTERVAL, power};
+use crate::snapshot::{Gpu, GpuId};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -52,8 +53,15 @@ impl Drop for NvidiaWatcher {
 fn watch(latest: &Mutex<Vec<Gpu>>, stopped: &AtomicBool) {
     while !stopped.load(Relaxed) {
         let mut gpus = Vec::new();
+        let rest = rest(Path::new("/sys"));
         // Asking would wake up a sleeping laptop card and empty the battery.
-        if !asleep(Path::new("/sys")) {
+        if let Rest::Asleep(cards) = &rest {
+            let old = latest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            gpus = sleeping(cards, &old);
+        } else {
             let arguments = [parse::NVIDIA_QUERY, "--format=csv,noheader,nounits"];
             match run("nvidia-smi", &arguments, TIMEOUT) {
                 Ok(Answer::Text(text)) => gpus = parse::nvidia_smi(&text),
@@ -73,25 +81,58 @@ fn watch(latest: &Mutex<Vec<Gpu>>, stopped: &AtomicBool) {
             }
         }
         *latest.lock().unwrap_or_else(PoisonError::into_inner) = gpus;
-        thread::sleep(INTERVAL);
+        thread::sleep(match rest {
+            Rest::Sparing => SPARING_INTERVAL,
+            Rest::Normal | Rest::Asleep(_) => INTERVAL,
+        });
     }
 }
 
-/// Whether there are NVIDIA cards and all of them are switched off to save power.
-fn asleep(sys: &Path) -> bool {
+/// How much the NVIDIA cards must be left alone. The tool always asks all of them.
+#[derive(Debug, PartialEq)]
+enum Rest {
+    /// Not at all.
+    Normal,
+    /// One of them could fall asleep.
+    Sparing,
+    /// These are all cards, and all are switched off to save power.
+    Asleep(Vec<GpuId>),
+}
+
+fn rest(sys: &Path) -> Rest {
     let devices = fs::read_dir(sys.join("bus/pci/devices"));
-    let mut cards = devices
-        .into_iter()
-        .flatten()
-        .flatten()
+    let devices = devices.into_iter().flatten().flatten();
+    let cards: Vec<_> = devices
         .filter_map(|device| {
-            let read = |name: &str| fs::read_to_string(device.path().join(name)).ok();
+            let path = device.path();
+            let read = |name: &str| fs::read_to_string(path.join(name)).ok();
             let nvidia = read("vendor")?.trim() == "0x10de";
             let graphics = read("class")?.starts_with("0x03");
-            (nvidia && graphics).then(|| read("power/runtime_status"))
-        });
-    let suspended = |status: Option<String>| status.is_some_and(|s| s.trim() == "suspended");
-    cards.next().is_some_and(suspended) && cards.all(suspended)
+            let id = GpuId::parse(&device.file_name().to_string_lossy())?;
+            (nvidia && graphics).then(|| (id, power(&path)))
+        })
+        .collect();
+    if !cards.is_empty() && cards.iter().all(|(_, power)| *power == Power::Asleep) {
+        Rest::Asleep(cards.into_iter().map(|(id, _)| id).collect())
+    } else if cards.iter().any(|(_, power)| *power != Power::Normal) {
+        Rest::Sparing
+    } else {
+        Rest::Normal
+    }
+}
+
+/// Sleeping cards without values. Their names are known if they were awake before.
+fn sleeping(cards: &[GpuId], old: &[Gpu]) -> Vec<Gpu> {
+    let card = |id: &GpuId| Gpu {
+        id: *id,
+        name: old
+            .iter()
+            .find(|gpu| gpu.id == *id)
+            .and_then(|gpu| gpu.name.clone()),
+        asleep: true,
+        ..Gpu::default()
+    };
+    cards.iter().map(card).collect()
 }
 
 enum Answer {
@@ -156,20 +197,48 @@ mod tests {
     }
 
     #[test]
-    fn asleep_only_if_all_cards_are_off() {
+    fn cards_that_can_sleep_are_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let card = |name: &str, vendor: &str, status: &str| {
+        let card = |bus: u8, vendor: &str, main: &str, status: &str| {
+            let name = format!("0000:{bus:02x}:00.0");
             let device = dir.path().join("bus/pci/devices").join(name);
             fs::create_dir_all(device.join("power")).unwrap();
-            fs::write(device.join("vendor"), vendor).unwrap();
-            fs::write(device.join("class"), "0x030000\n").unwrap();
-            fs::write(device.join("power/runtime_status"), status).unwrap();
+            for (file, text) in [
+                ("vendor", vendor),
+                ("class", "0x030000\n"),
+                ("boot_vga", main),
+                ("power/control", "auto\n"),
+                ("power/runtime_status", status),
+            ] {
+                fs::write(device.join(file), text).unwrap();
+            }
         };
-        card("0", "0x8086\n", "active\n");
-        assert!(!asleep(dir.path()), "no NVIDIA card at all");
-        card("1", "0x10de\n", "suspended\n");
-        assert!(asleep(dir.path()));
-        card("2", "0x10de\n", "active\n");
-        assert!(!asleep(dir.path()));
+        card(0, "0x8086\n", "1", "active\n");
+        assert_eq!(rest(dir.path()), Rest::Normal, "no NVIDIA card at all");
+        card(1, "0x10de\n", "0", "suspended\n");
+        let id = GpuId::parse("0000:01:00.0").unwrap();
+        assert_eq!(rest(dir.path()), Rest::Asleep(vec![id]));
+        card(2, "0x10de\n", "1", "active\n");
+        assert_eq!(rest(dir.path()), Rest::Sparing);
+        card(1, "0x10de\n", "0", "active\n");
+        assert_eq!(rest(dir.path()), Rest::Sparing);
+    }
+
+    #[test]
+    fn a_sleeping_card_keeps_its_name_but_no_values() {
+        let id = GpuId::parse("0000:01:00.0").unwrap();
+        let awake = Gpu {
+            id,
+            name: Some("GTX".into()),
+            load: Some(5.0),
+            ..Gpu::default()
+        };
+        let expected = Gpu {
+            load: None,
+            asleep: true,
+            ..awake.clone()
+        };
+        assert_eq!(sleeping(&[id], &[awake]), [expected]);
+        assert_eq!(sleeping(&[id], &[])[0].name, None);
     }
 }

@@ -45,6 +45,12 @@
 - 2026-12-23: Only network devices with real hardware count. The data of VPNs, bridges and
   containers also goes through them and would count twice.
 - 2026-12-23: Disk and network graphs show all devices together; the table shows each one.
+- 2026-12-23: The load of Intel graphics and the power of the processor are not shown, because Linux
+  gives them only to administrators. The window says so.
+- 2026-12-23: NVIDIA cards that may sleep are asked only every 10 seconds, too. A sleeping card stays
+  in the window with the note "Schläft gerade".
+- 2026-12-23: Names of AMD and Intel cards come from `/usr/share/misc/pci.ids` (package `pci.ids`,
+  which the `.deb` should recommend). Without the list only the maker is shown.
 
 ## Open questions for the owner
 - None.
@@ -59,6 +65,9 @@
   large folders. Measured with 1.1 million files on 4 cores, already in the memory cache: scan 0.9 s,
   filter 20 ms, treemap 8 ms, removing a folder 14 ms, 108 MB of memory. Before the filter was
   added, one million files took 0.6 s, and 2.6 s after emptying the memory cache.
+- 2026-12-23, phase 3: network, graphs of the last minute, AMD and Intel cards, heat warning by the
+  maker's limits, use of the battery. Drawing the full tab takes 0.5 ms in a debug build. Open: the
+  check on the owner's computer.
 
 ## Known issues
 - Trash and file manager are not tested on a real desktop yet, only `gio trash` itself.
@@ -71,6 +80,4 @@
 - The build machine has no temperature sensors, fans, battery or graphics card. These parts are
   tested only with made-up files in the documented format, not on real hardware yet.
 - btrfs snapshots may count shared data several times.
-- AMD and Intel graphics cards show only what their sensors tell; load and memory follow in phase 3.
-- Asking `nvidia-smi` every two seconds may keep an awake laptop card from falling asleep. To be
-  checked on a real laptop.
+- Whether a laptop's second card really falls asleep while SysMon runs must be checked on a real laptop.

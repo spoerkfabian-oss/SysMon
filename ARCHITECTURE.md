@@ -23,6 +23,8 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 |---|---|
 | `parse` | Pure functions: text of system files to numbers |
 | `reader` | `Reader::sample(now)`: finds and reads everything below `Roots` (`/proc`, `/sys`) |
+| `gpu` | AMD and Intel cards below `/sys/class/drm` |
+| `power` | Decides once per sample and device whether it may be asked, so that laptop cards can sleep |
 | `nvidia` | `NvidiaWatcher`: runs `nvidia-smi` on its own thread with a timeout |
 | `snapshot` | The data types |
 

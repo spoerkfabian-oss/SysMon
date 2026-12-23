@@ -139,11 +139,54 @@ pub struct Sensor {
     pub critical: Option<f64>,
 }
 
+/// Where a graphics card is plugged in. Names it for as long as it stays there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GpuId {
+    domain: u32,
+    bus: u8,
+    device: u8,
+    function: u8,
+}
+
+impl GpuId {
+    /// Reads an address like `0000:01:00.0`. The first part may be longer.
+    pub fn parse(address: &str) -> Option<Self> {
+        let (rest, function) = address.trim().rsplit_once('.')?;
+        let mut parts = rest.split(':');
+        let (domain, bus, device) = (parts.next()?, parts.next()?, parts.next()?);
+        let byte = |text| u8::from_str_radix(text, 16).ok();
+        parts.next().is_none().then_some(Self {
+            domain: u32::from_str_radix(domain, 16).ok()?,
+            bus: byte(bus)?,
+            device: byte(device)?,
+            function: byte(function)?,
+        })
+    }
+}
+
+/// Who made a graphics card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GpuMaker {
+    /// NVIDIA, read with its own tool.
+    #[default]
+    Nvidia,
+    /// AMD.
+    Amd,
+    /// Intel. Its driver tells the load only to administrators.
+    Intel,
+}
+
 /// A graphics card.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Gpu {
-    /// The product.
-    pub name: String,
+    /// Which card it is.
+    pub id: GpuId,
+    /// Who made it.
+    pub maker: GpuMaker,
+    /// The product, if known.
+    pub name: Option<String>,
+    /// Switched off to save power. Then there are no values, because asking would wake it up.
+    pub asleep: bool,
     /// Load in percent.
     pub load: Option<f32>,
     /// Graphics memory in use, in bytes.
@@ -152,8 +195,14 @@ pub struct Gpu {
     pub memory_total: Option<u64>,
     /// Degrees Celsius.
     pub temperature: Option<f32>,
+    /// From here on the maker calls the temperature high.
+    pub high: Option<f32>,
+    /// From here on the temperature is dangerous.
+    pub critical: Option<f32>,
     /// Fan speed in percent.
     pub fan: Option<f32>,
+    /// Fan speed in turns per minute.
+    pub fan_rpm: Option<f32>,
     /// Watts.
     pub power: Option<f32>,
     /// Clock in MHz.

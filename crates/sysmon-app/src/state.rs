@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sysmon_scan::{Filter, Kind, NodeId, Progress, ScanError, ScanResult, Selection, Shown, Tree};
-use sysmon_sensors::{Sensor, SensorId, SensorKind, Snapshot};
+use sysmon_sensors::{Gpu, Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::drives::DriveInfo;
 use crate::history::History;
@@ -488,9 +488,11 @@ pub(crate) enum Heat {
     Hot,
 }
 
+/// Hot for parts whose maker gives no limit, in degrees Celsius.
+pub(crate) const HOT: f64 = 90.0;
+
 /// Compares with the limits of the maker. Without them, usual values for computer parts apply.
 pub(crate) fn heat(value: f64, high: Option<f64>, critical: Option<f64>) -> Heat {
-    const HOT: f64 = 90.0;
     /// So many degrees before "hot" it is "warm".
     const MARGIN: f64 = 15.0;
     let hot = match (high, critical) {
@@ -513,6 +515,14 @@ pub(crate) fn sensor_heat(sensor: &Sensor) -> Heat {
         SensorKind::Temperature => heat(sensor.value, sensor.high, sensor.critical),
         _ => Heat::Normal,
     }
+}
+
+/// The urgency of a graphics card.
+pub(crate) fn gpu_heat(gpu: &Gpu) -> Heat {
+    let limit = |limit: Option<f32>| limit.map(f64::from);
+    gpu.temperature.map_or(Heat::Normal, |value| {
+        heat(value.into(), limit(gpu.high), limit(gpu.critical))
+    })
 }
 
 #[cfg(test)]
@@ -578,6 +588,18 @@ mod tests {
         state.start_scan(path.clone());
         let again = state.apply(Action::StartScan);
         assert!(matches!(again, Some(Effect::StartScan(_, again)) if again == path));
+    }
+
+    #[test]
+    fn a_card_uses_its_own_limit() {
+        let gpu = |critical| Gpu {
+            temperature: Some(92.0),
+            critical,
+            ..Gpu::default()
+        };
+        assert_eq!(gpu_heat(&gpu(None)), Heat::Hot);
+        assert_eq!(gpu_heat(&gpu(Some(110.0))), Heat::Normal);
+        assert_eq!(gpu_heat(&Gpu::default()), Heat::Normal);
     }
 
     #[test]

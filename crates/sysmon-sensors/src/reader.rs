@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::gpu::Gpus;
 use crate::parse::{self, CpuTime, DiskCounters, NetCounters};
+use crate::power::{Access, Sparing};
 use crate::snapshot::{Battery, Core, Cpu, Disk, Network, Sensor, SensorId, SensorKind, Snapshot};
 
 /// Where the system files are. Tests use their own folders.
@@ -15,6 +17,8 @@ pub struct Roots {
     pub proc: PathBuf,
     /// Normally `/sys`.
     pub sys: PathBuf,
+    /// The list with the names of all products, normally `/usr/share/misc/pci.ids`.
+    pub pci_ids: PathBuf,
 }
 
 impl Default for Roots {
@@ -22,6 +26,7 @@ impl Default for Roots {
         Self {
             proc: "/proc".into(),
             sys: "/sys".into(),
+            pci_ids: "/usr/share/misc/pci.ids".into(),
         }
     }
 }
@@ -35,10 +40,6 @@ struct Counters {
     networks: HashMap<String, NetCounters>,
 }
 
-/// The second graphics card of a laptop is asked at most this often. Every question keeps it awake,
-/// and it only falls asleep after 5 seconds without one.
-const SPARING_INTERVAL: Duration = Duration::from_secs(10);
-
 /// Intel's driver always reports 20 degrees for this zone; nothing is measured.
 const PLACEHOLDER_ZONE: &str = "INT3400 Thermal";
 
@@ -48,8 +49,10 @@ const PLACEHOLDER_ZONE: &str = "INT3400 Thermal";
 pub struct Reader {
     roots: Roots,
     before: Option<Counters>,
-    /// Last values of cards that must not be asked all the time, by device and chip.
-    spared: HashMap<(String, String), (Duration, Vec<Sensor>)>,
+    sparing: Sparing,
+    /// Last values of chips that must not be asked all the time, by device and chip.
+    held: HashMap<(String, String), Vec<Sensor>>,
+    gpus: Gpus,
 }
 
 impl Reader {
@@ -58,7 +61,9 @@ impl Reader {
         Self {
             roots,
             before: None,
-            spared: HashMap::new(),
+            sparing: Sparing::default(),
+            held: HashMap::new(),
+            gpus: Gpus::default(),
         }
     }
 
@@ -75,14 +80,18 @@ impl Reader {
             disks: disks.into_iter().collect(),
             networks: networks.into_iter().collect(),
         };
+        self.sparing.start(now);
+        let sensors = self.sensors();
         let snapshot = Snapshot {
             time: now,
             cpu: self.cpu(&after),
             memory: parse::meminfo(&self.proc("meminfo")),
             disks: self.disks(&after),
             networks: self.networks(&after),
-            sensors: self.sensors(now),
-            gpus: Vec::new(),
+            gpus: self
+                .gpus
+                .read(&self.roots, &mut self.sparing, &sensors, now),
+            sensors,
             batteries: self.batteries(),
         };
         self.before = Some(after);
@@ -183,7 +192,7 @@ impl Reader {
         disks
     }
 
-    fn sensors(&mut self, now: Duration) -> Vec<Sensor> {
+    fn sensors(&mut self) -> Vec<Sensor> {
         let mut sensors = Vec::new();
         let mut nameless = HashMap::new();
         let mut chips = HashSet::new();
@@ -206,23 +215,15 @@ impl Reader {
                 sensors
             };
             let key = (place.clone(), chip.clone());
-            match power(&folder.join("device")) {
-                Power::Normal => sensors.extend(read()),
-                Power::Asleep => {
-                    self.spared.remove(&key);
+            match self.sparing.access(&folder.join("device")) {
+                Access::Read => {
+                    let values = read();
+                    sensors.extend(values.iter().cloned());
+                    self.held.insert(key, values);
                 }
-                Power::Sparing => {
-                    let old = self.spared.get(&key);
-                    let fresh = old.is_some_and(|(time, _)| {
-                        now.checked_sub(*time)
-                            .is_some_and(|age| age < SPARING_INTERVAL)
-                    });
-                    if !fresh {
-                        self.spared.insert(key.clone(), (now, read()));
-                    }
-                    if let Some((_, values)) = self.spared.get(&key) {
-                        sensors.extend(values.iter().cloned());
-                    }
+                Access::Hold => sensors.extend(self.held.get(&key).into_iter().flatten().cloned()),
+                Access::Asleep => {
+                    self.held.remove(&key);
                 }
             }
             chips.insert(chip);
@@ -282,34 +283,6 @@ impl Reader {
             .iter()
             .filter_map(|folder| battery(folder))
             .collect()
-    }
-}
-
-/// Whether a device may be asked for its values.
-enum Power {
-    /// Always.
-    Normal,
-    /// Rarely, because every question keeps it awake.
-    Sparing,
-    /// Not at all, because a question would wake it up and empty the battery.
-    Asleep,
-}
-
-/// Reading these files does not wake the device.
-fn power(device: &Path) -> Power {
-    let is =
-        |file: &str, value: &str| read_text(&device.join(file)).is_some_and(|text| text == value);
-    if is("power/runtime_status", "suspended") {
-        Power::Asleep
-    } else if read_text(&device.join("class")).is_some_and(|class| class.starts_with("0x03"))
-        && !is("boot_vga", "1")
-        && is("power/control", "auto")
-    {
-        // A graphics card that is not the main one and may fall asleep. Cards without a
-        // connector for a screen have no file `boot_vga` at all.
-        Power::Sparing
-    } else {
-        Power::Normal
     }
 }
 
@@ -420,7 +393,7 @@ fn natural(text: &str) -> Vec<(String, u64)> {
     parts
 }
 
-fn entries(folder: &Path) -> Vec<PathBuf> {
+pub(crate) fn entries(folder: &Path) -> Vec<PathBuf> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     let mut paths: Vec<_> = entries.map(|entry| entry.path()).collect();
     paths.sort();
@@ -428,24 +401,24 @@ fn entries(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// The folders in a folder, also through links, sorted by name.
-fn folders(folder: &Path) -> Vec<PathBuf> {
+pub(crate) fn folders(folder: &Path) -> Vec<PathBuf> {
     let mut paths = entries(folder);
     paths.retain(|path| path.is_dir());
     paths
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
 
-fn read_text(path: &Path) -> Option<String> {
+pub(crate) fn read_text(path: &Path) -> Option<String> {
     let text = fs::read_to_string(path).ok()?;
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-fn read_number(path: &Path) -> Option<i64> {
+pub(crate) fn read_number(path: &Path) -> Option<i64> {
     parse::number(&fs::read_to_string(path).ok()?)
 }
 
@@ -481,6 +454,7 @@ mod tests {
             Reader::new(Roots {
                 proc: self.0.path().join("proc"),
                 sys: self.0.path().join("sys"),
+                pci_ids: self.0.path().join("pci.ids"),
             })
         }
 
