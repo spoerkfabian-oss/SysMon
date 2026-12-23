@@ -268,8 +268,12 @@ fn power(device: &Path) -> Power {
         |file: &str, value: &str| read_text(&device.join(file)).is_some_and(|text| text == value);
     if is("power/runtime_status", "suspended") {
         Power::Asleep
-    } else if is("boot_vga", "0") && is("power/control", "auto") {
-        // A graphics card that is not the main one and may fall asleep.
+    } else if read_text(&device.join("class")).is_some_and(|class| class.starts_with("0x03"))
+        && !is("boot_vga", "1")
+        && is("power/control", "auto")
+    {
+        // A graphics card that is not the main one and may fall asleep. Cards without a
+        // connector for a screen have no file `boot_vga` at all.
         Power::Sparing
     } else {
         Power::Normal
@@ -573,7 +577,7 @@ mod tests {
     fn the_second_graphics_card_can_sleep() {
         let fake = Fake::new();
         let card = "sys/devices/pci/card";
-        fake.write(&format!("{card}/boot_vga"), "0\n");
+        fake.write(&format!("{card}/class"), "0x038000\n");
         fake.write(&format!("{card}/power/control"), "auto\n");
         fake.write(&format!("{card}/power/runtime_status"), "active\n");
         fake.write("sys/class/hwmon/hwmon0/name", "amdgpu");
@@ -598,6 +602,7 @@ mod tests {
     #[test]
     fn the_main_graphics_card_is_always_read() {
         let fake = Fake::new();
+        fake.write("sys/devices/pci/card/class", "0x030000\n");
         fake.write("sys/devices/pci/card/boot_vga", "1\n");
         fake.write("sys/devices/pci/card/power/control", "auto\n");
         fake.write("sys/class/hwmon/hwmon0/name", "amdgpu");

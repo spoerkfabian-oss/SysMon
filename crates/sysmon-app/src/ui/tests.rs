@@ -130,6 +130,26 @@ fn a_click_in_the_treemap_scrolls_the_list() {
 }
 
 #[test]
+fn a_new_scan_starts_at_the_top_of_the_list() {
+    let many = |prefix: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        for number in 0..200 {
+            let size = 100_000 - number * 400;
+            let name = format!("{prefix}{number}.txt");
+            fs::write(dir.path().join(name), vec![1; size]).unwrap();
+        }
+        dir
+    };
+    let (first, second) = (many("a"), many("b"));
+    let mut program = scanned(&first);
+    program.click(egui::pos2(1190.0, 640.0));
+    assert!(program.button("a0.txt").is_none(), "scrolled down");
+    program.app.act(Action::FolderPicked(second.path().into()));
+    program.wait();
+    assert!(program.button("b0.txt").is_some());
+}
+
+#[test]
 fn cancel_stops_the_scan_at_once() {
     let mut program = program();
     program.app.state.start_scan("/".into());

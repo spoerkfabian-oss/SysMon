@@ -228,7 +228,7 @@ fn list(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) 
     ui.spacing_mut().item_spacing.y = 0.0;
     // A new folder starts at its top.
     let mut area = ScrollArea::vertical()
-        .id_salt(view.folder)
+        .id_salt((view.generation, view.folder))
         .auto_shrink(false);
     let wanted = cache.scroll_to.take();
     if let Some(index) = wanted.and_then(|node| rows.iter().position(|row| row.node == node)) {

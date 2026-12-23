@@ -14,7 +14,7 @@ pub(crate) enum Tab {
 }
 
 /// Counts the scans, so that a late answer of an old one is recognised.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Generation(u64);
 
 /// Something that happened: a click or news from the background.
