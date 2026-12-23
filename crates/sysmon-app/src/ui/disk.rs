@@ -17,6 +17,8 @@ use crate::state::{Action, Generation, State, View};
 const HEADER: f32 = 16.0;
 const BORDER: f32 = 2.0;
 const ROW: f32 = 24.0;
+const UNREADABLE: &str =
+    "Hier war nicht alles lesbar. In Wirklichkeit ist dieser Ordner vielleicht größer.";
 
 /// Pictures that are slow to make. They stay until something else is shown.
 #[derive(Default)]
@@ -154,6 +156,9 @@ fn location(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
     });
     let path = format::name(tree.path(view.folder).as_os_str());
     ui.add(egui::Label::new(&path).truncate());
+    if tree.unreadable(view.folder) {
+        ui.colored_label(WARM, UNREADABLE);
+    }
 }
 
 fn list(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -212,8 +217,13 @@ fn row(tree: &Tree, node: NodeId, all: f32, ui: &mut Ui, actions: &mut Vec<Actio
     let size = if foreign {
         "anderes Laufwerk".into()
     } else {
+        let note = if tree.unreadable(node) {
+            "nicht lesbar   "
+        } else {
+            ""
+        };
         format!(
-            "{}   {} %",
+            "{note}{}   {} %",
             format::bytes(tree.size(node)),
             format::decimal(f64::from(part) * 100.0, 1)
         )
@@ -234,6 +244,8 @@ fn row(tree: &Tree, node: NodeId, all: f32, ui: &mut Ui, actions: &mut Vec<Actio
     painter.text(left, Align2::LEFT_CENTER, &label, font, color);
     let hint = if foreign {
         format!("{label}\nIst nicht mitgezählt. Gib diesen Ordner oben ein, um ihn zu scannen.")
+    } else if tree.unreadable(node) {
+        format!("{label}\n{UNREADABLE}")
     } else {
         label
     };
@@ -278,6 +290,9 @@ fn treemap(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action
             text = format!("{text} in {files} Dateien");
         }
         ui.strong(text);
+        if tree.unreadable(cell.node) {
+            ui.colored_label(WARM, UNREADABLE);
+        }
     });
 }
 

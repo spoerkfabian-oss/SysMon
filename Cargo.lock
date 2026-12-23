@@ -2149,6 +2149,7 @@ name = "sysmon-scan"
 version = "0.1.0"
 dependencies = [
  "rayon",
+ "rustix 1.1.7",
  "tempfile",
  "thiserror 2.0.24",
 ]

@@ -81,11 +81,14 @@ impl Counters {
         }
     }
 
-    fn failed(&self, error: &io::Error) {
+    /// Counts a problem. Returns whether it is one.
+    fn failed(&self, error: &io::Error) -> bool {
         // Files may disappear during the scan; that is no problem.
-        if error.kind() != ErrorKind::NotFound {
+        let real = error.kind() != ErrorKind::NotFound;
+        if real {
             self.unreadable.fetch_add(1, Relaxed);
         }
+        real
     }
 }
 
@@ -228,8 +231,14 @@ impl Scan<'_> {
         }
         let content = match std::fs::read_dir(&path) {
             Ok(content) => content,
-            Err(error) => return self.counters.failed(&error),
+            Err(error) => {
+                if self.counters.failed(&error) {
+                    lock(&self.tree).set_unreadable(node);
+                }
+                return;
+            }
         };
+        let mut complete = true;
         let mut entries = Vec::new();
         // Positions in `entries` with what must happen next.
         let mut folders = Vec::new();
@@ -242,7 +251,7 @@ impl Scan<'_> {
             let (entry, next) = match read {
                 Ok(read) => read,
                 Err(error) => {
-                    self.counters.failed(&error);
+                    complete &= !self.counters.failed(&error);
                     continue;
                 }
             };
@@ -263,7 +272,13 @@ impl Scan<'_> {
             .iter()
             .map(|(position, _)| path.join(&entries[*position].name))
             .collect();
-        let added = lock(&self.tree).add_children(node, entries);
+        let added = {
+            let mut tree = lock(&self.tree);
+            if !complete {
+                tree.set_unreadable(node);
+            }
+            tree.add_children(node, entries)
+        };
         let Some(added) = added else {
             self.full.store(true, Relaxed);
             return;
@@ -438,9 +453,31 @@ mod tests {
     #[test]
     fn problems_are_counted_but_vanished_files_are_not() {
         let counters = Counters::default();
-        counters.failed(&ErrorKind::NotFound.into());
-        counters.failed(&ErrorKind::PermissionDenied.into());
+        assert!(!counters.failed(&ErrorKind::NotFound.into()));
+        assert!(counters.failed(&ErrorKind::PermissionDenied.into()));
         assert_eq!(counters.progress().unreadable, 1);
+    }
+
+    /// Tests may run as root, who can read everything. But nobody can open a path that is longer
+    /// than the system allows.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_marked() {
+        use rustix::fs::{CWD, Mode, OFlags, mkdirat, openat};
+        let dir = tempfile::tempdir().unwrap();
+        let mut folder = openat(CWD, dir.path(), OFlags::DIRECTORY, Mode::empty()).unwrap();
+        let name = "x".repeat(200);
+        for _ in 0..30 {
+            mkdirat(&folder, &name, Mode::RWXU).unwrap();
+            folder = openat(&folder, &name, OFlags::DIRECTORY, Mode::empty()).unwrap();
+        }
+        let ScanResult { tree, progress } = scan(dir.path(), &Mounts::default());
+        assert_eq!(progress.unreadable, 1);
+        let mut node = Tree::ROOT;
+        while let Some(child) = tree.children(node).first() {
+            assert!(!tree.unreadable(node));
+            node = *child;
+        }
+        assert!(tree.unreadable(node));
     }
 
     #[test]

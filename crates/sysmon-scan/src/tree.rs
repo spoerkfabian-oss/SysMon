@@ -35,6 +35,7 @@ struct Node {
     first_child: u32,
     children: u32,
     kind: Kind,
+    unreadable: bool,
     /// First only the node itself, after `finish` with everything in it.
     size: u64,
     files: u32,
@@ -70,6 +71,7 @@ impl Tree {
             first_child: 0,
             children: 0,
             kind: Kind::Folder,
+            unreadable: false,
             size,
             files: 0,
         };
@@ -99,6 +101,7 @@ impl Tree {
             first_child: 0,
             children: 0,
             kind: entry.kind,
+            unreadable: false,
             size: entry.size,
             files: u32::from(matches!(entry.kind, Kind::File | Kind::Other)),
         }));
@@ -109,6 +112,13 @@ impl Tree {
     pub(crate) fn clear_size(&mut self, id: NodeId) {
         if let Some(node) = self.nodes.get_mut(id.0 as usize) {
             node.size = 0;
+        }
+    }
+
+    /// Remembers that something in this folder could not be read.
+    pub(crate) fn set_unreadable(&mut self, id: NodeId) {
+        if let Some(node) = self.nodes.get_mut(id.0 as usize) {
+            node.unreadable = true;
         }
     }
 
@@ -145,6 +155,11 @@ impl Tree {
     /// What the node is.
     pub fn kind(&self, id: NodeId) -> Kind {
         self.node(id).kind
+    }
+
+    /// Whether something directly in this folder could not be read, so that its size is too small.
+    pub fn unreadable(&self, id: NodeId) -> bool {
+        self.node(id).unreadable
     }
 
     /// Bytes on the disk, for a folder with everything in it.
