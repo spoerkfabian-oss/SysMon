@@ -1,0 +1,582 @@
+//! Finds the sensors of this computer and reads them.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::parse::{self, CpuTime, DiskCounters};
+use crate::snapshot::{Battery, Core, Cpu, Disk, Sensor, SensorId, SensorKind, Snapshot};
+
+/// Where the system files are. Tests use their own folders.
+#[derive(Debug, Clone)]
+pub struct Roots {
+    /// Normally `/proc`.
+    pub proc: PathBuf,
+    /// Normally `/sys`.
+    pub sys: PathBuf,
+}
+
+impl Default for Roots {
+    fn default() -> Self {
+        Self {
+            proc: "/proc".into(),
+            sys: "/sys".into(),
+        }
+    }
+}
+
+/// Counters that only make sense compared to an earlier moment.
+struct Counters {
+    time: Duration,
+    all: Option<CpuTime>,
+    cores: HashMap<u32, CpuTime>,
+    disks: HashMap<String, DiskCounters>,
+}
+
+/// Reads all values except those of NVIDIA cards, see [`crate::NvidiaWatcher`].
+///
+/// Some sensors answer slowly, so do not use it on the thread that draws the window.
+pub struct Reader {
+    roots: Roots,
+    before: Option<Counters>,
+}
+
+impl Reader {
+    /// Prepares to read from these folders.
+    pub fn new(roots: Roots) -> Self {
+        Self {
+            roots,
+            before: None,
+        }
+    }
+
+    /// Reads everything. `now` is the time since any fixed moment. Loads and speeds are the
+    /// average since the last call, so the first call has none.
+    pub fn sample(&mut self, now: Duration) -> Snapshot {
+        let (all, cores) = parse::stat(&self.proc("stat"));
+        let disks = parse::diskstats(&self.proc("diskstats"));
+        let after = Counters {
+            time: now,
+            all,
+            cores: cores.into_iter().collect(),
+            disks: disks.into_iter().collect(),
+        };
+        let snapshot = Snapshot {
+            cpu: self.cpu(&after),
+            memory: parse::meminfo(&self.proc("meminfo")),
+            disks: self.disks(&after),
+            sensors: self.sensors(),
+            gpus: Vec::new(),
+            batteries: self.batteries(),
+        };
+        self.before = Some(after);
+        snapshot
+    }
+
+    fn proc(&self, name: &str) -> String {
+        fs::read_to_string(self.roots.proc.join(name)).unwrap_or_default()
+    }
+
+    fn cpu(&self, after: &Counters) -> Cpu {
+        let (name, clocks) = parse::cpuinfo(&self.proc("cpuinfo"));
+        let clocks: HashMap<_, _> = clocks.into_iter().collect();
+        let before = self.before.as_ref();
+        let load = |after: CpuTime, before: Option<CpuTime>| after.load_since(before?);
+        let mut cores: Vec<_> = after
+            .cores
+            .iter()
+            .map(|(number, time)| {
+                let clock = format!("devices/system/cpu/cpu{number}/cpufreq/scaling_cur_freq");
+                let khz = read_number(&self.roots.sys.join(clock));
+                Core {
+                    number: *number,
+                    load: load(*time, before.and_then(|c| c.cores.get(number).copied())),
+                    mhz: khz
+                        .map(|khz| khz as f32 / 1000.0)
+                        .or_else(|| clocks.get(number).copied()),
+                }
+            })
+            .collect();
+        cores.sort_by_key(|core| core.number);
+        Cpu {
+            name,
+            load: after
+                .all
+                .and_then(|time| load(time, before.and_then(|c| c.all))),
+            cores,
+        }
+    }
+
+    fn disks(&self, after: &Counters) -> Vec<Disk> {
+        let seconds = self
+            .before
+            .as_ref()
+            .and_then(|before| after.time.checked_sub(before.time))
+            .map(|time| time.as_secs_f64())
+            .filter(|seconds| *seconds > 0.0);
+        let mut disks = Vec::new();
+        for folder in folders(&self.roots.sys.join("block")) {
+            // Only real disks have a device; loop devices, zram, RAID and so on do not.
+            if !folder.join("device").exists() || read_number(&folder.join("hidden")) == Some(1) {
+                continue;
+            }
+            let name = file_name(&folder);
+            let now = after.disks.get(&name);
+            let before = self.before.as_ref().and_then(|c| c.disks.get(&name));
+            let rate = |value: fn(&DiskCounters) -> u64| {
+                let difference = value(now?).checked_sub(value(before?))?;
+                Some(difference as f64 / seconds?)
+            };
+            disks.push(Disk {
+                model: read_text(&folder.join("device/model")),
+                read: rate(|disk| disk.read),
+                written: rate(|disk| disk.written),
+                // Milliseconds per second are a tenth of a percent.
+                busy: rate(|disk| disk.busy_ms).map(|ms| (ms / 10.0).min(100.0) as f32),
+                name,
+            });
+        }
+        disks
+    }
+
+    fn sensors(&self) -> Vec<Sensor> {
+        let mut sensors = Vec::new();
+        let mut nameless = HashMap::new();
+        let mut chips = HashSet::new();
+        for folder in folders(&self.roots.sys.join("class/hwmon")) {
+            let chip = read_text(&folder.join("name")).unwrap_or_else(|| "hwmon".into());
+            // "hwmon3" may be another chip after the next start, but the device stays.
+            let device = fs::canonicalize(folder.join("device")).ok();
+            let place = device.map_or_else(
+                || {
+                    let count: &mut u32 = nameless.entry(chip.clone()).or_default();
+                    *count += 1;
+                    count.to_string()
+                },
+                |path| path.to_string_lossy().into_owned(),
+            );
+            let model = read_text(&folder.join("device/model"));
+            chip_sensors(&folder, &chip, &place, model.as_deref(), &mut sensors);
+            chips.insert(chip);
+        }
+        self.thermal_zones(chips.contains("coretemp"), &mut sensors);
+        sensors.sort_by(|a, b| a.id.cmp(&b.id));
+        // Two sensors can have the same path, for example two chips on one device.
+        sensors.dedup_by(|a, b| a.id == b.id);
+        sensors.sort_by_cached_key(|sensor| {
+            (
+                sensor.chip.clone(),
+                sensor.model.clone(),
+                natural(&sensor.id.0),
+            )
+        });
+        sensors
+    }
+
+    /// Thermal zones, unless the same value is already there from a chip.
+    fn thermal_zones(&self, coretemp: bool, sensors: &mut Vec<Sensor>) {
+        for folder in folders(&self.roots.sys.join("class/thermal")) {
+            let name = file_name(&folder);
+            let is_zone = name.starts_with("thermal_zone");
+            let mut inside = folders(&folder).into_iter();
+            if !is_zone || inside.any(|folder| file_name(&folder).starts_with("hwmon")) {
+                continue;
+            }
+            let kind = read_text(&folder.join("type")).unwrap_or(name.clone());
+            if coretemp && kind == "x86_pkg_temp" {
+                continue;
+            }
+            let value = read_number(&folder.join("temp")).map(|value| value as f64 / 1000.0);
+            if let Some(value) = value.filter(|value| plausible(SensorKind::Temperature, *value)) {
+                sensors.push(Sensor {
+                    id: SensorId(format!("thermal/{kind}/{name}")),
+                    chip: "thermal".into(),
+                    model: None,
+                    label: kind,
+                    kind: SensorKind::Temperature,
+                    value,
+                    high: None,
+                    critical: None,
+                });
+            }
+        }
+    }
+
+    fn batteries(&self) -> Vec<Battery> {
+        let supplies = folders(&self.roots.sys.join("class/power_supply"));
+        supplies
+            .iter()
+            .filter_map(|folder| battery(folder))
+            .collect()
+    }
+}
+
+fn battery(folder: &Path) -> Option<Battery> {
+    let text = |name: &str| read_text(&folder.join(name));
+    let number = |name: &str| read_number(&folder.join(name)).map(|value| value as f64);
+    // "Device" means a mouse, a headset and so on.
+    if text("type")? != "Battery" || text("scope").as_deref() == Some("Device") {
+        return None;
+    }
+    let micro = 1e-6;
+    let from_current = || Some(number("current_now")? * micro * number("voltage_now")? * micro);
+    let power = number("power_now").map(|power| power * micro);
+    let full = |kind: &str| {
+        let new = number(&format!("{kind}_full_design")).filter(|new| *new > 0.0)?;
+        Some((number(&format!("{kind}_full"))? / new * 100.0) as f32)
+    };
+    Some(Battery {
+        name: file_name(folder),
+        percent: number("capacity").map(|percent| percent as f32),
+        status: text("status"),
+        // The sign of the current differs between drivers.
+        power: power.or_else(from_current).map(f64::abs),
+        health: full("energy").or_else(|| full("charge")),
+    })
+}
+
+/// How the files of a chip are named: beginning, ending, kind and how many units make one.
+const INPUTS: [(&str, &str, SensorKind, f64); 6] = [
+    ("temp", "input", SensorKind::Temperature, 1e3),
+    ("fan", "input", SensorKind::Fan, 1.0),
+    ("power", "input", SensorKind::Power, 1e6),
+    ("power", "average", SensorKind::Power, 1e6),
+    ("in", "input", SensorKind::Voltage, 1e3),
+    ("curr", "input", SensorKind::Current, 1e3),
+];
+
+fn chip_sensors(
+    folder: &Path,
+    chip: &str,
+    place: &str,
+    model: Option<&str>,
+    sensors: &mut Vec<Sensor>,
+) {
+    for file in entries(folder) {
+        let file = file_name(&file);
+        let Some((channel, ending)) = file.split_once('_') else {
+            continue;
+        };
+        let input = INPUTS.iter().find(|(start, end, ..)| {
+            let number = channel.strip_prefix(start);
+            ending == *end && number.is_some_and(|number| number.parse::<u32>().is_ok())
+        });
+        let Some((_, _, kind, unit)) = input else {
+            continue;
+        };
+        let read = |ending: &str| {
+            let value = read_number(&folder.join(format!("{channel}_{ending}")))?;
+            Some(value as f64 / unit)
+        };
+        if ending == "average" && read("input").is_some() {
+            continue;
+        }
+        let broken = read("fault").is_some_and(|fault| fault != 0.0);
+        let Some(value) = read(ending).filter(|value| !broken && plausible(*kind, *value)) else {
+            continue;
+        };
+        // Chips without a limit often say 0 or something absurd.
+        let limit = |ending| {
+            let limit = read(ending)?;
+            (limit > 0.0 && plausible(*kind, limit)).then_some(limit)
+        };
+        let label = read_text(&folder.join(format!("{channel}_label")));
+        sensors.push(Sensor {
+            id: SensorId(format!("{place}/{chip}/{channel}")),
+            chip: chip.to_owned(),
+            model: model.map(str::to_owned),
+            label: label.unwrap_or_else(|| channel.to_owned()),
+            kind: *kind,
+            value,
+            high: limit("max"),
+            critical: limit("crit"),
+        });
+    }
+}
+
+/// Unconnected temperature inputs give values like -128 or 255 °C.
+fn plausible(kind: SensorKind, value: f64) -> bool {
+    kind != SensorKind::Temperature || (value > -100.0 && value < 200.0)
+}
+
+/// A key that sorts `temp2` before `temp10`.
+fn natural(text: &str) -> Vec<(String, u64)> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let digits = rest
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(digits);
+        let end = tail
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(tail.len());
+        let (number, tail) = tail.split_at(end);
+        parts.push((word.to_owned(), number.parse().unwrap_or(0)));
+        rest = tail;
+    }
+    parts
+}
+
+fn entries(folder: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut paths: Vec<_> = entries.map(|entry| entry.path()).collect();
+    paths.sort();
+    paths
+}
+
+/// The folders in a folder, also through links, sorted by name.
+fn folders(folder: &Path) -> Vec<PathBuf> {
+    let mut paths = entries(folder);
+    paths.retain(|path| path.is_dir());
+    paths
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+fn read_text(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn read_number(path: &Path) -> Option<i64> {
+    parse::number(&fs::read_to_string(path).ok()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// A computer made of files.
+    struct Fake(TempDir);
+
+    impl Fake {
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap())
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.0.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        fn link(&self, path: &str, target: &str) {
+            let path = self.0.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            symlink(self.0.path().join(target), path).unwrap();
+        }
+
+        fn reader(&self) -> Reader {
+            Reader::new(Roots {
+                proc: self.0.path().join("proc"),
+                sys: self.0.path().join("sys"),
+            })
+        }
+
+        fn sample(&self) -> Snapshot {
+            self.reader().sample(Duration::ZERO)
+        }
+    }
+
+    #[test]
+    fn an_empty_computer_gives_no_values() {
+        assert_eq!(Fake::new().sample(), Snapshot::default());
+    }
+
+    #[test]
+    fn loads_and_speeds_need_two_samples() {
+        let fake = Fake::new();
+        fake.write(
+            "proc/stat",
+            "cpu  100 0 0 100 0 0 0 0 0 0\ncpu0 100 0 0 100 0 0 0 0 0 0\n",
+        );
+        fake.write(
+            "proc/cpuinfo",
+            "processor : 0\nmodel name : Test\ncpu MHz : 1000.5\n",
+        );
+        fake.write("proc/diskstats", "8 0 sda 1 0 100 1 1 0 200 1 0 1000 1\n");
+        fake.write("sys/block/sda/device/model", "Disk 1  \n");
+        fake.write("sys/block/loop0/size", "1");
+        let mut reader = fake.reader();
+        let first = reader.sample(Duration::from_secs(10));
+        assert_eq!((first.cpu.load, first.cpu.cores[0].load), (None, None));
+        assert_eq!(first.cpu.cores[0].mhz, Some(1000.5));
+        assert_eq!(first.disks.len(), 1);
+        assert_eq!(first.disks[0].read, None);
+
+        fake.write(
+            "proc/stat",
+            "cpu  125 0 0 175 0 0 0 0 0 0\ncpu0 200 0 0 100 0 0 0 0 0 0\n",
+        );
+        fake.write("proc/diskstats", "8 0 sda 1 0 300 1 1 0 200 1 0 2000 1\n");
+        fake.write(
+            "sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+            "3700000\n",
+        );
+        let second = reader.sample(Duration::from_secs(12));
+        assert_eq!(second.cpu.load, Some(25.0));
+        assert_eq!(second.cpu.cores[0].load, Some(100.0));
+        assert_eq!(second.cpu.cores[0].mhz, Some(3700.0));
+        let disk = &second.disks[0];
+        assert_eq!(disk.model.as_deref(), Some("Disk 1"));
+        assert_eq!((disk.read, disk.written), (Some(51_200.0), Some(0.0)));
+        assert_eq!(disk.busy, Some(50.0));
+        // No time has passed.
+        assert_eq!(reader.sample(Duration::from_secs(12)).disks[0].read, None);
+    }
+
+    fn cpu_chip(fake: &Fake, number: u32) {
+        let chip = format!("sys/class/hwmon/hwmon{number}");
+        fake.write(&format!("{chip}/name"), "coretemp\n");
+        fake.write(&format!("{chip}/temp1_input"), "46000\n");
+        fake.write(&format!("{chip}/temp1_label"), "Package id 0\n");
+        fake.write(&format!("{chip}/temp1_max"), "82000\n");
+        fake.write(&format!("{chip}/temp1_crit"), "100000\n");
+        fake.link(&format!("{chip}/device"), "sys/devices/platform/coretemp.0");
+    }
+
+    #[test]
+    fn chips_keep_their_identity_when_numbers_change() {
+        let fake = Fake::new();
+        fs::create_dir_all(fake.0.path().join("sys/devices/platform/coretemp.0")).unwrap();
+        cpu_chip(&fake, 3);
+        let before = fake.sample().sensors;
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].label, "Package id 0");
+        assert_eq!(before[0].value, 46.0);
+        assert_eq!(
+            (before[0].high, before[0].critical),
+            (Some(82.0), Some(100.0))
+        );
+        fs::remove_dir_all(fake.0.path().join("sys/class/hwmon/hwmon3")).unwrap();
+        cpu_chip(&fake, 0);
+        assert_eq!(fake.sample().sensors, before);
+    }
+
+    #[test]
+    fn units_and_broken_inputs() {
+        let fake = Fake::new();
+        for (file, text) in [
+            ("name", "nct6798"),
+            ("temp1_input", "-5500"),
+            ("temp2_input", "127000"),
+            ("temp2_fault", "1"),
+            ("temp3_input", "-128000"),
+            ("temp10_input", "30000"),
+            ("temp10_max", "0"),
+            ("fan1_input", "0"),
+            ("fan2_input", "1210"),
+            ("in0_input", "1184"),
+            ("power1_average", "38520000"),
+            ("curr1_input", "1500"),
+            ("fan1_pulses", "2"),
+            ("temp4_input", ""),
+        ] {
+            fake.write(&format!("sys/class/hwmon/hwmon0/{file}"), text);
+        }
+        let sensors = fake.sample().sensors;
+        let values: Vec<_> = sensors
+            .iter()
+            .map(|sensor| (sensor.label.as_str(), sensor.value))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("curr1", 1.5),
+                ("fan1", 0.0),
+                ("fan2", 1210.0),
+                ("in0", 1.184),
+                ("power1", 38.52),
+                ("temp1", -5.5),
+                ("temp10", 30.0),
+            ]
+        );
+        assert_eq!(sensors[6].high, None);
+    }
+
+    #[test]
+    fn equal_chips_stay_apart() {
+        let fake = Fake::new();
+        for number in 0..2 {
+            let chip = format!("sys/class/hwmon/hwmon{number}");
+            fake.write(&format!("{chip}/name"), "nvme");
+            fake.write(&format!("{chip}/temp1_label"), "Composite");
+            fake.write(&format!("{chip}/temp1_input"), "40850");
+        }
+        let sensors = fake.sample().sensors;
+        assert_eq!(sensors.len(), 2);
+        assert_ne!(sensors[0].id, sensors[1].id);
+    }
+
+    #[test]
+    fn thermal_zones_only_if_no_chip_shows_them() {
+        let fake = Fake::new();
+        let zone = |number: u32, kind: &str| {
+            fake.write(
+                &format!("sys/class/thermal/thermal_zone{number}/type"),
+                kind,
+            );
+            fake.write(
+                &format!("sys/class/thermal/thermal_zone{number}/temp"),
+                "27800",
+            );
+        };
+        zone(0, "acpitz");
+        zone(1, "x86_pkg_temp");
+        zone(2, "iwlwifi_1");
+        fake.write("sys/class/thermal/thermal_zone0/hwmon1/name", "acpitz");
+        fake.write("sys/class/thermal/cooling_device0/type", "Processor");
+        let labels = |fake: &Fake| -> Vec<String> {
+            let sensors = fake.sample().sensors.into_iter();
+            let zones = sensors.filter(|sensor| sensor.chip == "thermal");
+            zones.map(|sensor| sensor.label).collect()
+        };
+        assert_eq!(labels(&fake), ["iwlwifi_1", "x86_pkg_temp"]);
+        cpu_chip(&fake, 0);
+        assert_eq!(labels(&fake), ["iwlwifi_1"]);
+    }
+
+    #[test]
+    fn batteries_of_the_computer_only() {
+        let fake = Fake::new();
+        let write = |supply: &str, files: &[(&str, &str)]| {
+            for (file, text) in files {
+                fake.write(&format!("sys/class/power_supply/{supply}/{file}"), text);
+            }
+        };
+        write("AC", &[("type", "Mains"), ("online", "1")]);
+        write(
+            "mouse",
+            &[("type", "Battery"), ("scope", "Device"), ("capacity", "50")],
+        );
+        write(
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("capacity", "83"),
+                ("status", "Discharging\n"),
+                ("current_now", "-1500000"),
+                ("voltage_now", "12000000"),
+                ("charge_full", "4000000"),
+                ("charge_full_design", "5000000"),
+            ],
+        );
+        let batteries = fake.sample().batteries;
+        assert_eq!(batteries.len(), 1);
+        let battery = &batteries[0];
+        assert_eq!(battery.percent, Some(83.0));
+        assert_eq!(battery.status.as_deref(), Some("Discharging"));
+        assert!((battery.power.unwrap() - 18.0).abs() < 1e-9);
+        assert_eq!(battery.health, Some(80.0));
+    }
+}

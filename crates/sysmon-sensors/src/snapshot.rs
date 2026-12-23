@@ -1,0 +1,156 @@
+//! The values of one moment.
+
+/// Everything that was measured at one moment.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// The processor.
+    pub cpu: Cpu,
+    /// Main memory and swap.
+    pub memory: Option<Memory>,
+    /// Whole disks, not their partitions.
+    pub disks: Vec<Disk>,
+    /// Temperatures, fans, voltages, currents and power.
+    pub sensors: Vec<Sensor>,
+    /// Graphics cards.
+    pub gpus: Vec<Gpu>,
+    /// Batteries of the computer itself, not of mice or headsets.
+    pub batteries: Vec<Battery>,
+}
+
+/// The processor.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cpu {
+    /// For example `AMD Ryzen 7 5800X`.
+    pub name: Option<String>,
+    /// Load of all cores together in percent.
+    pub load: Option<f32>,
+    /// Every logical core that is switched on.
+    pub cores: Vec<Core>,
+}
+
+/// One logical processor core.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Core {
+    /// The number that the system gives it. There can be gaps.
+    pub number: u32,
+    /// Load in percent.
+    pub load: Option<f32>,
+    /// Clock in MHz.
+    pub mhz: Option<f32>,
+}
+
+/// Main memory and swap, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Memory {
+    /// All memory.
+    pub total: u64,
+    /// What programs can still get.
+    pub available: u64,
+    /// Size of the swap space, 0 if there is none.
+    pub swap_total: u64,
+    /// Unused swap space.
+    pub swap_free: u64,
+}
+
+impl Memory {
+    /// Memory in use.
+    pub fn used(&self) -> u64 {
+        self.total.saturating_sub(self.available)
+    }
+
+    /// Swap in use.
+    pub fn swap_used(&self) -> u64 {
+        self.swap_total.saturating_sub(self.swap_free)
+    }
+}
+
+/// A disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Disk {
+    /// The name in the system, for example `nvme0n1`.
+    pub name: String,
+    /// The name of the product.
+    pub model: Option<String>,
+    /// Bytes read per second.
+    pub read: Option<f64>,
+    /// Bytes written per second.
+    pub written: Option<f64>,
+    /// How much of the time the disk was busy, in percent.
+    pub busy: Option<f32>,
+}
+
+/// Names a sensor. Stays the same when the system numbers its devices differently.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SensorId(pub(crate) String);
+
+/// What a sensor measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SensorKind {
+    /// Degrees Celsius.
+    Temperature,
+    /// Turns per minute.
+    Fan,
+    /// Watts.
+    Power,
+    /// Volts.
+    Voltage,
+    /// Amperes.
+    Current,
+}
+
+/// One sensor with its value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sensor {
+    /// Which sensor it is.
+    pub id: SensorId,
+    /// The driver or chip, for example `coretemp`.
+    pub chip: String,
+    /// The product it belongs to, if known.
+    pub model: Option<String>,
+    /// The name of the sensor, for example `Core 0`.
+    pub label: String,
+    /// What it measures; also gives the unit.
+    pub kind: SensorKind,
+    /// The value.
+    pub value: f64,
+    /// From here on the maker calls it high.
+    pub high: Option<f64>,
+    /// From here on it is dangerous.
+    pub critical: Option<f64>,
+}
+
+/// A graphics card.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Gpu {
+    /// The product.
+    pub name: String,
+    /// Load in percent.
+    pub load: Option<f32>,
+    /// Graphics memory in use, in bytes.
+    pub memory_used: Option<u64>,
+    /// All graphics memory, in bytes.
+    pub memory_total: Option<u64>,
+    /// Degrees Celsius.
+    pub temperature: Option<f32>,
+    /// Fan speed in percent.
+    pub fan: Option<f32>,
+    /// Watts.
+    pub power: Option<f32>,
+    /// Clock in MHz.
+    pub mhz: Option<f32>,
+}
+
+/// A battery.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Battery {
+    /// The name in the system, for example `BAT0`.
+    pub name: String,
+    /// Charge in percent.
+    pub percent: Option<f32>,
+    /// What the system says, for example `Discharging`.
+    pub status: Option<String>,
+    /// Watts that flow in or out.
+    pub power: Option<f64>,
+    /// How much a full battery holds compared to a new one, in percent.
+    pub health: Option<f32>,
+}
