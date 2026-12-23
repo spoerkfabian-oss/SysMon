@@ -10,6 +10,7 @@ use egui::{
 use sysmon_scan::{Area, Category, Cell, Kind, NodeId, Tree, cells};
 
 use super::{ACCENT, WARM};
+use crate::drives::DriveInfo;
 use crate::format;
 use crate::state::{Action, Generation, State, View};
 
@@ -62,12 +63,12 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
     });
     let Some(view) = &state.view else {
         CentralPanel::default().show(ui, |ui| {
-            let text = if state.scanning.is_some() {
-                "Der Ordner wird gescannt …"
+            if state.scanning.is_some() {
+                let text = RichText::new("Der Ordner wird gescannt …").size(18.0);
+                ui.centered_and_justified(|ui| ui.label(text));
             } else {
-                "Klicke auf „Scannen“, dann siehst du,\nwas den Speicherplatz belegt."
-            };
-            ui.centered_and_justified(|ui| ui.label(RichText::new(text).size(18.0)));
+                welcome(state, ui, actions);
+            }
         });
         return;
     };
@@ -89,6 +90,102 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
     let back = ui.input(|input| input.key_pressed(Key::Backspace));
     if back && !ui.ctx().egui_wants_keyboard_input() {
         actions.push(Action::ZoomUp);
+    }
+}
+
+/// What the window shows before the first scan.
+fn welcome(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(520.0);
+            ui.add_space(24.0);
+            ui.label(RichText::new("Was belegt den Speicherplatz?").size(20.0));
+            ui.label("Klicke auf ein Laufwerk oder wähle oben einen Ordner.");
+            ui.add_space(12.0);
+            drives(state, ui, actions);
+        });
+    });
+}
+
+/// One big button for each drive.
+fn drives(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    const HEIGHT: f32 = 50.0;
+    const FULL: f32 = 0.9;
+    if state.drives.is_empty() {
+        ui.weak("Die Laufwerke werden gesucht …");
+    }
+    for DriveInfo { drive, space } in &state.drives {
+        let name = match drive.point.file_name() {
+            Some(name) => format::name(name),
+            None => "System".into(),
+        };
+        let size = vec2(ui.available_width(), HEIGHT);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Laufwerk: {name}"))
+        });
+        let fill = if response.hovered() { 45 } else { 34 };
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        painter.rect_filled(rect, 5.0, Color32::from_gray(fill));
+        let inner = rect.shrink2(vec2(10.0, 7.0));
+        let free = match space {
+            Some(space) => format!(
+                "{} frei von {}",
+                format::bytes(space.available),
+                format::bytes(space.total)
+            ),
+            None => format!("frei: {}", format::MISSING),
+        };
+        let font = FontId::proportional(13.0);
+        let (strong, weak) = (
+            ui.visuals().strong_text_color(),
+            ui.visuals().weak_text_color(),
+        );
+        let free = painter.text(
+            inner.right_top(),
+            Align2::RIGHT_TOP,
+            free,
+            font.clone(),
+            weak,
+        );
+        let mut clip = rect.intersect(ui.clip_rect());
+        clip.max.x = clip.max.x.min(free.left() - 8.0);
+        let name = painter.with_clip_rect(clip).text(
+            inner.left_top(),
+            Align2::LEFT_TOP,
+            name,
+            font,
+            strong,
+        );
+        let place = format::name(drive.point.as_os_str());
+        painter.with_clip_rect(clip).text(
+            name.right_bottom() + vec2(8.0, -1.0),
+            Align2::LEFT_BOTTOM,
+            place,
+            FontId::proportional(11.0),
+            weak,
+        );
+        let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 8.0), inner.max);
+        painter.rect_filled(bar, 4.0, Color32::from_gray(20));
+        if let Some(space) = space.filter(|space| space.total > 0) {
+            let part = (space.used as f64 / space.total as f64) as f32;
+            let color = if part >= FULL { WARM } else { ACCENT };
+            let used = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
+            painter.rect_filled(used, 4.0, color.gamma_multiply(0.7));
+        }
+        let kind = if drive.is_network() {
+            "Netzlaufwerk"
+        } else {
+            "Laufwerk"
+        };
+        let hint = format!(
+            "{kind} {} ({})\nKlicken zum Scannen",
+            drive.source, drive.kind
+        );
+        if response.on_hover_text(hint).clicked() {
+            actions.push(Action::ScanFolder(drive.point.clone()));
+            ui.close();
+        }
     }
 }
 
@@ -123,7 +220,10 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             if state.home().is_some() {
                 shortcut("Persönlicher Ordner", "~");
             }
-            shortcut("Ganzes System", "/");
+            ui.menu_button("Laufwerke", |ui| {
+                ui.set_min_width(300.0);
+                drives(state, ui, actions);
+            });
         }
     });
     if let Some(progress) = state.scanning {
@@ -299,7 +399,7 @@ fn row(view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mut Vec<Action>) 
     let painter = painter.with_clip_rect(clip);
     painter.text(left, Align2::LEFT_CENTER, &label, font, color);
     let hint = if foreign {
-        format!("{label}\nIst nicht mitgezählt. Gib diesen Ordner oben ein, um ihn zu scannen.")
+        format!("{label}\nIst nicht mitgezählt. Klicke oben auf „Laufwerke“, um es zu scannen.")
     } else if tree.unreadable(node) {
         format!("{label}\n{UNREADABLE}")
     } else {

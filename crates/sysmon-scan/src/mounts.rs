@@ -1,13 +1,25 @@
 //! Which file systems are mounted where.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 /// The mounted file systems, from `/proc/self/mountinfo`.
 #[derive(Debug, Default)]
-pub(crate) struct Mounts(Vec<(PathBuf, String)>);
+pub(crate) struct Mounts(Vec<Mount>);
+
+/// One mounted file system.
+#[derive(Debug)]
+pub(crate) struct Mount {
+    /// The numbers of the device, like `8:1`.
+    pub(crate) device: String,
+    /// The folder of the file system that is visible at `point`, normally `/`.
+    pub(crate) root: PathBuf,
+    pub(crate) point: PathBuf,
+    pub(crate) kind: String,
+    pub(crate) source: String,
+}
 
 impl Mounts {
     /// Reads the content of `/proc/self/mountinfo`. Lines that make no sense are left out.
@@ -18,7 +30,7 @@ impl Mounts {
 
     /// All mount points below `root`, without `root` itself.
     pub(crate) fn below(&self, root: &Path) -> HashSet<PathBuf> {
-        let points = self.0.iter().map(|(point, _)| point);
+        let points = self.0.iter().map(|mount| &mount.point);
         points
             .filter(|point| *point != root && point.starts_with(root))
             .cloned()
@@ -28,18 +40,34 @@ impl Mounts {
     /// The type of the file system that contains `path`, for example `ext4`.
     pub(crate) fn file_system(&self, path: &Path) -> Option<&str> {
         // With several mounts on the same point, the last one is visible.
-        let around = self.0.iter().filter(|(point, _)| path.starts_with(point));
-        let nearest = around.max_by_key(|(point, _)| point.components().count());
-        nearest.map(|(_, kind)| kind.as_str())
+        let around = self.0.iter().filter(|mount| path.starts_with(&mount.point));
+        let nearest = around.max_by_key(|mount| mount.point.components().count());
+        nearest.map(|mount| mount.kind.as_str())
+    }
+
+    /// All mounts that are not hidden by a later one at the same point.
+    pub(crate) fn visible(&self) -> impl Iterator<Item = &Mount> {
+        let last: HashMap<_, _> = self.0.iter().map(|mount| (&mount.point, mount)).collect();
+        let is_last = move |mount: &&Mount| std::ptr::eq(last[&mount.point], *mount);
+        self.0.iter().filter(is_last)
     }
 }
 
-fn parse_line(line: &[u8]) -> Option<(PathBuf, String)> {
+fn parse_line(line: &[u8]) -> Option<Mount> {
+    let text = |field: &[u8]| unescape(field).to_string_lossy().into_owned();
     let mut fields = line.split(|byte| *byte == b' ');
-    let point = unescape(fields.nth(4)?);
+    let device = text(fields.nth(2)?);
+    let root = unescape(fields.next()?);
+    let point = unescape(fields.next()?);
     // A varying number of optional fields ends with a single "-".
-    let kind = fields.skip_while(|field| *field != b"-").nth(1)?;
-    Some((point, String::from_utf8_lossy(kind).into_owned()))
+    let mut after = fields.skip_while(|field| *field != b"-").skip(1);
+    Some(Mount {
+        device,
+        root,
+        point,
+        kind: text(after.next()?),
+        source: after.next().map(text).unwrap_or_default(),
+    })
 }
 
 /// The kernel writes spaces and other special characters as `\` and three octal digits.

@@ -6,6 +6,7 @@ use anyhow::{Result, anyhow};
 use egui::vec2;
 
 use crate::app::App;
+use crate::drives;
 use crate::monitor;
 use crate::state::{Action, Tab};
 
@@ -29,6 +30,7 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab) -> Result<()> {
         Box::new(move |creation| {
             let mut app = App::new(&creation.egui_ctx);
             app.watch(monitor::start(creation.egui_ctx.clone()));
+            app.watch_drives(drives::start(creation.egui_ctx.clone()));
             app.act(Action::SelectTab(tab));
             if let Some(folder) = folder {
                 app.scan(&folder);

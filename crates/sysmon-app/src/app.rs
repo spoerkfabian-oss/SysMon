@@ -7,6 +7,7 @@ use std::time::Duration;
 use sysmon_scan::ScanHandle;
 use sysmon_sensors::Snapshot;
 
+use crate::drives::DriveInfo;
 use crate::picker;
 use crate::state::{Action, Effect, Generation, State};
 use crate::ui::{self, Cache};
@@ -19,6 +20,7 @@ pub(crate) struct App {
     cache: Cache,
     scan: Option<(Generation, ScanHandle)>,
     samples: Option<Receiver<Snapshot>>,
+    drives: Option<Receiver<Vec<DriveInfo>>>,
     /// The open window for choosing a folder.
     picker: Option<Receiver<Option<PathBuf>>>,
     ctx: egui::Context,
@@ -33,6 +35,7 @@ impl App {
             cache: Cache::default(),
             scan: None,
             samples: None,
+            drives: None,
             picker: None,
             ctx: ctx.clone(),
         }
@@ -41,6 +44,11 @@ impl App {
     /// Shows the samples that arrive here.
     pub(crate) fn watch(&mut self, samples: Receiver<Snapshot>) {
         self.samples = Some(samples);
+    }
+
+    /// Shows the drives that arrive here.
+    pub(crate) fn watch_drives(&mut self, drives: Receiver<Vec<DriveInfo>>) {
+        self.drives = Some(drives);
     }
 
     /// Draws one frame and does what the user wants.
@@ -87,12 +95,15 @@ impl App {
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
             self.act(Action::Sample(sample));
         }
+        while let Some(drives) = self.drives.as_ref().and_then(|d| d.try_recv().ok()) {
+            self.act(Action::Drives(drives));
+        }
         match self.picker.as_ref().map(Receiver::try_recv) {
             None | Some(Err(TryRecvError::Empty)) => {}
             Some(answer) => {
                 self.picker = None;
                 if let Ok(Some(folder)) = answer {
-                    self.act(Action::FolderPicked(folder));
+                    self.act(Action::ScanFolder(folder));
                 }
             }
         }

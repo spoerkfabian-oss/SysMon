@@ -10,8 +10,8 @@ workspace = true
 
 [dependencies]
 rayon.workspace = true
+rustix.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rustix.workspace = true
 tempfile.workspace = true

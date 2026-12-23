@@ -12,6 +12,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `scan` | Reads folders in parallel. `start(path)` returns a `ScanHandle` with progress, cancel and result |
 | `tree` | `Tree`: all files in one flat list. Parents come before children, children lie next to each other |
 | `mounts` | Parses `/proc/self/mountinfo` to stay on one file system |
+| `drives` | The drives that a user knows, and how full they are |
 | `treemap` | `layout`: sizes to rectangles. `cells`: the nested picture of a folder |
 | `category` | File type from the extension |
 
@@ -30,6 +31,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `app` | Runs effects (start and cancel scans), takes news from the threads |
 | `ui` | Draws the state and returns actions |
 | `picker` | The system's window for choosing a folder, on its own thread |
+| `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
 | `monitor` | Thread that reads the sensors once per second |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
 | `cli`, `window`, `format` | Command line, real window, German numbers |

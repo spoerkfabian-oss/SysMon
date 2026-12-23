@@ -9,7 +9,7 @@ use egui::{ColorImage, Vec2, vec2};
 
 use crate::headless::Headless;
 use crate::state::{Action, Tab};
-use crate::{monitor, window};
+use crate::{drives, monitor, window};
 
 const HELP: &str = "\
 SysMon zeigt, was den Speicherplatz belegt und wie es der Hardware geht.
@@ -99,6 +99,7 @@ fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
             program.app.act(Action::Sample(snapshot));
         }
     }
+    program.app.act(Action::Drives(drives::once()));
     if let Some(folder) = &arguments.folder {
         program.app.scan(folder);
     }

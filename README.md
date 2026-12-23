@@ -11,7 +11,8 @@ SysMon needs no root rights. It only reads; it does not change or delete anythin
 The user interface is in German. Packages (`.deb`) follow in phase 4, see `ROADMAP.md`.
 
 ## Use
-- Click "Ordner wählen …" or "Persönlicher Ordner", or type a folder and click "Scannen". "Abbrechen" stops the scan.
+- Click a drive to scan it. With a result on the screen, the drives are behind "Laufwerke".
+- Or click "Ordner wählen …" or "Persönlicher Ordner", or type a folder and click "Scannen". "Abbrechen" stops the scan.
 - Click a folder in the list or in the treemap to look inside. "Nach oben" or Backspace goes back.
 - Click the small arrow in front of a folder to open it inside the list. A clicked file is marked in
   the list and in the treemap.

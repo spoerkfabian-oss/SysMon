@@ -2,10 +2,11 @@ use std::fs;
 use std::time::Duration;
 
 use egui::{Key, vec2};
-use sysmon_scan::{Kind, Tree};
+use sysmon_scan::{Drive, Kind, Tree};
 use sysmon_sensors::{Core, Cpu, Gpu, Memory, Reader, Roots, Snapshot};
 use tempfile::TempDir;
 
+use crate::drives::DriveInfo;
 use crate::headless::Headless;
 use crate::state::{Action, Tab};
 
@@ -144,9 +145,42 @@ fn a_new_scan_starts_at_the_top_of_the_list() {
     let mut program = scanned(&first);
     program.click(egui::pos2(1190.0, 640.0));
     assert!(program.button("a0.txt").is_none(), "scrolled down");
-    program.app.act(Action::FolderPicked(second.path().into()));
+    program.app.act(Action::ScanFolder(second.path().into()));
     program.wait();
     assert!(program.button("b0.txt").is_some());
+}
+
+#[test]
+fn a_click_on_a_drive_scans_it() {
+    let dir = folder();
+    let mut program = program();
+    let drives = |program: &mut Headless| {
+        let drive = Drive {
+            point: dir.path().into(),
+            kind: "ext4".into(),
+            source: "/dev/sdb1".into(),
+        };
+        let info = DriveInfo { drive, space: None };
+        program.app.act(Action::Drives(vec![info]));
+        program.frame(Vec::new());
+    };
+    drives(&mut program);
+    let label = format!(
+        "Laufwerk: {}",
+        dir.path().file_name().unwrap().to_string_lossy()
+    );
+    click(&mut program, &label);
+    program.wait();
+    assert!(program.button("films/").is_some());
+    assert!(program.button(&label).is_none());
+    // With a result on the screen, the drives are in a menu.
+    click(&mut program, "films/");
+    click(&mut program, "Laufwerke");
+    click(&mut program, &label);
+    program.wait();
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.folder, Tree::ROOT, "a new scan");
+    assert!(program.button(&label).is_none(), "the menu is closed");
 }
 
 #[test]

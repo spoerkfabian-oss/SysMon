@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use sysmon_scan::{Kind, NodeId, Progress, ScanError, ScanResult, Tree};
 use sysmon_sensors::{Sensor, SensorId, SensorKind, Snapshot};
 
+use crate::drives::DriveInfo;
+
 /// The two pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -25,8 +27,8 @@ pub(crate) enum Action {
     StartScan,
     /// Opens the system's window for choosing a folder.
     PickFolder,
-    /// The user has chosen this folder in that window.
-    FolderPicked(PathBuf),
+    /// Scans this folder, chosen in that window or in the list of drives.
+    ScanFolder(PathBuf),
     CancelScan,
     ScanProgress(Progress),
     ScanFinished(Generation, Result<ScanResult, ScanError>),
@@ -41,6 +43,7 @@ pub(crate) enum Action {
     /// Forgets the lowest and highest values so far.
     ResetRanges,
     Sample(Snapshot),
+    Drives(Vec<DriveInfo>),
 }
 
 /// What the program must do after an action.
@@ -81,6 +84,7 @@ pub(crate) struct State {
     pub(crate) view: Option<View>,
     pub(crate) message: Option<String>,
     pub(crate) snapshot: Option<Snapshot>,
+    pub(crate) drives: Vec<DriveInfo>,
     ranges: HashMap<SensorId, Range>,
     generation: Generation,
     home: Option<PathBuf>,
@@ -97,6 +101,7 @@ impl State {
             view: None,
             message: None,
             snapshot: None,
+            drives: Vec::new(),
             ranges: HashMap::new(),
             generation: Generation::default(),
             home,
@@ -116,7 +121,7 @@ impl State {
                 return Some(self.start_scan(path));
             }
             Action::PickFolder => return Some(Effect::PickFolder),
-            Action::FolderPicked(path) => return Some(self.start_scan(path)),
+            Action::ScanFolder(path) => return Some(self.start_scan(path)),
             Action::CancelScan => {
                 self.scanning = None;
                 // An answer that is already on its way is out of date now.
@@ -174,6 +179,7 @@ impl State {
                 }
             }
             Action::CloseMessage => self.message = None,
+            Action::Drives(drives) => self.drives = drives,
             // Until the next sample, `range` gives the current values.
             Action::ResetRanges => self.ranges.clear(),
             Action::Sample(snapshot) => {

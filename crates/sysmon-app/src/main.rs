@@ -2,6 +2,7 @@
 
 mod app;
 mod cli;
+mod drives;
 mod format;
 mod headless;
 mod monitor;
