@@ -32,6 +32,8 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `ui` | Draws the state and returns actions |
 | `picker` | The system's window for choosing a folder, on its own thread |
 | `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
+| `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |
+| `files` | Shows files in the file manager |
 | `monitor` | Thread that reads the sensors once per second |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
 | `cli`, `window`, `format` | Command line, real window, German numbers |
@@ -49,4 +51,6 @@ Click or news from a thread → `Action` → `State::apply` → maybe an `Effect
    enters subvolumes, which have their own device number.
 5. A file with several names (hard links) counts once, at the first path in the alphabet.
 6. A sensor is named by its device path, chip and channel, never by `hwmonN`, which can change.
-7. Loads and speeds need two samples. The first sample has none (`None`, shown as "–").
+7. Taking something out of a `Tree` keeps all other ids valid. The result is the same as a new scan.
+8. Slow single tasks run with `App::start_job`; their result comes back as an `Action`.
+9. Loads and speeds need two samples. The first sample has none (`None`, shown as "–").

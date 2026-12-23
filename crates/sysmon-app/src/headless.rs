@@ -23,6 +23,9 @@ pub(crate) struct Headless {
     time: f64,
     textures: Textures,
     picture: Vec<ClippedPrimitive>,
+    /// The last text that was copied.
+    #[cfg(test)]
+    pub(crate) copied: Option<String>,
     /// What a screen reader would see.
     nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
 }
@@ -40,6 +43,8 @@ impl Headless {
             textures: Textures::default(),
             picture: Vec::new(),
             nodes: Vec::new(),
+            #[cfg(test)]
+            copied: None,
         };
         headless.settle();
         headless
@@ -62,6 +67,12 @@ impl Headless {
         let output = self.ctx.run_ui(input, |ui| app.ui(ui));
         self.textures.update(output.textures_delta);
         self.picture = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        #[cfg(test)]
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied = Some(text.clone());
+            }
+        }
         if let Some(update) = output.platform_output.accesskit_update {
             self.nodes = update.nodes;
         }
@@ -90,7 +101,17 @@ impl Headless {
 
     #[cfg(test)]
     pub(crate) fn click(&mut self, pos: Pos2) {
-        let press = [true, false].map(|pressed| button(pos, pressed));
+        self.click_with(pos, PointerButton::Primary);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn right_click(&mut self, pos: Pos2) {
+        self.click_with(pos, PointerButton::Secondary);
+    }
+
+    #[cfg(test)]
+    fn click_with(&mut self, pos: Pos2, which: PointerButton) {
+        let press = [true, false].map(|pressed| button(pos, which, pressed));
         let mut events = vec![Event::PointerMoved(pos)];
         events.extend(press);
         self.input(events);
@@ -156,10 +177,10 @@ impl Headless {
 }
 
 #[cfg(test)]
-fn button(pos: Pos2, pressed: bool) -> Event {
+fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
-        button: PointerButton::Primary,
+        button,
         pressed,
         modifiers: Modifiers::NONE,
     }

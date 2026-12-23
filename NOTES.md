@@ -28,6 +28,13 @@
 - 2026-12-23: In the list, the arrow opens a folder and its name zooms into it. A click on a file in
   the treemap opens the folder around it and marks the file.
 
+- 2026-12-23: The trash is done by `gio trash`, as in the file manager. The Rust package `trash` is no
+  longer maintained and deletes the original after copying between drives, which breaks our rule 1.
+- 2026-12-23: Never moved to the trash: the system, the home folder and folders around it, places
+  with another drive in them, the trash itself, the scanned folder itself, and everything that
+  changed after the question. Everything is checked again right before the move.
+- 2026-12-23: The `.deb` in phase 4 must depend on `gio` and `gdbus` (package `libglib2.0-bin`).
+
 ## Open questions for the owner
 - Licence: none chosen yet. Needed before the first public package (phase 4).
 

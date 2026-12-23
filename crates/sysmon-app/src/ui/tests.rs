@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::time::Duration;
 
@@ -275,4 +276,142 @@ fn lowest_and_highest_values_can_be_reset() {
     click(&mut program, "Min/Max zurücksetzen");
     assert!(!shows(&program, "30 °C") && !shows(&program, "80 °C"));
     assert!(shows(&program, "50 °C"));
+}
+
+const TO_TRASH: &str = "In den Papierkorb verschieben …";
+
+/// Replaces the real trash by a script; the path is `$1`.
+fn set_trash(program: &mut Headless, home: &TempDir, script: &str) {
+    program.app.state.set_home(home.path().into());
+    program.app.trash_command = ["sh", "-c", script, "sh"].map(OsString::from).to_vec();
+}
+
+fn wait_for_jobs(program: &mut Headless) {
+    program.app.finish_jobs();
+    program.wait();
+}
+
+fn ask_for_trash(program: &mut Headless, name: &str) {
+    let row = program.button(name).unwrap();
+    program.right_click(row);
+    click(program, TO_TRASH);
+    wait_for_jobs(program);
+}
+
+#[test]
+fn trash_only_after_a_yes() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), folder());
+    let mut program = scanned(&dir);
+    set_trash(&mut program, &home, "rm -r -- \"$1\"");
+    let film = dir.path().join("films");
+
+    ask_for_trash(&mut program, "films/");
+    let path = film.canonicalize().unwrap();
+    assert!(shows(&program, &path.to_string_lossy()), "the whole path");
+    assert!(shows(&program, "Ordner mit 1 Datei, 2,9 MB"));
+    click(&mut program, "Abbrechen");
+    wait_for_jobs(&mut program);
+    assert!(film.exists() && program.app.state.trash.is_none());
+
+    for key in [Key::Enter, Key::Escape] {
+        ask_for_trash(&mut program, "films/");
+        program.key(key);
+        wait_for_jobs(&mut program);
+        assert!(
+            film.exists() && program.app.state.trash.is_none(),
+            "{key:?}"
+        );
+    }
+
+    ask_for_trash(&mut program, "films/");
+    click(&mut program, "In den Papierkorb");
+    wait_for_jobs(&mut program);
+    assert!(!film.exists() && dir.path().join("notes.txt").exists());
+    assert!(program.button("films/").is_none());
+    assert!(program.button("notes.txt").is_some());
+    assert!(shows(&program, "liegt jetzt im Papierkorb"));
+    assert!(shows(&program, "in 1 Datei und 0 Ordnern"));
+    // The film is gone from the treemap, too.
+    program.click(egui::pos2(650.0, 400.0));
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.scan.tree.name(view.selected.unwrap()), "notes.txt");
+}
+
+#[test]
+fn a_failed_trash_keeps_everything() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), folder());
+    let mut program = scanned(&dir);
+    set_trash(&mut program, &home, "echo not possible >&2; exit 1");
+    ask_for_trash(&mut program, "notes.txt");
+    click(&mut program, "In den Papierkorb");
+    wait_for_jobs(&mut program);
+    assert!(shows(&program, "wurde nicht gelöscht. not possible"));
+    assert!(program.button("notes.txt").is_some());
+    // It works again after a failure, and a file that is gone disappears.
+    std::fs::remove_file(dir.path().join("notes.txt")).unwrap();
+    ask_for_trash(&mut program, "notes.txt");
+    assert!(shows(&program, "gibt es nicht mehr"));
+    assert!(program.button("notes.txt").is_none());
+}
+
+#[test]
+fn trashing_the_shown_folder_goes_up() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), folder());
+    let mut program = scanned(&dir);
+    set_trash(&mut program, &home, "rm -r -- \"$1\"");
+    let view = program.app.state.view.as_ref().unwrap();
+    let films = view.scan.tree.children(Tree::ROOT)[0];
+    let old = view.scan.tree.children(films)[0];
+    program.app.act(Action::ZoomTo(old));
+    program.app.act(Action::AskTrash(films));
+    program.app.finish_jobs();
+    program.app.act(Action::ConfirmTrash);
+    program.app.finish_jobs();
+    program.wait();
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.folder, Tree::ROOT);
+}
+
+#[test]
+fn no_scan_starts_while_something_is_moved_and_no_trash_during_a_scan() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), folder());
+    let mut program = scanned(&dir);
+    set_trash(&mut program, &home, "rm -r -- \"$1\"");
+    let tree = &program.app.state.view.as_ref().unwrap().scan.tree;
+    let films = tree.children(Tree::ROOT)[0];
+    program.app.act(Action::AskTrash(films));
+    program.app.finish_jobs();
+    program.app.act(Action::ConfirmTrash);
+    program.app.scan(dir.path());
+    assert!(program.app.state.scanning.is_none());
+    program.app.finish_jobs();
+    program.app.scan(dir.path());
+    assert!(program.app.state.scanning.is_some());
+    program.app.act(Action::AskTrash(films));
+    assert!(program.app.state.trash.is_none());
+}
+
+#[test]
+fn the_scanned_folder_itself_cannot_go_to_the_trash() {
+    let mut program = scanned(&folder());
+    program.app.act(Action::AskTrash(Tree::ROOT));
+    assert!(program.app.state.trash.is_none());
+}
+
+#[test]
+fn the_menu_copies_the_path_in_list_and_treemap() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    let root = dir.path().canonicalize().unwrap();
+    let notes = program.button("notes.txt").unwrap();
+    for (place, file) in [
+        (notes, "notes.txt"),
+        (egui::pos2(650.0, 400.0), "films/old/a.mkv"),
+    ] {
+        program.right_click(place);
+        click(&mut program, "Pfad kopieren");
+        let path = root.join(file).to_string_lossy().into_owned();
+        assert_eq!(program.copied.take(), Some(path));
+        assert!(program.button("Pfad kopieren").is_none(), "closed");
+    }
 }

@@ -7,6 +7,7 @@ use sysmon_scan::{Kind, NodeId, Progress, ScanError, ScanResult, Tree};
 use sysmon_sensors::{Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::drives::DriveInfo;
+use crate::trash::{Checked, Outcome, Refusal};
 
 /// The two pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,17 @@ pub(crate) enum Action {
     /// Shows or hides the content of a folder in the list.
     ToggleFolder(NodeId),
     CloseMessage,
+    ShowInFileManager(NodeId),
+    CopyPath(NodeId),
+    /// Something in the background went wrong.
+    Problem(String),
+    /// Checks a file for the trash and then asks the user.
+    AskTrash(NodeId),
+    TrashChecked(Target, Result<Checked, Refusal>),
+    /// The user said yes.
+    ConfirmTrash,
+    CancelTrash,
+    TrashDone(Target, Outcome),
     /// Forgets the lowest and highest values so far.
     ResetRanges,
     Sample(Snapshot),
@@ -52,6 +64,35 @@ pub(crate) enum Effect {
     StartScan(Generation, PathBuf),
     CancelScan,
     PickFolder,
+    /// A path, and whether it is a folder.
+    ShowInFileManager(PathBuf, bool),
+    CopyText(String),
+    /// A path, and whether it is a folder.
+    CheckTrash(Target, PathBuf, bool),
+    MoveToTrash(Target, Checked),
+}
+
+/// A file or folder of a certain scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Target {
+    generation: Generation,
+    pub(crate) node: NodeId,
+}
+
+/// Something on its way to the trash.
+#[derive(Debug)]
+pub(crate) struct Trash {
+    pub(crate) target: Target,
+    pub(crate) step: TrashStep,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum TrashStep {
+    /// Looks whether it may be moved.
+    Checking,
+    /// Waits for the answer of the user.
+    Asking(Checked),
+    Moving,
 }
 
 /// A finished scan and which part of it is shown.
@@ -64,6 +105,27 @@ pub(crate) struct View {
     pub(crate) open: HashSet<NodeId>,
     /// Grows with every change of `open`, so that finished rows are recognised as old.
     pub(crate) open_changes: u64,
+    /// Grows with every change of the scan, so that finished pictures are recognised as old.
+    pub(crate) changes: u64,
+}
+
+impl View {
+    /// Takes out what is no longer there.
+    fn remove(&mut self, node: NodeId) {
+        let Some(parent) = self.scan.tree.parent(node) else {
+            return;
+        };
+        if !self.scan.remove(node) {
+            return;
+        }
+        let tree = &self.scan.tree;
+        if tree.contains(node, self.folder) {
+            self.folder = parent;
+        }
+        self.selected = self.selected.filter(|id| !tree.contains(node, *id));
+        self.open.retain(|id| !tree.contains(node, *id));
+        self.changes += 1;
+    }
 }
 
 /// The lowest and the highest value since the start or the last reset.
@@ -82,7 +144,11 @@ pub(crate) struct State {
     /// The running scan.
     pub(crate) scanning: Option<Progress>,
     pub(crate) view: Option<View>,
+    /// A problem.
     pub(crate) message: Option<String>,
+    /// Good news.
+    pub(crate) notice: Option<String>,
+    pub(crate) trash: Option<Trash>,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) drives: Vec<DriveInfo>,
     ranges: HashMap<SensorId, Range>,
@@ -100,6 +166,8 @@ impl State {
             scanning: None,
             view: None,
             message: None,
+            notice: None,
+            trash: None,
             snapshot: None,
             drives: Vec::new(),
             ranges: HashMap::new(),
@@ -118,10 +186,10 @@ impl State {
             }
             Action::StartScan => {
                 let path = self.typed_path();
-                return Some(self.start_scan(path));
+                return self.start_scan(path);
             }
             Action::PickFolder => return Some(Effect::PickFolder),
-            Action::ScanFolder(path) => return Some(self.start_scan(path)),
+            Action::ScanFolder(path) => return self.start_scan(path),
             Action::CancelScan => {
                 self.scanning = None;
                 // An answer that is already on its way is out of date now.
@@ -144,6 +212,7 @@ impl State {
                             selected: None,
                             open: HashSet::new(),
                             open_changes: 0,
+                            changes: 0,
                         });
                     }
                     Err(ScanError::Cancelled) => {}
@@ -178,7 +247,67 @@ impl State {
                     view.open_changes += 1;
                 }
             }
-            Action::CloseMessage => self.message = None,
+            Action::CloseMessage => {
+                self.message = None;
+                self.notice = None;
+            }
+            Action::ShowInFileManager(node) => {
+                let tree = &self.view.as_ref()?.scan.tree;
+                let folder = matches!(tree.kind(node), Kind::Folder | Kind::Foreign);
+                return Some(Effect::ShowInFileManager(tree.path(node), folder));
+            }
+            Action::CopyPath(node) => {
+                let path = self.view.as_ref()?.scan.tree.path(node);
+                return Some(Effect::CopyText(path.to_str()?.into()));
+            }
+            Action::Problem(message) => self.message = Some(message),
+            Action::AskTrash(node) => return self.ask_trash(node),
+            Action::TrashChecked(target, result) => {
+                let step = self.trash.as_mut().filter(|trash| trash.target == target);
+                let trash = step.filter(|trash| trash.step == TrashStep::Checking)?;
+                match result {
+                    Ok(checked) => trash.step = TrashStep::Asking(checked),
+                    Err(refusal) => self.trash_refused(target, refusal),
+                }
+            }
+            Action::ConfirmTrash => {
+                let trash = self.trash.as_mut()?;
+                match std::mem::replace(&mut trash.step, TrashStep::Moving) {
+                    TrashStep::Asking(checked) => {
+                        return Some(Effect::MoveToTrash(trash.target, checked));
+                    }
+                    other => trash.step = other,
+                }
+            }
+            Action::CancelTrash => {
+                self.trash.take_if(|trash| trash.step != TrashStep::Moving);
+            }
+            Action::TrashDone(target, outcome) => {
+                let current = self.trash.as_ref()?;
+                if current.target != target || current.step != TrashStep::Moving {
+                    return None;
+                }
+                match outcome {
+                    Outcome::Moved => {
+                        let name = self.name(target.node);
+                        self.notice = Some(format!(
+                            "„{name}“ liegt jetzt im Papierkorb. Der Platz wird erst frei, wenn \
+                             du den Papierkorb leerst."
+                        ));
+                        self.remove(target);
+                        self.trash = None;
+                    }
+                    Outcome::Refused(refusal) => self.trash_refused(target, refusal),
+                    Outcome::Failed(reason) => {
+                        let name = self.name(target.node);
+                        self.message = Some(format!(
+                            "„{name}“ ließ sich nicht in den Papierkorb verschieben und wurde \
+                             nicht gelöscht. {reason}"
+                        ));
+                        self.trash = None;
+                    }
+                }
+            }
             Action::Drives(drives) => self.drives = drives,
             // Until the next sample, `range` gives the current values.
             Action::ResetRanges => self.ranges.clear(),
@@ -199,14 +328,84 @@ impl State {
         None
     }
 
-    /// Starts a scan of exactly this folder.
-    pub(crate) fn start_scan(&mut self, path: PathBuf) -> Effect {
+    fn ask_trash(&mut self, node: NodeId) -> Option<Effect> {
+        let view = self.view.as_ref()?;
+        let tree = &view.scan.tree;
+        if !self.may_trash(node) || tree.removed(node) {
+            return None;
+        }
+        let target = Target {
+            generation: view.generation,
+            node,
+        };
+        let effect = Effect::CheckTrash(target, tree.path(node), tree.kind(node) == Kind::Folder);
+        self.message = None;
+        self.notice = None;
+        self.trash = Some(Trash {
+            target,
+            step: TrashStep::Checking,
+        });
+        Some(effect)
+    }
+
+    /// Whether this can be moved to the trash now, as far as the state knows.
+    pub(crate) fn may_trash(&self, node: NodeId) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
+        let idle = self.scanning.is_none() && self.trash.is_none();
+        idle && node != Tree::ROOT && view.scan.tree.kind(node) != Kind::Foreign
+    }
+
+    fn trash_refused(&mut self, target: Target, refusal: Refusal) {
+        let name = self.name(target.node);
+        self.trash = None;
+        let reason = match refusal {
+            Refusal::Missing => {
+                self.remove(target);
+                self.notice = Some(format!("„{name}“ gibt es nicht mehr."));
+                return;
+            }
+            Refusal::Changed => "Es hat sich seit dem Scan geändert. Scanne den Ordner neu.",
+            Refusal::System => "Das ist das ganze System.",
+            Refusal::Home => "Darin liegt dein persönlicher Ordner.",
+            Refusal::Drive => "Darin ist ein anderes Laufwerk eingehängt.",
+            Refusal::Trash => "Das gehört zum Papierkorb.",
+            Refusal::Unknown => "Es ließ sich nicht prüfen, ob das sicher ist.",
+        };
+        self.message = Some(format!("„{name}“ wurde nicht verschoben. {reason}"));
+    }
+
+    fn remove(&mut self, target: Target) {
+        if let Some(view) = &mut self.view
+            && view.generation == target.generation
+        {
+            view.remove(target.node);
+        }
+    }
+
+    fn name(&self, node: NodeId) -> String {
+        let view = self.view.as_ref();
+        view.map_or_else(String::new, |view| {
+            crate::format::name(view.scan.tree.name(node))
+        })
+    }
+
+    /// Starts a scan of exactly this folder, unless a file is being moved right now.
+    pub(crate) fn start_scan(&mut self, path: PathBuf) -> Option<Effect> {
+        let trash = self.trash.as_ref();
+        if trash.is_some_and(|trash| trash.step == TrashStep::Moving) {
+            self.message = Some("Warte, bis alles im Papierkorb ist.".into());
+            return None;
+        }
+        self.trash = None;
         self.path = path.to_string_lossy().into_owned();
         self.exact_path = Some(path.clone());
         self.generation.0 += 1;
         self.scanning = Some(Progress::default());
         self.message = None;
-        Effect::StartScan(self.generation, path)
+        self.notice = None;
+        Some(Effect::StartScan(self.generation, path))
     }
 
     /// `~` means the home folder, as everywhere on Linux.
@@ -219,6 +418,11 @@ impl State {
             (Ok(rest), Some(home)) => home.join(rest),
             _ => path.to_path_buf(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_home(&mut self, home: PathBuf) {
+        self.home = Some(home);
     }
 
     pub(crate) fn home(&self) -> Option<&Path> {

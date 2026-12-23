@@ -9,10 +9,11 @@ use egui::{
 };
 use sysmon_scan::{Area, Category, Cell, Kind, NodeId, Tree, cells};
 
-use super::{ACCENT, WARM};
+use super::{ACCENT, HOT, WARM};
 use crate::drives::DriveInfo;
 use crate::format;
-use crate::state::{Action, Generation, State, View};
+use crate::state::{Action, Generation, State, Trash, TrashStep, View};
+use crate::trash::Checked;
 
 /// Height of the line with the name of a folder in the treemap.
 const HEADER: f32 = 16.0;
@@ -30,13 +31,15 @@ pub(crate) struct Cache {
     rows: Option<Rows>,
     /// This file was clicked in the treemap; the list must scroll to it.
     scroll_to: Option<NodeId>,
+    /// The place in the treemap whose menu is open. The pointer is somewhere else by then.
+    menu: Option<(Generation, NodeId)>,
 }
 
 /// The visible lines of the list.
 struct Rows {
     generation: Generation,
     folder: NodeId,
-    open_changes: u64,
+    changes: (u64, u64),
     rows: Vec<Row>,
 }
 
@@ -50,6 +53,7 @@ struct Row {
 struct Treemap {
     generation: Generation,
     folder: NodeId,
+    changes: u64,
     rect: Rect,
     cells: Vec<Cell>,
     mesh: Arc<Mesh>,
@@ -84,11 +88,12 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
             ui.add_space(4.0);
             location(view, ui, actions);
             ui.separator();
-            list(view, cache, ui, actions);
+            list(state, view, cache, ui, actions);
         });
-    CentralPanel::no_frame().show(ui, |ui| treemap(view, cache, ui, actions));
+    CentralPanel::no_frame().show(ui, |ui| treemap(state, view, cache, ui, actions));
+    trash_dialog(state, view, ui, actions);
     let back = ui.input(|input| input.key_pressed(Key::Backspace));
-    if back && !ui.ctx().egui_wants_keyboard_input() {
+    if back && state.trash.is_none() && !ui.ctx().egui_wants_keyboard_input() {
         actions.push(Action::ZoomUp);
     }
 }
@@ -230,14 +235,29 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(format!(
-                "{} Dateien, {} Ordner, {}",
-                format::count(progress.files),
+                "{}, {} Ordner, {}",
+                format::files(progress.files),
                 format::count(progress.folders),
                 format::bytes(progress.bytes)
             ));
         });
     } else if let Some(view) = &state.view {
         summary(view, ui);
+    }
+    let moving = |trash: &&Trash| trash.step == TrashStep::Moving;
+    if state.trash.as_ref().filter(moving).is_some() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Wird in den Papierkorb verschoben …");
+        });
+    }
+    if let Some(notice) = &state.notice {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(notice);
+            if ui.button("OK").clicked() {
+                actions.push(Action::CloseMessage);
+            }
+        });
     }
     if let Some(message) = &state.message {
         ui.horizontal_wrapped(|ui| {
@@ -253,9 +273,9 @@ fn summary(view: &View, ui: &mut Ui) {
     let progress = view.scan.progress;
     ui.horizontal_wrapped(|ui| {
         ui.weak(format!(
-            "{} in {} Dateien und {} Ordnern",
+            "{} in {} und {} Ordnern",
             format::bytes(view.scan.tree.size(Tree::ROOT)),
-            format::count(progress.files),
+            format::files(progress.files),
             format::count(progress.folders)
         ));
         if progress.unreadable > 0 {
@@ -304,17 +324,21 @@ impl Rows {
         Self {
             generation: view.generation,
             folder: view.folder,
-            open_changes: view.open_changes,
+            changes: (view.changes, view.open_changes),
             rows,
         }
     }
 }
 
-fn list(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
+fn list(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
     let tree = &view.scan.tree;
     let fits = |old: &Rows| {
-        (old.generation, old.folder, old.open_changes)
-            == (view.generation, view.folder, view.open_changes)
+        (old.generation, old.folder, old.changes)
+            == (
+                view.generation,
+                view.folder,
+                (view.changes, view.open_changes),
+            )
     };
     let rows = match &mut cache.rows {
         Some(old) if fits(old) => &old.rows,
@@ -337,12 +361,12 @@ fn list(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) 
     }
     area.show_rows(ui, ROW, rows.len(), |ui, range| {
         for line in rows.get(range).unwrap_or_default() {
-            row(view, *line, all, ui, actions);
+            row(state, view, *line, all, ui, actions);
         }
     });
 }
 
-fn row(view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mut Vec<Action>) {
+fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mut Vec<Action>) {
     let tree = &view.scan.tree;
     let node = row.node;
     let folder = tree.kind(node) == Kind::Folder;
@@ -409,6 +433,10 @@ fn row(view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mut Vec<Action>) 
     if !tree.children(node).is_empty() && arrow(view, row, start, ui) {
         actions.push(Action::ToggleFolder(node));
     }
+    if response.secondary_clicked() {
+        actions.push(Action::Select(node));
+    }
+    response.context_menu(|ui| menu(state, view, node, ui, actions));
     if response.on_hover_text(hint).clicked() {
         actions.push(if folder {
             Action::ZoomTo(node)
@@ -448,11 +476,99 @@ fn arrow(view: &View, row: Row, start: Pos2, ui: &Ui) -> bool {
     response.clicked()
 }
 
-fn treemap(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
+/// What can be done with a file or folder.
+fn menu(state: &State, view: &View, node: NodeId, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let path = view.scan.tree.path(node);
+    let mut item = |text: &str, enabled: bool, why_not: &str, action: Action| {
+        let button = ui.add_enabled(enabled, egui::Button::new(text));
+        if button.on_disabled_hover_text(why_not).clicked() {
+            actions.push(action);
+            ui.close();
+        }
+    };
+    item(
+        "Im Dateimanager zeigen",
+        true,
+        "",
+        Action::ShowInFileManager(node),
+    );
+    item(
+        "Pfad kopieren",
+        path.to_str().is_some(),
+        "Der Name enthält Zeichen, die kein Text sind.",
+        Action::CopyPath(node),
+    );
+    item(
+        "In den Papierkorb verschieben …",
+        state.may_trash(node),
+        "Das geht nicht während eines Scans, nicht mit dem gescannten Ordner selbst und nicht \
+         mit anderen Laufwerken.",
+        Action::AskTrash(node),
+    );
+}
+
+/// Asks before something is moved to the trash.
+fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let Some(trash) = &state.trash else {
+        return;
+    };
+    let checked = match &trash.step {
+        TrashStep::Checking => None,
+        TrashStep::Asking(checked) => Some(checked),
+        // The toolbar shows it, so that the window stays usable.
+        TrashStep::Moving => return,
+    };
+    let (tree, node) = (&view.scan.tree, trash.target.node);
+    let modal = egui::Modal::new(egui::Id::unique("trash")).show(ui.ctx(), |ui| {
+        ui.set_width(480.0);
+        ui.heading("In den Papierkorb verschieben?");
+        ui.add_space(6.0);
+        let path = format::name(tree.path(node).as_os_str());
+        ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+            let path = RichText::new(path).strong();
+            ui.add(egui::Label::new(path).wrap_mode(egui::TextWrapMode::Wrap));
+        });
+        let size = checked.and_then(Checked::file_size);
+        let mut size = format::bytes(size.unwrap_or(tree.size(node)));
+        if tree.kind(node) == Kind::Folder {
+            let files = format::files(tree.files(node).into());
+            size = format!("Ordner mit {files}, {size} beim Scan");
+        }
+        ui.label(size);
+        ui.add_space(6.0);
+        ui.weak("Du kannst es im Papierkorb wiederherstellen, bis du ihn leerst.");
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let cancel = ui.button("Abbrechen");
+            // So that the Enter key never moves anything by accident.
+            if ui.memory(|memory| memory.focused().is_none()) {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                actions.push(Action::CancelTrash);
+            }
+            let text = RichText::new("In den Papierkorb").color(Color32::WHITE);
+            let button = egui::Button::new(text).fill(HOT.gamma_multiply(0.6));
+            if ui.add_enabled(checked.is_some(), button).clicked() {
+                actions.push(Action::ConfirmTrash);
+            }
+            if checked.is_none() {
+                ui.spinner();
+                ui.label("Wird geprüft …");
+            }
+        });
+    });
+    if modal.should_close() {
+        actions.push(Action::CancelTrash);
+    }
+}
+
+fn treemap(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
     let tree = &view.scan.tree;
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
     let fits = |old: &Treemap| {
-        (old.generation, old.folder, old.rect) == (view.generation, view.folder, rect)
+        (old.generation, old.folder, old.changes, old.rect)
+            == (view.generation, view.folder, view.changes, rect)
     };
     let map = match &mut cache.treemap {
         Some(old) if fits(old) => old,
@@ -470,6 +586,17 @@ fn treemap(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action
     if let Some(cell) = selected {
         let frame = Stroke::new(3.0, Color32::WHITE);
         painter.rect_stroke(to_rect(cell.area), 0.0, frame, StrokeKind::Inside);
+    }
+    if response.secondary_clicked() {
+        let cell = response.interact_pointer_pos().and_then(|pos| map.at(pos));
+        cache.menu = cell.map(|cell| (view.generation, cell.node));
+        actions.extend(cell.map(|cell| Action::Select(cell.node)));
+    }
+    if let Some((generation, node)) = cache.menu
+        && generation == view.generation
+        && !tree.removed(node)
+    {
+        response.context_menu(|ui| menu(state, view, node, ui, actions));
     }
     let Some(cell) = response.hover_pos().and_then(|pos| map.at(pos)) else {
         return;
@@ -492,8 +619,8 @@ fn treemap(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action
         ui.label(format::name(tree.path(cell.node).as_os_str()));
         let mut text = format::bytes(tree.size(cell.node));
         if tree.kind(cell.node) == Kind::Folder {
-            let files = format::count(tree.files(cell.node).into());
-            text = format!("{text} in {files} Dateien");
+            let files = format::files(tree.files(cell.node).into());
+            text = format!("{text} in {files}");
         }
         ui.strong(text);
         if tree.unreadable(cell.node) {
@@ -523,6 +650,7 @@ impl Treemap {
         Self {
             generation: view.generation,
             folder: view.folder,
+            changes: view.changes,
             rect,
             cells,
             mesh: Arc::new(mesh),

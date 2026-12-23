@@ -53,6 +53,12 @@ impl Mounts {
     }
 }
 
+/// Every folder where something is mounted.
+pub fn mount_points() -> std::io::Result<Vec<PathBuf>> {
+    let mounts = Mounts::parse(&std::fs::read("/proc/self/mountinfo")?);
+    Ok(mounts.0.into_iter().map(|mount| mount.point).collect())
+}
+
 fn parse_line(line: &[u8]) -> Option<Mount> {
     let text = |field: &[u8]| unescape(field).to_string_lossy().into_owned();
     let mut fields = line.split(|byte| *byte == b' ');

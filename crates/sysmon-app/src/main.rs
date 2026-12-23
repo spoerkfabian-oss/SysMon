@@ -3,12 +3,14 @@
 mod app;
 mod cli;
 mod drives;
+mod files;
 mod format;
 mod headless;
 mod monitor;
 mod picker;
 mod raster;
 mod state;
+mod trash;
 mod ui;
 mod window;
 

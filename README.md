@@ -7,7 +7,8 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with two tabs:
 - **Hardware**: live load and clock of every processor core, memory, disks, temperatures with
   minimum and maximum, fans, power, NVIDIA graphics cards and battery.
 
-SysMon needs no root rights. It only reads; it does not change or delete anything.
+SysMon needs no root rights. It never deletes anything. It changes files only if you move them to the
+trash yourself, and it asks before that.
 The user interface is in German. Packages (`.deb`) follow in phase 4, see `ROADMAP.md`.
 
 ## Use
@@ -16,6 +17,8 @@ The user interface is in German. Packages (`.deb`) follow in phase 4, see `ROADM
 - Click a folder in the list or in the treemap to look inside. "Nach oben" or Backspace goes back.
 - Click the small arrow in front of a folder to open it inside the list. A clicked file is marked in
   the list and in the treemap.
+- Right-click a file or folder to show it in the file manager, copy its path or move it to the trash.
+  The space is free only after you empty the trash.
 - Click "Hardware" for the live values. Yellow means warm, red means hot.
   "Min/Max zurücksetzen" starts the lowest and highest values anew.
 

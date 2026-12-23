@@ -1,7 +1,9 @@
 //! Connects the state with the window, the scanner and the sensors.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::thread;
 use std::time::Duration;
 
 use sysmon_scan::ScanHandle;
@@ -11,6 +13,7 @@ use crate::drives::DriveInfo;
 use crate::picker;
 use crate::state::{Action, Effect, Generation, State};
 use crate::ui::{self, Cache};
+use crate::{files, trash};
 
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -24,6 +27,11 @@ pub(crate) struct App {
     /// The open window for choosing a folder.
     picker: Option<Receiver<Option<PathBuf>>>,
     ctx: egui::Context,
+    /// What short tasks in the background have found out.
+    results: (Sender<Option<Action>>, Receiver<Option<Action>>),
+    /// How many of them are running.
+    jobs: usize,
+    pub(crate) trash_command: Vec<OsString>,
 }
 
 impl App {
@@ -38,6 +46,9 @@ impl App {
             drives: None,
             picker: None,
             ctx: ctx.clone(),
+            results: channel(),
+            jobs: 0,
+            trash_command: trash::command(),
         }
     }
 
@@ -70,8 +81,7 @@ impl App {
     }
 
     pub(crate) fn scan(&mut self, folder: &Path) {
-        let effect = self.state.start_scan(folder.into());
-        self.run(effect);
+        self.act(Action::ScanFolder(folder.into()));
     }
 
     fn run(&mut self, effect: Effect) {
@@ -87,6 +97,51 @@ impl App {
                     self.picker = Some(picker::open(self.ctx.clone()));
                 }
             }
+            Effect::CopyText(text) => self.ctx.copy_text(text),
+            Effect::ShowInFileManager(path, folder) => {
+                self.start_job(move || files::show(&path, folder).err().map(Action::Problem));
+            }
+            Effect::CheckTrash(target, path, folder) => {
+                let home = self.state.home().map(Path::to_path_buf);
+                self.start_job(move || {
+                    let result = trash::check(&path, folder, home.as_deref());
+                    Some(Action::TrashChecked(target, result))
+                });
+            }
+            Effect::MoveToTrash(target, checked) => {
+                let command = self.trash_command.clone();
+                self.start_job(move || {
+                    let outcome = trash::move_there(&checked, &command);
+                    Some(Action::TrashDone(target, outcome))
+                });
+            }
+        }
+    }
+
+    /// Runs something slow in the background.
+    fn start_job(&mut self, job: impl FnOnce() -> Option<Action> + Send + 'static) {
+        self.jobs += 1;
+        let (sender, ctx) = (self.results.0.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            // Nobody listens any more if the program was closed.
+            let _ = sender.send(job());
+            ctx.request_repaint();
+        });
+    }
+
+    fn finish_job(&mut self, news: Option<Action>) {
+        self.jobs -= 1;
+        if let Some(action) = news {
+            self.act(action);
+        }
+    }
+
+    /// Waits for everything in the background except the scan.
+    #[cfg(test)]
+    pub(crate) fn finish_jobs(&mut self) {
+        while self.jobs > 0 {
+            let news = self.results.1.recv().ok().flatten();
+            self.finish_job(news);
         }
     }
 
@@ -94,6 +149,9 @@ impl App {
     pub(crate) fn news(&mut self) {
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
             self.act(Action::Sample(sample));
+        }
+        while let Ok(news) = self.results.1.try_recv() {
+            self.finish_job(news);
         }
         while let Some(drives) = self.drives.as_ref().and_then(|d| d.try_recv().ok()) {
             self.act(Action::Drives(drives));

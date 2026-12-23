@@ -1,0 +1,79 @@
+//! Shows files in the file manager of the system.
+
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Opens the file manager. May take a while. The error is a message for the user.
+pub(crate) fn show(path: &Path, folder: bool) -> Result<(), String> {
+    if path.symlink_metadata().is_err() {
+        return Err("Das gibt es nicht mehr. Scanne den Ordner neu.".into());
+    }
+    // This opens the folder around it and marks the file.
+    let shown = run(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest=org.freedesktop.FileManager1",
+            "--object-path=/org/freedesktop/FileManager1",
+            "--method=org.freedesktop.FileManager1.ShowItems",
+            &format!("['{}']", uri(path)),
+            "",
+        ],
+    );
+    if shown {
+        return Ok(());
+    }
+    // Never open a file itself, because that could start a program.
+    let folder = if folder { Some(path) } else { path.parent() };
+    let opened = folder.is_some_and(|folder| run("xdg-open", &[&uri(folder)]));
+    if opened {
+        Ok(())
+    } else {
+        Err("Der Dateimanager lässt sich nicht öffnen.".into())
+    }
+}
+
+fn run(program: &str, arguments: &[&str]) -> bool {
+    let status = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    status.is_ok_and(|status| status.success())
+}
+
+/// The path as an address. Every unusual byte is written as `%` and two digits, so quotes in a
+/// name are harmless.
+fn uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(byte) {
+            uri.push(char::from(*byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    #[test]
+    fn addresses_have_no_special_characters() {
+        let path = Path::new(OsStr::from_bytes(b"/a b/it's \xff[1]%.txt"));
+        assert_eq!(uri(path), "file:///a%20b/it%27s%20%FF%5B1%5D%25.txt");
+        assert_eq!(uri(Path::new("/ä")), "file:///%C3%A4");
+    }
+
+    #[test]
+    fn a_missing_file_gives_a_message() {
+        assert!(show(Path::new("/no/such/file"), false).is_err());
+    }
+}

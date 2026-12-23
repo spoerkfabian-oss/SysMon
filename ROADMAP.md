@@ -28,7 +28,7 @@ A phase starts only when every box of the phase before it is ticked.
 - [x] Expandable tree list next to the treemap, linked selection
 - [x] Folder picker
 - [x] List of drives
-- [ ] Right click: open in file manager, copy path, move to trash (only after a confirmation)
+- [x] Right click: open in file manager, copy path, move to trash (only after a confirmation)
 - [ ] Filter by file type: videos, disk images, caches, Rust `target/` folders and more
 - [ ] Hints for unusually large folders
 - [ ] Speed measured on a folder with one million files

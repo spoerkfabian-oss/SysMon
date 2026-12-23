@@ -42,6 +42,12 @@ pub(crate) fn count(number: u64) -> String {
     text
 }
 
+/// A number of files, for example `1 Datei`.
+pub(crate) fn files(number: u64) -> String {
+    let word = if number == 1 { "Datei" } else { "Dateien" };
+    format!("{} {word}", count(number))
+}
+
 /// A value with its unit, or a dash.
 pub(crate) fn optional(value: Option<impl Into<f64>>, digits: usize, unit: &str) -> String {
     value.map_or(MISSING.into(), |value| {
@@ -92,6 +98,7 @@ mod tests {
     fn numbers_in_german() {
         assert_eq!(count(1_234_567), "1.234.567");
         assert_eq!(count(999), "999");
+        assert_eq!((files(1), files(2)), ("1 Datei".into(), "2 Dateien".into()));
         assert_eq!(optional(Some(3.25f32), 2, "W"), "3,25 W");
         assert_eq!(optional(None::<f32>, 2, "W"), MISSING);
         assert_eq!(sensor(SensorKind::Fan, 1210.0), "1210 U/min");
