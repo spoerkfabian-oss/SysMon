@@ -13,7 +13,16 @@ jobs:
         os: [ubuntu-22.04, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      # This repository uses SHA-256 commit ids, which actions/checkout@v4 cannot fetch.
+      # A normal clone recognises them by itself.
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" clone --no-checkout \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git checkout --detach "$GITHUB_SHA"
       # Installs the version pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       # The window libraries take minutes to build; keep them between runs.

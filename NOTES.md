@@ -16,6 +16,8 @@
 - 2026-12-23: The scanner stays on one file system, so `/proc`, network and USB drives are not
   counted when `/` is scanned. Each drive can be scanned on its own.
 - 2026-12-23: NVIDIA laptop cards that sleep are not asked for values, because that wakes them up.
+- 2026-12-23: The repository uses Git's SHA-256 format. `actions/checkout@v4` fails with it, so the
+  workflow clones with plain `git`.
 
 ## Open questions for the owner
 - Licence: none chosen yet. Needed before the first public package (phase 4).
