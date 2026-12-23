@@ -584,6 +584,12 @@ fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Actio
         }
         ui.label(size);
         ui.add_space(6.0);
+        if tree.unreadable_inside(node) > 0 {
+            ui.colored_label(
+                WARM,
+                "Nicht alles darin war lesbar. Es kann viel mehr sein, als hier steht.",
+            );
+        }
         if tree.kind(node) == Kind::Folder && view.filter.is_some() {
             ui.colored_label(
                 WARM,

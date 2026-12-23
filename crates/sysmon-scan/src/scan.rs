@@ -75,6 +75,7 @@ impl ScanResult {
         let progress = &mut self.progress;
         progress.files = progress.files.saturating_sub(gone.files);
         progress.folders = progress.folders.saturating_sub(gone.folders);
+        progress.unreadable = progress.unreadable.saturating_sub(gone.unreadable);
         self.hints = hints::find(&self.tree);
         true
     }
@@ -250,12 +251,12 @@ impl Scan<'_> {
             Ok(content) => content,
             Err(error) => {
                 if self.counters.failed(&error) {
-                    lock(&self.tree).set_unreadable(node);
+                    lock(&self.tree).set_unreadable(node, 1);
                 }
                 return;
             }
         };
-        let mut complete = true;
+        let mut unreadable = 0;
         let mut entries = Vec::new();
         // Positions in `entries` with what must happen next.
         let mut folders = Vec::new();
@@ -268,7 +269,7 @@ impl Scan<'_> {
             let (entry, next) = match read {
                 Ok(read) => read,
                 Err(error) => {
-                    complete &= !self.counters.failed(&error);
+                    unreadable += u32::from(self.counters.failed(&error));
                     continue;
                 }
             };
@@ -291,9 +292,7 @@ impl Scan<'_> {
             .collect();
         let added = {
             let mut tree = lock(&self.tree);
-            if !complete {
-                tree.set_unreadable(node);
-            }
+            tree.set_unreadable(node, unreadable);
             tree.add_children(node, entries)
         };
         let Some(added) = added else {
@@ -561,14 +560,20 @@ mod tests {
             mkdirat(&folder, &name, Mode::RWXU).unwrap();
             folder = openat(&folder, &name, OFlags::DIRECTORY, Mode::empty()).unwrap();
         }
-        let ScanResult { tree, progress, .. } = scan(dir.path(), &Mounts::default());
-        assert_eq!(progress.unreadable, 1);
+        let mut result = scan(dir.path(), &Mounts::default());
+        assert_eq!(result.progress.unreadable, 1);
+        let tree = &result.tree;
+        assert_eq!(tree.unreadable_inside(Tree::ROOT), 1);
         let mut node = Tree::ROOT;
         while let Some(child) = tree.children(node).first() {
             assert!(!tree.unreadable(node));
             node = *child;
         }
         assert!(tree.unreadable(node));
+        let top = tree.children(Tree::ROOT)[0];
+        assert!(result.remove(top));
+        assert_eq!(result.progress.unreadable, 0);
+        assert_eq!(result.tree.unreadable_inside(Tree::ROOT), 0);
     }
 
     #[test]

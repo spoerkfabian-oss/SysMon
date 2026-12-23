@@ -55,9 +55,7 @@ pub fn drives(mountinfo: &[u8]) -> Vec<Drive> {
     for mount in mounts.visible().filter(known) {
         // The same drive can be mounted at several places. Parts of a btrfs drive are different
         // content, though.
-        let same = |other: &&mut &Mount| {
-            other.device == mount.device && (mount.kind != "btrfs" || other.root == mount.root)
-        };
+        let same = |other: &&mut &Mount| other.device == mount.device && other.part == mount.part;
         match found.iter_mut().find(same) {
             Some(other) if rank(mount) < rank(other) => *other = mount,
             Some(_) => {}
@@ -75,7 +73,7 @@ pub fn drives(mountinfo: &[u8]) -> Vec<Drive> {
 
 /// Which of several places of the same drive to show; the lowest wins.
 fn rank(mount: &Mount) -> (bool, bool, usize) {
-    let whole = mount.root == Path::new("/");
+    let whole = mount.root == mount.part;
     let depth = mount.point.components().count();
     (mount.point != Path::new("/"), !whole, depth)
 }
@@ -131,6 +129,15 @@ mod tests {
     fn parts_of_a_btrfs_drive_stay_apart() {
         let text = b"30 1 0:30 /@ / rw - btrfs /dev/sda2 rw
 31 30 0:30 /@home /home rw - btrfs /dev/sda2 rw";
+        assert_eq!(points(text), ["/", "/home"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn a_folder_of_a_btrfs_drive_shown_elsewhere_is_no_drive() {
+        let text = b"30 1 0:30 /@ / rw - btrfs /dev/sda2 rw,subvolid=256,subvol=/@
+31 30 0:30 /@home /home rw - btrfs /dev/sda2 rw,subvolid=257,subvol=/@home
+32 30 0:30 /@/usr/share/hunspell /var/snap/x rw - btrfs /dev/sda2 rw,subvolid=256,subvol=/@
+33 30 0:30 /@home/me/docs /a rw - btrfs /dev/sda2 rw,subvolid=257,subvol=/@home";
         assert_eq!(points(text), ["/", "/home"].map(PathBuf::from));
     }
 

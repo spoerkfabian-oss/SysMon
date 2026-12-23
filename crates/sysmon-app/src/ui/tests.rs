@@ -471,3 +471,23 @@ fn a_hint_opens_its_folder() {
     assert_eq!(shown(&program), "films");
     assert!(program.button("old/").is_some(), "the filter is off");
 }
+
+/// Tests may run as root, who can read everything. But nobody can open a path that is longer than
+/// the system allows, so this puts one long path into another one.
+#[test]
+fn the_trash_question_warns_about_unreadable_content() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), folder());
+    let long: std::path::PathBuf = std::iter::repeat_n("x".repeat(200), 12).collect();
+    let (first, second) = (dir.path().join("deep"), dir.path().join("more"));
+    fs::create_dir_all(first.join(&long)).unwrap();
+    fs::create_dir_all(second.join(&long)).unwrap();
+    fs::rename(&second, first.join(&long).join("more")).unwrap();
+    let mut program = scanned(&dir);
+    set_trash(&mut program, &home, "exit 1");
+    let warning = "Nicht alles darin war lesbar";
+    ask_for_trash(&mut program, "deep/");
+    assert!(shows(&program, warning), "{:?}", program.texts());
+    click(&mut program, "Abbrechen");
+    ask_for_trash(&mut program, "films/");
+    assert!(!shows(&program, warning));
+}

@@ -170,8 +170,11 @@ pub(crate) fn move_there(checked: &Checked, command: &[OsString]) -> Outcome {
         }
         Err(error) => return Outcome::Failed(error.to_string()),
     };
-    // Only believe it if the file is really gone.
-    let gone = identity(path) == Err(Refusal::Missing);
+    // Only believe it if the file is really gone. A program may have made a new one at once.
+    let gone = match identity(path) {
+        Ok(now) => (now.device, now.inode) != (checked.identity.device, checked.identity.inode),
+        Err(refusal) => refusal == Refusal::Missing,
+    };
     if output.status.success() && gone {
         Outcome::Moved
     } else {
@@ -249,6 +252,16 @@ mod tests {
         let script = format!("mv -- \"$1\" '{}'", base.join("trashed").display());
         assert_eq!(move_there(&checked, &shell(&script)), Outcome::Moved);
         assert!(base.join("trashed").exists() && home.join("docs/file").exists());
+    }
+
+    #[test]
+    fn a_folder_that_comes_back_at_once_was_still_moved() {
+        let (_dir, base) = home();
+        let home = base.join("home");
+        let checked = check(&home.join("docs"), true, Some(&home)).unwrap();
+        let script = format!("mv \"$1\" '{}' && mkdir \"$1\"", base.join("t").display());
+        assert_eq!(move_there(&checked, &shell(&script)), Outcome::Moved);
+        assert!(base.join("t/file").exists());
     }
 
     /// Leaves an empty file in the trash of the user who runs it.

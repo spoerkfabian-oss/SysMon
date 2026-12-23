@@ -17,6 +17,8 @@ pub(crate) struct Mount {
     /// The folder of the file system that is visible at `point`, normally `/`.
     pub(crate) root: PathBuf,
     pub(crate) point: PathBuf,
+    /// The part of the drive that `root` belongs to: a subvolume on btrfs, else `/`.
+    pub(crate) part: PathBuf,
     pub(crate) kind: String,
     pub(crate) source: String,
 }
@@ -67,12 +69,22 @@ fn parse_line(line: &[u8]) -> Option<Mount> {
     let point = unescape(fields.next()?);
     // A varying number of optional fields ends with a single "-".
     let mut after = fields.skip_while(|field| *field != b"-").skip(1);
+    let kind = text(after.next()?);
+    let source = after.next().map(text).unwrap_or_default();
+    let part = if kind == "btrfs" {
+        let mut options = after.next().unwrap_or_default().split(|byte| *byte == b',');
+        let subvolume = options.find_map(|option| option.strip_prefix(b"subvol="));
+        subvolume.map_or_else(|| root.clone(), unescape)
+    } else {
+        "/".into()
+    };
     Some(Mount {
         device,
         root,
         point,
-        kind: text(after.next()?),
-        source: after.next().map(text).unwrap_or_default(),
+        part,
+        kind,
+        source,
     })
 }
 

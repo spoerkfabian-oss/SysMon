@@ -61,7 +61,10 @@ struct Node {
     kind: Kind,
     category: Category,
     special: Option<Special>,
+    /// Something directly in it could not be read.
     unreadable: bool,
+    /// How many things could not be read, summed up like `size`.
+    problems: u32,
     removed: bool,
     /// First only the node itself, after `finish` with everything in it.
     size: u64,
@@ -93,6 +96,7 @@ pub struct Tree {
 pub(crate) struct Removed {
     pub(crate) files: u64,
     pub(crate) folders: u64,
+    pub(crate) unreadable: u64,
 }
 
 impl Tree {
@@ -110,6 +114,7 @@ impl Tree {
             category: Category::Other,
             special: None,
             unreadable: false,
+            problems: 0,
             removed: false,
             size,
             files: 0,
@@ -144,6 +149,7 @@ impl Tree {
             category: entry.category,
             special: None,
             unreadable: false,
+            problems: 0,
             removed: false,
             size: entry.size,
             files: u32::from(matches!(entry.kind, Kind::File | Kind::Other)),
@@ -159,10 +165,11 @@ impl Tree {
         self.links.push(names);
     }
 
-    /// Remembers that something in this folder could not be read.
-    pub(crate) fn set_unreadable(&mut self, id: NodeId) {
+    /// Remembers how many things directly in this folder could not be read.
+    pub(crate) fn set_unreadable(&mut self, id: NodeId, problems: u32) {
         if let Some(node) = self.nodes.get_mut(id.0 as usize) {
-            node.unreadable = true;
+            node.unreadable = problems > 0;
+            node.problems = problems;
         }
     }
 
@@ -171,20 +178,26 @@ impl Tree {
         for i in (1..self.nodes.len()).rev() {
             let node = &self.nodes[i];
             let (parent, size, files) = (node.parent, node.size, node.files);
+            let problems = node.problems;
             let parent = &mut self.nodes[parent as usize];
             parent.size = parent.size.saturating_add(size);
             parent.files = parent.files.saturating_add(files);
+            parent.problems = parent.problems.saturating_add(problems);
         }
         self.nodes.shrink_to_fit();
-        self.find_special_folders();
         let nodes = &self.nodes;
         self.sorted = (0..nodes.len() as u32).map(NodeId).collect();
         for folder in nodes.iter().filter(|node| node.children > 1) {
             sort(nodes, &mut self.sorted[folder.range()]);
         }
+        self.find_special_folders();
     }
 
+    /// Marks all special folders anew. Needs the sorted children.
     fn find_special_folders(&mut self) {
+        // The name of the root is its whole path.
+        let root = self.path.file_name().and_then(Special::of);
+        self.nodes[0].special = root;
         for i in 1..self.nodes.len() {
             let node = &self.nodes[i];
             let parent = node.parent as usize;
@@ -195,7 +208,7 @@ impl Tree {
                     self.nodes[i].special = special;
                 }
                 // Programs put this file into folders that need no backup.
-                Kind::File if *node.name == *"CACHEDIR.TAG" => {
+                Kind::File if !node.removed && *node.name == *"CACHEDIR.TAG" => {
                     self.nodes[parent].special.get_or_insert(Special::Cache);
                 }
                 _ => {}
@@ -205,19 +218,19 @@ impl Tree {
         for i in 1..self.nodes.len() {
             let node = &self.nodes[i];
             let parent = node.parent as usize;
-            if node.kind != Kind::File {
+            if node.kind != Kind::File || node.removed {
                 continue;
             }
             if *node.name == *".rustc_info.json" {
                 self.nodes[parent].special = Some(Special::RustTarget);
             } else if *node.name == *"Cargo.toml" {
-                let mut around = self.nodes[parent].range();
-                let target = around.find(|sibling| {
-                    let sibling = &self.nodes[*sibling];
+                let around = &self.sorted[self.nodes[parent].range()];
+                let target = around.iter().find(|sibling| {
+                    let sibling = self.node(**sibling);
                     sibling.kind == Kind::Folder && *sibling.name == *"target"
                 });
-                if let Some(target) = target {
-                    self.nodes[target].special = Some(Special::RustTarget);
+                if let Some(target) = target.copied() {
+                    self.nodes[target.0 as usize].special = Some(Special::RustTarget);
                 }
             }
         }
@@ -233,6 +246,7 @@ impl Tree {
         let mut gone = Removed {
             files: self.files(id).into(),
             folders: 0,
+            unreadable: self.unreadable_inside(id).into(),
         };
         let mut open = vec![id];
         while let Some(id) = open.pop() {
@@ -243,6 +257,7 @@ impl Tree {
         self.move_links_out_of(id);
 
         let (size, files) = (self.size(id), self.files(id));
+        let problems = self.unreadable_inside(id);
         let range = self.node(parent).range();
         let place = self.sorted[range.clone()].iter().position(|c| *c == id)?;
         // The last place no longer belongs to the folder.
@@ -252,7 +267,9 @@ impl Tree {
         self.change_sizes_around(id, |node| {
             node.size = node.size.saturating_sub(size);
             node.files = node.files.saturating_sub(files);
+            node.problems = node.problems.saturating_sub(problems);
         });
+        self.find_special_folders();
         Some(gone)
     }
 
@@ -358,6 +375,11 @@ impl Tree {
     /// Whether something directly in this folder could not be read, so that its size is too small.
     pub fn unreadable(&self, id: NodeId) -> bool {
         self.node(id).unreadable
+    }
+
+    /// How many things in this folder and the folders in it could not be read.
+    pub fn unreadable_inside(&self, id: NodeId) -> u32 {
+        self.node(id).problems
     }
 
     /// Bytes on the disk, for a folder with everything in it.
@@ -507,5 +529,24 @@ mod tests {
             tree.path(id(added.start)),
             PathBuf::from("/data").join(name)
         );
+    }
+
+    #[test]
+    fn special_folders_are_marked_like_in_a_new_scan() {
+        let mut tree = Tree::new("/home/me/.cache".into(), 0);
+        let top = vec![
+            entry("Cargo.toml", Kind::File, 1),
+            entry("target", Kind::Folder, 0),
+            entry("other", Kind::File, 1),
+        ];
+        let top = tree.add_children(Tree::ROOT, top).unwrap();
+        tree.finish();
+        let (toml, target, other) = (id(top.start), id(top.start + 1), id(top.start + 2));
+        assert_eq!(tree.special(Tree::ROOT), Some(Special::Cache));
+        assert_eq!(tree.special(target), Some(Special::RustTarget));
+        tree.remove(other).unwrap();
+        assert_eq!(tree.special(target), Some(Special::RustTarget));
+        tree.remove(toml).unwrap();
+        assert_eq!(tree.special(target), None);
     }
 }
