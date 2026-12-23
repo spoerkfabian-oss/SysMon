@@ -1,0 +1,297 @@
+//! Everything the window shows, and the only place that changes it.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use sysmon_scan::{Kind, NodeId, Progress, ScanError, ScanResult, Tree};
+use sysmon_sensors::{Sensor, SensorId, SensorKind, Snapshot};
+
+/// The two pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Disk,
+    Hardware,
+}
+
+/// Counts the scans, so that a late answer of an old one is recognised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Generation(u64);
+
+/// Something that happened: a click or news from the background.
+pub(crate) enum Action {
+    SelectTab(Tab),
+    SetPath(String),
+    /// Scans the folder in the path field.
+    StartScan,
+    CancelScan,
+    ScanProgress(Progress),
+    ScanFinished(Generation, Result<ScanResult, ScanError>),
+    /// Shows the content of this folder.
+    ZoomTo(NodeId),
+    ZoomUp,
+    CloseMessage,
+    Sample(Snapshot),
+}
+
+/// What the program must do after an action.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Effect {
+    StartScan(Generation, PathBuf),
+    CancelScan,
+}
+
+/// A finished scan and which part of it is shown.
+pub(crate) struct View {
+    pub(crate) generation: Generation,
+    pub(crate) scan: ScanResult,
+    pub(crate) folder: NodeId,
+}
+
+/// The lowest and the highest value since the start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Range {
+    pub(crate) min: f64,
+    pub(crate) max: f64,
+}
+
+pub(crate) struct State {
+    pub(crate) tab: Tab,
+    pub(crate) path: String,
+    /// The running scan.
+    pub(crate) scanning: Option<Progress>,
+    pub(crate) view: Option<View>,
+    pub(crate) message: Option<String>,
+    pub(crate) snapshot: Option<Snapshot>,
+    ranges: HashMap<SensorId, Range>,
+    generation: Generation,
+    home: Option<PathBuf>,
+}
+
+impl State {
+    pub(crate) fn new(home: Option<PathBuf>) -> Self {
+        let path = home.as_deref().unwrap_or(Path::new("/"));
+        Self {
+            tab: Tab::Disk,
+            path: path.to_string_lossy().into_owned(),
+            scanning: None,
+            view: None,
+            message: None,
+            snapshot: None,
+            ranges: HashMap::new(),
+            generation: Generation::default(),
+            home,
+        }
+    }
+
+    /// Changes the state. Returns what must be done outside of it.
+    pub(crate) fn apply(&mut self, action: Action) -> Option<Effect> {
+        match action {
+            Action::SelectTab(tab) => self.tab = tab,
+            Action::SetPath(path) => self.path = path,
+            Action::StartScan => {
+                let path = self.typed_path();
+                return Some(self.start_scan(path));
+            }
+            Action::CancelScan => {
+                self.scanning = None;
+                // An answer that is already on its way is out of date now.
+                self.generation.0 += 1;
+                return Some(Effect::CancelScan);
+            }
+            Action::ScanProgress(progress) => {
+                if let Some(scanning) = &mut self.scanning {
+                    *scanning = progress;
+                }
+            }
+            Action::ScanFinished(generation, result) if generation == self.generation => {
+                self.scanning = None;
+                match result {
+                    Ok(scan) => {
+                        self.view = Some(View {
+                            generation,
+                            scan,
+                            folder: Tree::ROOT,
+                        });
+                    }
+                    Err(ScanError::Cancelled) => {}
+                    Err(error) => self.message = Some(explain(&error)),
+                }
+            }
+            Action::ScanFinished(..) => {}
+            Action::ZoomTo(folder) => {
+                if let Some(view) = &mut self.view
+                    && view.scan.tree.kind(folder) == Kind::Folder
+                {
+                    view.folder = folder;
+                }
+            }
+            Action::ZoomUp => {
+                if let Some(view) = &mut self.view
+                    && let Some(parent) = view.scan.tree.parent(view.folder)
+                {
+                    view.folder = parent;
+                }
+            }
+            Action::CloseMessage => self.message = None,
+            Action::Sample(snapshot) => {
+                for sensor in &snapshot.sensors {
+                    let value = sensor.value;
+                    let first = Range {
+                        min: value,
+                        max: value,
+                    };
+                    let range = self.ranges.entry(sensor.id.clone()).or_insert(first);
+                    range.min = range.min.min(value);
+                    range.max = range.max.max(value);
+                }
+                self.snapshot = Some(snapshot);
+            }
+        }
+        None
+    }
+
+    /// Starts a scan of exactly this folder, whose name may not be valid text.
+    pub(crate) fn start_scan(&mut self, path: PathBuf) -> Effect {
+        self.path = path.to_string_lossy().into_owned();
+        self.generation.0 += 1;
+        self.scanning = Some(Progress::default());
+        self.message = None;
+        Effect::StartScan(self.generation, path)
+    }
+
+    /// `~` means the home folder, as everywhere on Linux.
+    fn typed_path(&self) -> PathBuf {
+        let path = Path::new(self.path.trim());
+        match (path.strip_prefix("~"), &self.home) {
+            (Ok(rest), Some(home)) => home.join(rest),
+            _ => path.to_path_buf(),
+        }
+    }
+
+    pub(crate) fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    pub(crate) fn range(&self, sensor: &Sensor) -> Range {
+        let now = Range {
+            min: sensor.value,
+            max: sensor.value,
+        };
+        self.ranges.get(&sensor.id).copied().unwrap_or(now)
+    }
+}
+
+fn explain(error: &ScanError) -> String {
+    match error {
+        ScanError::Root { path, .. } => format!(
+            "Der Ordner „{}“ lässt sich nicht öffnen. Prüfe, ob er richtig geschrieben ist \
+             und ob du ihn öffnen darfst.",
+            crate::format::name(path.as_os_str())
+        ),
+        ScanError::TooManyFiles => {
+            "Das sind zu viele Dateien. Wähle einen kleineren Ordner.".into()
+        }
+        ScanError::Cancelled => "Der Scan wurde abgebrochen.".into(),
+        ScanError::Broken => "Der Scan ist fehlgeschlagen. Bitte versuche es noch einmal.".into(),
+    }
+}
+
+/// How urgent a temperature is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Heat {
+    Normal,
+    Warm,
+    Hot,
+}
+
+/// Compares with the limits of the maker. Without them, usual values for computer parts apply.
+pub(crate) fn heat(value: f64, high: Option<f64>, critical: Option<f64>) -> Heat {
+    const HOT: f64 = 90.0;
+    /// So many degrees before "hot" it is "warm".
+    const MARGIN: f64 = 15.0;
+    let hot = match (high, critical) {
+        (Some(high), Some(critical)) => high.min(critical),
+        (Some(limit), None) | (None, Some(limit)) => limit,
+        (None, None) => HOT,
+    };
+    if value >= hot {
+        Heat::Hot
+    } else if value >= hot - MARGIN {
+        Heat::Warm
+    } else {
+        Heat::Normal
+    }
+}
+
+/// The urgency of a sensor. Only temperatures can be hot.
+pub(crate) fn sensor_heat(sensor: &Sensor) -> Heat {
+    match sensor.kind {
+        SensorKind::Temperature => heat(sensor.value, sensor.high, sensor.critical),
+        _ => Heat::Normal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan(folder: &Path) -> Result<ScanResult, ScanError> {
+        sysmon_scan::start(folder.into()).wait()
+    }
+
+    #[test]
+    fn late_answers_of_old_scans_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new(None);
+        let Some(Effect::StartScan(old, _)) = state.apply(Action::StartScan) else {
+            panic!("no scan");
+        };
+        assert_eq!(state.apply(Action::CancelScan), Some(Effect::CancelScan));
+        assert!(state.scanning.is_none());
+        state.apply(Action::ScanFinished(old, scan(dir.path())));
+        assert!(state.view.is_none());
+
+        let Some(Effect::StartScan(new, _)) = state.apply(Action::StartScan) else {
+            panic!("no scan");
+        };
+        state.apply(Action::ScanFinished(old, scan(dir.path())));
+        assert!(state.scanning.is_some());
+        state.apply(Action::ScanFinished(new, scan(dir.path())));
+        assert!(state.scanning.is_none() && state.view.is_some());
+    }
+
+    #[test]
+    fn a_failed_scan_keeps_the_old_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new(None);
+        state.apply(Action::StartScan);
+        state.apply(Action::ScanFinished(state.generation, scan(dir.path())));
+        state.apply(Action::StartScan);
+        let missing = scan(&dir.path().join("missing"));
+        state.apply(Action::ScanFinished(state.generation, missing));
+        assert!(state.message.as_ref().unwrap().contains("missing"));
+        assert!(state.view.is_some());
+    }
+
+    #[test]
+    fn a_tilde_is_the_home_folder() {
+        let mut state = State::new(Some("/home/me".into()));
+        for (typed, path) in [("~", "/home/me"), (" ~/a ", "/home/me/a"), ("/~", "/~")] {
+            state.apply(Action::SetPath(typed.into()));
+            let effect = state.apply(Action::StartScan);
+            let Some(Effect::StartScan(_, started)) = effect else {
+                panic!("no scan");
+            };
+            assert_eq!(started, Path::new(path));
+        }
+    }
+
+    #[test]
+    fn heat_uses_the_limits_of_the_sensor() {
+        assert_eq!(heat(60.0, None, None), Heat::Normal);
+        assert_eq!(heat(75.0, None, None), Heat::Warm);
+        assert_eq!(heat(90.0, None, None), Heat::Hot);
+        assert_eq!(heat(82.0, Some(82.0), Some(100.0)), Heat::Hot);
+        assert_eq!(heat(70.0, None, Some(84.0)), Heat::Warm);
+    }
+}

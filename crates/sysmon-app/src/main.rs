@@ -1,0 +1,23 @@
+//! SysMon: disk space and hardware monitor for Linux.
+
+mod app;
+mod cli;
+mod format;
+mod headless;
+mod monitor;
+mod raster;
+mod state;
+mod ui;
+mod window;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match cli::run(std::env::args_os().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Fehler: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

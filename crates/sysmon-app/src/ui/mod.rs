@@ -1,0 +1,56 @@
+//! Draws the window. Reads the state and returns what the user wants; never changes anything.
+
+mod disk;
+mod hardware;
+#[cfg(test)]
+mod tests;
+
+use egui::{Color32, Panel, RichText, Ui};
+
+use crate::state::{Action, Heat, State, Tab};
+
+pub(crate) use disk::Cache;
+
+const ACCENT: Color32 = Color32::from_rgb(64, 150, 255);
+const WARM: Color32 = Color32::from_rgb(245, 180, 60);
+const HOT: Color32 = Color32::from_rgb(245, 85, 75);
+
+/// Sets colours and sizes for the whole window.
+pub(crate) fn set_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.6);
+    });
+}
+
+/// Draws one frame and returns the actions of the user.
+pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action> {
+    let mut actions = Vec::new();
+    Panel::top("tabs").show(ui, |ui| {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (tab, text) in [(Tab::Disk, "Speicherplatz"), (Tab::Hardware, "Hardware")] {
+                let text = RichText::new(text).size(16.0);
+                if ui.selectable_label(state.tab == tab, text).clicked() {
+                    actions.push(Action::SelectTab(tab));
+                }
+            }
+        });
+        ui.add_space(4.0);
+    });
+    match state.tab {
+        Tab::Disk => disk::show(state, cache, ui, &mut actions),
+        Tab::Hardware => hardware::show(state, ui),
+    }
+    actions
+}
+
+fn heat_color(heat: Heat, ui: &Ui) -> Color32 {
+    match heat {
+        Heat::Normal => ui.visuals().text_color(),
+        Heat::Warm => WARM,
+        Heat::Hot => HOT,
+    }
+}

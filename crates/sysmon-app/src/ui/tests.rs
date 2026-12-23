@@ -1,0 +1,147 @@
+use std::fs;
+
+use egui::{Key, vec2};
+use sysmon_scan::{Kind, Tree};
+use sysmon_sensors::{Core, Cpu, Gpu, Memory, Snapshot};
+use tempfile::TempDir;
+
+use crate::headless::Headless;
+use crate::state::{Action, Tab};
+
+fn program() -> Headless {
+    Headless::new(vec2(1200.0, 700.0), 1.0)
+}
+
+fn click(program: &mut Headless, label: &str) {
+    let button = program.button(label);
+    program.click(button.unwrap_or_else(|| panic!("no button {label}")));
+}
+
+fn shows(program: &Headless, part: &str) -> bool {
+    program.texts().iter().any(|text| text.contains(part))
+}
+
+fn folder() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("films/old")).unwrap();
+    fs::write(dir.path().join("films/old/a.mkv"), vec![1; 3_000_000]).unwrap();
+    fs::write(dir.path().join("notes.txt"), vec![1; 500_000]).unwrap();
+    dir
+}
+
+fn scanned(dir: &TempDir) -> Headless {
+    let mut program = program();
+    let path = dir.path().to_string_lossy().into_owned();
+    program.app.act(Action::SetPath(path));
+    click_scan(&mut program);
+    program.wait();
+    program
+}
+
+fn click_scan(program: &mut Headless) {
+    program.frame(Vec::new());
+    click(program, "Scannen");
+}
+
+fn shown(program: &Headless) -> String {
+    let view = program.app.state.view.as_ref().unwrap();
+    let path = view.scan.tree.path(view.folder);
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+#[test]
+fn scan_shows_the_biggest_first_and_list_clicks_zoom() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    let height = |name: &str| program.text(name).unwrap().y;
+    assert!(height("films/") < height("notes.txt"));
+    click(&mut program, "films/");
+    assert_eq!(shown(&program), "films");
+    click(&mut program, "old/");
+    assert_eq!(shown(&program), "old");
+    click(&mut program, "Nach oben");
+    assert_eq!(shown(&program), "films");
+    program.key(Key::Backspace);
+    program.key(Key::Backspace);
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.folder, Tree::ROOT);
+}
+
+#[test]
+fn a_click_on_a_file_in_the_treemap_opens_its_folder() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    // The film takes up most of the picture, which is right of the list.
+    program.click(egui::pos2(650.0, 400.0));
+    assert_eq!(shown(&program), "old");
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.scan.tree.kind(view.folder), Kind::Folder);
+}
+
+#[test]
+fn cancel_stops_the_scan_at_once() {
+    let mut program = program();
+    program.app.state.start_scan("/".into());
+    program.frame(Vec::new());
+    program.frame(Vec::new());
+    click(&mut program, "Abbrechen");
+    assert!(program.app.state.scanning.is_none());
+    assert!(program.button("Scannen").is_some());
+}
+
+#[test]
+fn a_wrong_folder_gives_a_message_that_can_be_closed() {
+    let dir = folder();
+    let mut program = program();
+    program.app.scan(&dir.path().join("missing"));
+    program.wait();
+    assert!(shows(&program, "lässt sich nicht öffnen"));
+    click(&mut program, "Meldung schließen");
+    assert!(!shows(&program, "lässt sich nicht öffnen"));
+}
+
+#[test]
+fn the_hardware_tab_shows_values_and_a_dash_for_missing_ones() {
+    let mut program = program();
+    click(&mut program, "Hardware");
+    assert_eq!(program.app.state.tab, Tab::Hardware);
+    let gpu = Gpu {
+        name: "GTX 1070 Ti".into(),
+        temperature: Some(61.0),
+        ..Gpu::default()
+    };
+    program.app.act(Action::Sample(Snapshot {
+        cpu: Cpu {
+            name: Some("Test CPU".into()),
+            load: Some(42.0),
+            cores: vec![Core {
+                number: 3,
+                load: None,
+                mhz: Some(3700.0),
+            }],
+        },
+        memory: Some(Memory {
+            total: 8 << 30,
+            available: 6 << 30,
+            swap_total: 0,
+            swap_free: 0,
+        }),
+        gpus: vec![gpu],
+        ..Snapshot::default()
+    }));
+    program.wait();
+    for part in [
+        "Test CPU",
+        "42 %",
+        "Kern 3: –, 3700 MHz",
+        "2,0 GB von 8,0 GB",
+        "Kein Swap",
+        "Temperatur 61 °C",
+        "Leistung –",
+        "keine Temperaturen",
+    ] {
+        assert!(shows(&program, part), "{part}: {:?}", program.texts());
+    }
+    click(&mut program, "Speicherplatz");
+    assert_eq!(program.app.state.tab, Tab::Disk);
+}
