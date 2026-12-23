@@ -6,6 +6,8 @@
   day with Windows, overlay, terminal view and web dashboard.
 - 2026-12-23: Packages are `.deb` and `.tar.gz`, with a self-updater as in the guide, section 7.
 - 2026-12-23: Answers in German, code and docs in English.
+- 2026-12-23: Licence MIT.
+- 2026-12-23: Phase 2 comes from another session. From now on only one session works on SysMon.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
@@ -42,7 +44,7 @@
   whose own files reach 1 GB and 5 % of the scan. It never says that something can be deleted.
 
 ## Open questions for the owner
-- Licence: none chosen yet. Needed before the first public package (phase 4).
+- None.
 
 ## Phase log
 - 2026-12-23, phase 0: workspace, docs, agents, CI.

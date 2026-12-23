@@ -38,3 +38,6 @@ cargo run --release
   (or `--tab hardware`; `--help` shows all options). It never overwrites a file.
 - Speed and memory: `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
 - Structure: `ARCHITECTURE.md`. Plan: `ROADMAP.md`. Decisions: `NOTES.md`.
+
+## Licence
+MIT, see `LICENSE`.
