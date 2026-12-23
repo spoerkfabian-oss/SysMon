@@ -538,6 +538,20 @@ fn busy_computer(second: u32) -> Snapshot {
 }
 
 #[test]
+fn one_of_two_batteries_is_not_the_whole_computer() {
+    let mut program = program();
+    click(&mut program, "Hardware");
+    let mut snapshot = busy_computer(1);
+    let mut second = snapshot.batteries[0].clone();
+    second.name = "BAT1".into();
+    snapshot.batteries.push(second);
+    program.app.act(Action::Sample(snapshot));
+    program.wait();
+    assert!(shows(&program, "Liefert gerade 18,0 W"));
+    assert!(!shows(&program, "Verbrauch des Computers"));
+}
+
+#[test]
 fn graphs_show_their_highest_value_and_the_network() {
     let mut program = program();
     click(&mut program, "Hardware");

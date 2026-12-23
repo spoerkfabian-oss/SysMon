@@ -21,6 +21,11 @@ pub(crate) struct Gpus {
 }
 
 impl Gpus {
+    /// After this, the next sample has no power that is calculated from energy.
+    pub(crate) fn forget_energy(&mut self) {
+        self.energy.clear();
+    }
+
     /// `sensors` are the values of this sample, so that nothing is read twice.
     pub(crate) fn read(
         &mut self,
@@ -266,6 +271,10 @@ mod tests {
         fake.write("hwmon/hwmon4/energy2_input", "105000000\n");
         let fourth = reader.sample(Duration::from_secs(5)).gpus[0].power;
         assert_eq!((third, fourth), (None, Some(10.0)));
+        // An hour of standby.
+        fake.write("hwmon/hwmon4/energy2_input", "115000000\n");
+        let fifth = reader.sample(Duration::from_secs(3605)).gpus[0].power;
+        assert_eq!(fifth, None);
     }
 
     #[test]

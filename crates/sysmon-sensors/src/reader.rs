@@ -40,6 +40,9 @@ struct Counters {
     networks: HashMap<String, NetCounters>,
 }
 
+/// After a longer pause the computer was in standby. An average over that time says nothing.
+const PAUSE: Duration = Duration::from_secs(5);
+
 /// Intel's driver always reports 20 degrees for this zone; nothing is measured.
 const PLACEHOLDER_ZONE: &str = "INT3400 Thermal";
 
@@ -68,7 +71,7 @@ impl Reader {
     }
 
     /// Reads everything. `now` is the time since any fixed moment. Loads and speeds are the
-    /// average since the last call, so the first call has none.
+    /// average since the last call, so the first call and the first one after standby have none.
     pub fn sample(&mut self, now: Duration) -> Snapshot {
         let (all, cores) = parse::stat(&self.proc("stat"));
         let disks = parse::diskstats(&self.proc("diskstats"));
@@ -80,6 +83,11 @@ impl Reader {
             disks: disks.into_iter().collect(),
             networks: networks.into_iter().collect(),
         };
+        let last = self.before.as_ref().map(|before| before.time);
+        if last.is_some_and(|last| now.saturating_sub(last) > PAUSE) {
+            self.before = None;
+            self.gpus.forget_energy();
+        }
         self.sparing.start(now);
         let sensors = self.sensors();
         let snapshot = Snapshot {
@@ -651,6 +659,13 @@ mod tests {
         counters(10);
         let third = &reader.sample(Duration::from_secs(4)).networks[0];
         assert_eq!(third.received, None);
+        // An hour of standby.
+        counters(5010);
+        let fourth = &reader.sample(Duration::from_secs(3604)).networks[0];
+        assert_eq!(fourth.received, None);
+        counters(6010);
+        let fifth = &reader.sample(Duration::from_secs(3605)).networks[0];
+        assert_eq!(fifth.received, Some(1000.0));
     }
 
     #[test]

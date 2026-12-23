@@ -56,8 +56,10 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 for value in &snapshot.gpus {
                     gpu(value, &graphs, left);
                 }
+                let discharging = |battery: &&Battery| is_discharging(battery);
+                let only = snapshot.batteries.iter().filter(discharging).count() == 1;
                 for value in &snapshot.batteries {
-                    battery(value, left);
+                    battery(value, only, left);
                 }
                 sensors(state, &snapshot.sensors, right);
                 disks(&snapshot.disks, &graphs, right);
@@ -280,7 +282,12 @@ fn gpu(gpu: &Gpu, graphs: &Graphs, ui: &mut Ui) {
     });
 }
 
-fn battery(battery: &Battery, ui: &mut Ui) {
+fn is_discharging(battery: &Battery) -> bool {
+    battery.status.as_deref() == Some("Discharging")
+}
+
+/// `only` means that a single battery feeds the computer.
+fn battery(battery: &Battery, only: bool, ui: &mut Ui) {
     card(ui, "Akku", Some(&battery.name), |ui| {
         let status = match battery.status.as_deref() {
             Some("Charging") => "lädt",
@@ -293,9 +300,10 @@ fn battery(battery: &Battery, ui: &mut Ui) {
         let text = format!("{}, {status}", format::optional(battery.percent, 0, "%"));
         let bar = ProgressBar::new(battery.percent.unwrap_or(0.0) / 100.0);
         ui.add(bar.fill(ACCENT.gamma_multiply(0.6)).text(text));
-        // The battery feeds everything, so this is what the whole computer uses.
         let power = match battery.status.as_deref() {
-            Some("Discharging") => "Verbrauch des Computers",
+            // It feeds everything, so this is what the whole computer uses.
+            Some("Discharging") if only => "Verbrauch des Computers",
+            Some("Discharging") => "Liefert gerade",
             Some("Charging") => "Lädt mit",
             _ => "Leistung",
         };
