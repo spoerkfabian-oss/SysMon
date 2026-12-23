@@ -18,10 +18,9 @@ const HEADER: f32 = 16.0;
 const BORDER: f32 = 2.0;
 const ROW: f32 = 24.0;
 
-/// Pictures and lists that are slow to make. They stay until something else is shown.
+/// Pictures that are slow to make. They stay until something else is shown.
 #[derive(Default)]
 pub(crate) struct Cache {
-    list: Option<(Generation, NodeId, Vec<NodeId>)>,
     treemap: Option<Treemap>,
 }
 
@@ -62,7 +61,7 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
             ui.add_space(4.0);
             location(view, ui, actions);
             ui.separator();
-            list(view, cache, ui, actions);
+            list(view, ui, actions);
         });
     CentralPanel::no_frame().show(ui, |ui| treemap(view, cache, ui, actions));
     let back = ui.input(|input| input.key_pressed(Key::Backspace));
@@ -157,13 +156,9 @@ fn location(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.add(egui::Label::new(&path).truncate());
 }
 
-fn list(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
+fn list(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
     let tree = &view.scan.tree;
-    let key = (view.generation, view.folder);
-    let rows = match &mut cache.list {
-        Some((generation, folder, rows)) if (*generation, *folder) == key => rows,
-        list => &mut list.insert((key.0, key.1, tree.children(key.1))).2,
-    };
+    let rows = tree.children(view.folder);
     if rows.is_empty() {
         ui.weak("Dieser Ordner ist leer oder nicht lesbar.");
         return;
@@ -171,7 +166,9 @@ fn list(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) 
     let all = tree.size(view.folder).max(1) as f32;
     ui.spacing_mut().item_spacing.y = 0.0;
     // A new folder starts at its top.
-    let area = ScrollArea::vertical().id_salt(key.1).auto_shrink(false);
+    let area = ScrollArea::vertical()
+        .id_salt(view.folder)
+        .auto_shrink(false);
     area.show_rows(ui, ROW, rows.len(), |ui, range| {
         for node in rows.get(range).unwrap_or_default() {
             row(tree, *node, all, ui, actions);
@@ -181,6 +178,7 @@ fn list(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) 
 
 fn row(tree: &Tree, node: NodeId, all: f32, ui: &mut Ui, actions: &mut Vec<Action>) {
     let folder = tree.kind(node) == Kind::Folder;
+    let foreign = tree.kind(node) == Kind::Foreign;
     let name = format::name(tree.name(node));
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
     let sense = if folder {
@@ -189,7 +187,11 @@ fn row(tree: &Tree, node: NodeId, all: f32, ui: &mut Ui, actions: &mut Vec<Actio
         Sense::hover()
     };
     let response = ui.interact(rect, ui.scope_id().with(node), sense);
-    let label = if folder { format!("{name}/") } else { name };
+    let label = if folder || foreign {
+        format!("{name}/")
+    } else {
+        name
+    };
     response.widget_info(|| {
         let kind = if folder {
             egui::Role::Button
@@ -207,11 +209,15 @@ fn row(tree: &Tree, node: NodeId, all: f32, ui: &mut Ui, actions: &mut Vec<Actio
     painter.rect_filled(bar, 3.0, ACCENT.gamma_multiply(0.3));
     let font = FontId::proportional(13.0);
     let color = ui.visuals().text_color();
-    let size = format!(
-        "{}   {} %",
-        format::bytes(tree.size(node)),
-        format::decimal(f64::from(part) * 100.0, 1)
-    );
+    let size = if foreign {
+        "anderes Laufwerk".into()
+    } else {
+        format!(
+            "{}   {} %",
+            format::bytes(tree.size(node)),
+            format::decimal(f64::from(part) * 100.0, 1)
+        )
+    };
     let right = pos2(rect.right() - 12.0, rect.center().y);
     let size = painter.text(right, Align2::RIGHT_CENTER, size, font.clone(), color);
     let mark = Rect::from_center_size(rect.left_center() + vec2(10.0, 0.0), vec2(8.0, 8.0));
@@ -226,7 +232,12 @@ fn row(tree: &Tree, node: NodeId, all: f32, ui: &mut Ui, actions: &mut Vec<Actio
     let left = pos2(rect.left() + 22.0, rect.center().y);
     let painter = painter.with_clip_rect(clip);
     painter.text(left, Align2::LEFT_CENTER, &label, font, color);
-    if response.on_hover_text(&label).clicked() {
+    let hint = if foreign {
+        format!("{label}\nIst nicht mitgezählt. Gib diesen Ordner oben ein, um ihn zu scannen.")
+    } else {
+        label
+    };
+    if response.on_hover_text(hint).clicked() {
         actions.push(Action::ZoomTo(node));
     }
 }
@@ -255,7 +266,7 @@ fn treemap(view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action
         // A click on a file opens the folder around it.
         let target = match tree.kind(cell.node) {
             Kind::Folder => Some(cell.node),
-            Kind::File | Kind::Other => tree.parent(cell.node),
+            Kind::File | Kind::Other | Kind::Foreign => tree.parent(cell.node),
         };
         actions.extend(target.map(Action::ZoomTo));
     }
@@ -357,7 +368,9 @@ fn to_rect(area: Area) -> Rect {
 fn node_color(tree: &Tree, node: NodeId, depth: u32) -> Color32 {
     match tree.kind(node) {
         // Every second level is a little lighter.
-        Kind::Folder => Color32::from_gray(if depth.is_multiple_of(2) { 66 } else { 84 }),
+        Kind::Folder | Kind::Foreign => {
+            Color32::from_gray(if depth.is_multiple_of(2) { 66 } else { 84 })
+        }
         Kind::File | Kind::Other => category_color(Category::of(tree.name(node))),
     }
 }

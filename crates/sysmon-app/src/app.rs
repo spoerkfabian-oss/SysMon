@@ -69,7 +69,7 @@ impl App {
     }
 
     /// Takes over what the background threads have found out.
-    fn news(&mut self) {
+    pub(crate) fn news(&mut self) {
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
             self.act(Action::Sample(sample));
         }
@@ -90,5 +90,20 @@ impl App {
         if let Some((generation, scan)) = self.scan.take() {
             self.act(Action::ScanFinished(generation, scan.wait()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_drops_the_running_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(&egui::Context::default());
+        app.scan(dir.path());
+        assert!(app.scan.is_some());
+        app.act(Action::CancelScan);
+        assert!(app.scan.is_none() && app.state.scanning.is_none());
     }
 }

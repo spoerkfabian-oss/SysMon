@@ -176,15 +176,18 @@ impl Reader {
 
     /// Thermal zones, unless the same value is already there from a chip.
     fn thermal_zones(&self, coretemp: bool, sensors: &mut Vec<Sensor>) {
-        for folder in folders(&self.roots.sys.join("class/thermal")) {
-            let name = file_name(&folder);
-            let is_zone = name.starts_with("thermal_zone");
-            let mut inside = folders(&folder).into_iter();
-            if !is_zone || inside.any(|folder| file_name(&folder).starts_with("hwmon")) {
-                continue;
-            }
-            let kind = read_text(&folder.join("type")).unwrap_or(name.clone());
-            if coretemp && kind == "x86_pkg_temp" {
+        let mut zones = folders(&self.roots.sys.join("class/thermal"));
+        zones.retain(|folder| file_name(folder).starts_with("thermal_zone"));
+        let kind = |zone: &Path| read_text(&zone.join("type")).unwrap_or_else(|| file_name(zone));
+        // The kernel makes one chip for all zones of a type and puts it into the first of them.
+        let has_chip = |zone: &&PathBuf| {
+            let mut inside = folders(zone).into_iter();
+            inside.any(|folder| file_name(&folder).starts_with("hwmon"))
+        };
+        let shown: HashSet<_> = zones.iter().filter(has_chip).map(|z| kind(z)).collect();
+        for folder in &zones {
+            let (name, kind) = (file_name(folder), kind(folder));
+            if shown.contains(&kind) || (coretemp && kind == "x86_pkg_temp") {
                 continue;
             }
             let value = read_number(&folder.join("temp")).map(|value| value as f64 / 1000.0);
@@ -534,6 +537,7 @@ mod tests {
         zone(0, "acpitz");
         zone(1, "x86_pkg_temp");
         zone(2, "iwlwifi_1");
+        zone(3, "acpitz");
         fake.write("sys/class/thermal/thermal_zone0/hwmon1/name", "acpitz");
         fake.write("sys/class/thermal/cooling_device0/type", "Processor");
         let labels = |fake: &Fake| -> Vec<String> {

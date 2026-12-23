@@ -56,7 +56,10 @@ pub(crate) struct Range {
 
 pub(crate) struct State {
     pub(crate) tab: Tab,
+    /// The text in the path field.
     pub(crate) path: String,
+    /// The folder behind `path`, whose name may not be valid text. `None` after typing.
+    exact_path: Option<PathBuf>,
     /// The running scan.
     pub(crate) scanning: Option<Progress>,
     pub(crate) view: Option<View>,
@@ -73,6 +76,7 @@ impl State {
         Self {
             tab: Tab::Disk,
             path: path.to_string_lossy().into_owned(),
+            exact_path: None,
             scanning: None,
             view: None,
             message: None,
@@ -87,7 +91,10 @@ impl State {
     pub(crate) fn apply(&mut self, action: Action) -> Option<Effect> {
         match action {
             Action::SelectTab(tab) => self.tab = tab,
-            Action::SetPath(path) => self.path = path,
+            Action::SetPath(path) => {
+                self.path = path;
+                self.exact_path = None;
+            }
             Action::StartScan => {
                 let path = self.typed_path();
                 return Some(self.start_scan(path));
@@ -150,9 +157,10 @@ impl State {
         None
     }
 
-    /// Starts a scan of exactly this folder, whose name may not be valid text.
+    /// Starts a scan of exactly this folder.
     pub(crate) fn start_scan(&mut self, path: PathBuf) -> Effect {
         self.path = path.to_string_lossy().into_owned();
+        self.exact_path = Some(path.clone());
         self.generation.0 += 1;
         self.scanning = Some(Progress::default());
         self.message = None;
@@ -161,6 +169,9 @@ impl State {
 
     /// `~` means the home folder, as everywhere on Linux.
     fn typed_path(&self) -> PathBuf {
+        if let Some(path) = &self.exact_path {
+            return path.clone();
+        }
         let path = Path::new(self.path.trim());
         match (path.strip_prefix("~"), &self.home) {
             (Ok(rest), Some(home)) => home.join(rest),
@@ -284,6 +295,16 @@ mod tests {
             };
             assert_eq!(started, Path::new(path));
         }
+    }
+
+    #[test]
+    fn scanning_again_keeps_names_that_are_no_valid_text() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(b"/data/\xff ".to_vec()));
+        let mut state = State::new(None);
+        state.start_scan(path.clone());
+        let again = state.apply(Action::StartScan);
+        assert!(matches!(again, Some(Effect::StartScan(_, again)) if again == path));
     }
 
     #[test]

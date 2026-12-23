@@ -247,7 +247,7 @@ impl Scan<'_> {
                 }
             };
             let counter = match entry.kind {
-                Kind::Folder => &self.counters.folders,
+                Kind::Folder | Kind::Foreign => &self.counters.folders,
                 Kind::File | Kind::Other => &self.counters.files,
             };
             counter.fetch_add(1, Relaxed);
@@ -287,7 +287,7 @@ impl Scan<'_> {
             if !self.foreign.is_empty() && self.foreign.contains(&folder.join(&name)) {
                 let entry = Entry {
                     name,
-                    kind: Kind::Folder,
+                    kind: Kind::Foreign,
                     size: 0,
                 };
                 return Ok((entry, Next::Nothing));
@@ -300,11 +300,11 @@ impl Scan<'_> {
     fn classify(&self, name: std::ffi::OsString, data: &Metadata, device: u64) -> (Entry, Next) {
         let mut size = data.blocks().saturating_mul(BLOCK);
         let (kind, next) = if data.is_dir() {
-            if data.dev() == device || self.any_device {
+            if same_file_system(data.dev(), device, self.any_device) {
                 (Kind::Folder, Next::Enter { device: data.dev() })
             } else {
                 size = 0;
-                (Kind::Folder, Next::Nothing)
+                (Kind::Foreign, Next::Nothing)
             }
         } else {
             let next = if data.nlink() > 1 {
@@ -324,6 +324,12 @@ impl Scan<'_> {
         };
         (Entry { name, kind, size }, next)
     }
+}
+
+/// Whether a folder that is no mount point belongs to the file system of the folder around it.
+/// On btrfs (`any_device`) that is always so, because subvolumes have their own device number.
+fn same_file_system(device: u64, around: u64, any_device: bool) -> bool {
+    device == around || any_device
 }
 
 /// What to do with an entry after its folder is stored.
@@ -424,7 +430,9 @@ mod tests {
         );
         let result = scan(&root, &Mounts::parse(line.as_bytes()));
         assert_eq!(result.tree.len(), 2);
-        assert_eq!(result.tree.size(find(&result.tree, Path::new("usb"))), 0);
+        let usb = find(&result.tree, Path::new("usb"));
+        assert_eq!(result.tree.kind(usb), Kind::Foreign);
+        assert_eq!(result.tree.files(Tree::ROOT), 0);
     }
 
     #[test]
@@ -433,6 +441,22 @@ mod tests {
         counters.failed(&ErrorKind::NotFound.into());
         counters.failed(&ErrorKind::PermissionDenied.into());
         assert_eq!(counters.progress().unreadable, 1);
+    }
+
+    #[test]
+    fn folders_on_another_device_are_entered_only_on_btrfs() {
+        assert!(same_file_system(1, 1, false));
+        assert!(!same_file_system(2, 1, false));
+        assert!(same_file_system(2, 1, true));
+    }
+
+    #[test]
+    fn dropping_the_handle_cancels_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = start(dir.path().into());
+        let counters = Arc::clone(&handle.counters);
+        drop(handle);
+        assert!(counters.cancelled.load(Relaxed));
     }
 
     #[test]

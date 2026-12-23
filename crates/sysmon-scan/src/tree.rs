@@ -17,6 +17,8 @@ pub enum Kind {
     File,
     /// A symbolic link, socket or device.
     Other,
+    /// A folder on another file system. The scanner does not look into it.
+    Foreign,
 }
 
 /// A file or folder that the scanner has found.
@@ -38,6 +40,13 @@ struct Node {
     files: u32,
 }
 
+impl Node {
+    fn range(&self) -> Range<usize> {
+        let start = self.first_child as usize;
+        start..start + self.children as usize
+    }
+}
+
 /// All files and folders below one folder.
 ///
 /// Parents always come before their children, and the children of a folder are next to each
@@ -45,6 +54,8 @@ struct Node {
 pub struct Tree {
     path: PathBuf,
     nodes: Vec<Node>,
+    /// The children of every folder at the same positions as in `nodes`, but the biggest first.
+    sorted: Vec<NodeId>,
 }
 
 impl Tree {
@@ -65,6 +76,7 @@ impl Tree {
         Self {
             path,
             nodes: vec![root],
+            sorted: Vec::new(),
         }
     }
 
@@ -88,7 +100,7 @@ impl Tree {
             children: 0,
             kind: entry.kind,
             size: entry.size,
-            files: u32::from(entry.kind != Kind::Folder),
+            files: u32::from(matches!(entry.kind, Kind::File | Kind::Other)),
         }));
         Some(start..end)
     }
@@ -100,7 +112,7 @@ impl Tree {
         }
     }
 
-    /// Adds the sizes of all files to the folders around them. Call once, at the end.
+    /// Adds the sizes of all files to the folders around them and sorts. Call once, at the end.
     pub(crate) fn finish(&mut self) {
         for i in (1..self.nodes.len()).rev() {
             let node = &self.nodes[i];
@@ -110,6 +122,14 @@ impl Tree {
             parent.files = parent.files.saturating_add(files);
         }
         self.nodes.shrink_to_fit();
+        let nodes = &self.nodes;
+        self.sorted = (0..nodes.len() as u32).map(NodeId).collect();
+        for folder in nodes.iter().filter(|node| node.children > 1) {
+            self.sorted[folder.range()].sort_unstable_by(|a, b| {
+                let (a, b) = (&nodes[a.0 as usize], &nodes[b.0 as usize]);
+                b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name))
+            });
+        }
     }
 
     // Ids only come from this tree, so they always exist.
@@ -143,15 +163,8 @@ impl Tree {
     }
 
     /// The content of a folder, the biggest first.
-    pub fn children(&self, id: NodeId) -> Vec<NodeId> {
-        let node = self.node(id);
-        let range = node.first_child..node.first_child + node.children;
-        let mut children: Vec<_> = range.map(NodeId).collect();
-        children.sort_by(|a, b| {
-            let by_size = self.size(*b).cmp(&self.size(*a));
-            by_size.then_with(|| self.name(*a).cmp(self.name(*b)))
-        });
-        children
+    pub fn children(&self, id: NodeId) -> &[NodeId] {
+        &self.sorted[self.node(id).range()]
     }
 
     /// The whole path.

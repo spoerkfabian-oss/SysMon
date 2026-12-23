@@ -45,6 +45,11 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab) -> Result<()> {
 struct Window(App);
 
 impl eframe::App for Window {
+    /// Also runs while the window is hidden, so that the samples do not pile up.
+    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+        self.0.news();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.0.ui(ui);
     }

@@ -31,3 +31,5 @@
   tested only with made-up files in the documented format, not on real hardware yet.
 - btrfs snapshots may count shared data several times.
 - AMD and Intel graphics cards show only what their sensors tell; load and memory follow in phase 3.
+- Asking `nvidia-smi` every two seconds may keep an awake laptop card from falling asleep. To be
+  checked on a real laptop.

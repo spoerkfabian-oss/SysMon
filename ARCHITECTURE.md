@@ -41,7 +41,8 @@ Click or news from a thread → `Action` → `State::apply` → maybe an `Effect
 1. `sysmon-scan` and `sysmon-sensors` never depend on `sysmon-app` or `egui`.
 2. The UI never changes data; it returns `Action`s. Only `ui::Cache` (finished pictures) lives there.
 3. Every scan has a `Generation`. Results of older scans are ignored.
-4. The scanner does not enter mount points below the root or folders on another device. On btrfs it
+4. The scanner does not enter mount points below the root or folders on another device. They are
+   listed as `Kind::Foreign`, so that they are not taken for empty folders. On btrfs it
    enters subvolumes, which have their own device number.
 5. A file with several names (hard links) counts once, at the first path in the alphabet.
 6. A sensor is named by its device path, chip and channel, never by `hwmonN`, which can change.

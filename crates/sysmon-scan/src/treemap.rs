@@ -134,7 +134,7 @@ pub fn cells(tree: &Tree, folder: NodeId, area: Area, header: f64, border: f64) 
     let mut cells = Vec::new();
     let mut open = vec![(folder, area, 0)];
     while let Some((folder, area, depth)) = open.pop() {
-        let mut children = tree.children(folder);
+        let children = tree.children(folder);
         let total: u64 = children.iter().map(|child| tree.size(*child)).sum();
         if total == 0 {
             continue;
@@ -142,11 +142,12 @@ pub fn cells(tree: &Tree, folder: NodeId, area: Area, header: f64, border: f64) 
         let visible =
             |child: &NodeId| tree.size(*child) as f64 / total as f64 * area.size() >= MIN_AREA;
         // The biggest come first.
-        children.truncate(children.iter().take_while(|child| visible(child)).count());
+        let count = children.iter().take_while(|child| visible(child)).count();
+        let children = &children[..count];
         let mut sizes: Vec<_> = children.iter().map(|child| tree.size(*child)).collect();
         // Everything too small shares one empty place at the end.
         sizes.push(total - sizes.iter().sum::<u64>());
-        for (node, area) in children.into_iter().zip(layout(&sizes, area)) {
+        for (node, area) in children.iter().copied().zip(layout(&sizes, area)) {
             cells.push(Cell { node, area, depth });
             let inner = Area {
                 x: area.x + border,
