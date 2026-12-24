@@ -11,7 +11,8 @@ use sysmon_scan::{
     Area, Category, Cell, Filter, Hint, Kind, NodeId, Reason, Shown, Special, Tree, cells,
 };
 
-use super::{ACCENT, HOT, WARM, triangle};
+use super::look::{self, ACCENT, WARM};
+use super::triangle;
 use crate::drives::DriveInfo;
 use crate::format;
 use crate::state::{Action, Generation, State, Trash, TrashStep, View};
@@ -61,15 +62,14 @@ struct Treemap {
 }
 
 pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
-    Panel::top("scan").show(ui, |ui| {
-        ui.add_space(4.0);
+    let scan = Panel::top("scan").show_separator_line(false);
+    scan.frame(look::area()).show(ui, |ui| {
         toolbar(state, ui, actions);
-        ui.add_space(4.0);
     });
     let Some(view) = &state.view else {
-        CentralPanel::default().show(ui, |ui| {
+        CentralPanel::default().frame(look::area()).show(ui, |ui| {
             if state.scanning.is_some() {
-                let text = RichText::new("Scanning the folder …").size(18.0);
+                let text = RichText::new("Scanning the folder …").size(look::HEADING);
                 ui.centered_and_justified(|ui| ui.label(text));
             } else {
                 welcome(state, ui, actions);
@@ -77,21 +77,23 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
         });
         return;
     };
-    Panel::bottom("legend").show(ui, |ui| {
-        ui.add_space(2.0);
+    let colors = Panel::bottom("legend").show_separator_line(false);
+    colors.frame(look::area()).show(ui, |ui| {
         legend(view, ui, actions);
-        ui.add_space(2.0);
     });
     Panel::left("list")
         .default_size(400.0)
         .size_range(240.0..=700.0)
+        .show_separator_line(false)
+        .frame(look::area())
         .show(ui, |ui| {
-            ui.add_space(4.0);
             location(view, ui, actions);
             ui.separator();
             list(state, view, cache, ui, actions);
         });
-    CentralPanel::no_frame().show(ui, |ui| treemap(state, view, cache, ui, actions));
+    CentralPanel::no_frame()
+        .frame(look::gap())
+        .show(ui, |ui| treemap(state, view, cache, ui, actions));
     trash_dialog(state, view, ui, actions);
     let back = ui.input(|input| input.key_pressed(Key::Backspace));
     if back && state.trash.is_none() && !ui.ctx().egui_wants_keyboard_input() {
@@ -105,7 +107,7 @@ fn welcome(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.vertical_centered(|ui| {
             ui.set_max_width(520.0);
             ui.add_space(24.0);
-            ui.label(RichText::new("What takes up your disk space?").size(20.0));
+            ui.label(RichText::new("What takes up your disk space?").heading());
             ui.label("Click a drive or choose a folder above.");
             ui.add_space(12.0);
             drives(state, ui, actions);
@@ -130,9 +132,12 @@ fn drives(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Drive: {name}"))
         });
-        let fill = if response.hovered() { 45 } else { 34 };
+        let fill = match response.hovered() {
+            true => look::HOVERED,
+            false => look::RAISED,
+        };
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        painter.rect_filled(rect, 5.0, Color32::from_gray(fill));
+        painter.rect_filled(rect, 0.0, fill);
         let inner = rect.shrink2(vec2(10.0, 7.0));
         let free = match space {
             Some(space) => format!(
@@ -142,7 +147,7 @@ fn drives(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             ),
             None => format!("free: {}", format::MISSING),
         };
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(look::BODY);
         let (strong, weak) = (
             ui.visuals().strong_text_color(),
             ui.visuals().weak_text_color(),
@@ -168,26 +173,23 @@ fn drives(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             name.right_bottom() + vec2(8.0, -1.0),
             Align2::LEFT_BOTTOM,
             place,
-            FontId::proportional(11.0),
+            FontId::proportional(look::SMALL),
             weak,
         );
         let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 8.0), inner.max);
-        painter.rect_filled(bar, 4.0, Color32::from_gray(20));
+        painter.rect_filled(bar, 0.0, look::SUNKEN);
         if let Some(space) = space.filter(|space| space.total > 0) {
             let part = (space.used as f64 / space.total as f64) as f32;
             let color = if part >= FULL { WARM } else { ACCENT };
             let used = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
-            painter.rect_filled(used, 4.0, color.gamma_multiply(0.7));
+            painter.rect_filled(used, 0.0, color);
         }
         let kind = if drive.is_network() {
-            "Netzlaufwerk"
+            "Network drive"
         } else {
-            "Laufwerk"
+            "Drive"
         };
-        let hint = format!(
-            "{kind} {} ({})\nKlicken zum Scannen",
-            drive.source, drive.kind
-        );
+        let hint = format!("{kind} {} ({})\nClick to scan", drive.source, drive.kind);
         if response.on_hover_text(hint).clicked() {
             actions.push(Action::ScanFolder(drive.point.clone()));
             ui.close();
@@ -210,8 +212,7 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 actions.push(Action::CancelScan);
             }
         } else {
-            let scan = egui::Button::new(RichText::new("Scan").color(Color32::WHITE));
-            if ui.add(scan.fill(ACCENT.gamma_multiply(0.7))).clicked() || enter {
+            if look::main_button(ui, "Scan").clicked() || enter {
                 actions.push(Action::StartScan);
             }
             if ui.button("Choose folder …").clicked() {
@@ -430,13 +431,13 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
     let part = size as f32 / all;
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     if view.selected == Some(node) {
-        painter.rect_filled(rect, 3.0, Color32::from_white_alpha(45));
+        painter.rect_filled(rect, 0.0, look::SELECTED);
     } else if response.hovered() {
-        painter.rect_filled(rect, 3.0, Color32::from_white_alpha(12));
+        painter.rect_filled(rect, 0.0, look::HOVERED);
     }
     let bar = Rect::from_min_size(rect.min, vec2(rect.width() * part, ROW)).shrink2(vec2(0.0, 2.0));
-    painter.rect_filled(bar, 3.0, ACCENT.gamma_multiply(0.3));
-    let font = FontId::proportional(13.0);
+    painter.rect_filled(bar, 0.0, ACCENT.gamma_multiply(0.3));
+    let font = FontId::proportional(look::BODY);
     let color = ui.visuals().text_color();
     let size = if foreign {
         "other drive".into()
@@ -458,7 +459,7 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
     let indent = (row.depth as f32 * ARROW).min(rect.width() * 0.4);
     let start = rect.left_center() + vec2(indent, 0.0);
     let mark = Rect::from_center_size(start + vec2(ARROW + 8.0, 0.0), vec2(8.0, 8.0));
-    painter.rect_filled(mark, 2.0, node_color(tree, node, 0));
+    painter.rect_filled(mark, 0.0, node_color(tree, node, 0));
     let mut clip = rect.intersect(ui.clip_rect());
     clip.max.x = clip.max.x.min(size.left() - 8.0);
     let color = if folder {
@@ -598,9 +599,10 @@ fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Actio
             if cancel.clicked() {
                 actions.push(Action::CancelTrash);
             }
-            let text = RichText::new("Move to trash").color(Color32::WHITE);
-            let button = egui::Button::new(text).fill(HOT.gamma_multiply(0.6));
-            if ui.add_enabled(checked.is_some(), button).clicked() {
+            let button = ui.add_enabled_ui(checked.is_some(), |ui| {
+                look::danger_button(ui, "Move to trash")
+            });
+            if button.inner.clicked() {
                 actions.push(Action::ConfirmTrash);
             }
             if checked.is_none() {
@@ -772,7 +774,7 @@ fn cell_label(shown: Shown, cell: &Cell, painter: &egui::Painter) {
         place,
         Align2::LEFT_TOP,
         text,
-        FontId::proportional(11.0),
+        FontId::proportional(look::SMALL),
         color,
     );
 }
@@ -841,7 +843,7 @@ fn legend(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
             };
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter()
-                .rect_filled(rect, 2.0, category_color(category));
+                .rect_filled(rect, 0.0, category_color(category));
             chip(ui, Filter::Category(category), text);
         }
         ui.separator();

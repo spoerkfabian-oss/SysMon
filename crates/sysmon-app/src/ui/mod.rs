@@ -3,6 +3,7 @@
 mod disk;
 mod graph;
 mod hardware;
+mod look;
 mod processes;
 mod sensors;
 #[cfg(test)]
@@ -14,29 +15,18 @@ use egui::{Align, Color32, Layout, Panel, RichText, Ui, vec2};
 use crate::state::{Action, Heat, State, Tab};
 
 pub(crate) use disk::Cache;
-
-const ACCENT: Color32 = Color32::from_rgb(64, 150, 255);
-const WARM: Color32 = Color32::from_rgb(245, 180, 60);
-const HOT: Color32 = Color32::from_rgb(245, 85, 75);
-
-/// Sets colours and sizes for the whole window.
-pub(crate) fn set_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.6);
-    });
-}
+pub(crate) use look::apply;
+use look::{HOT, WARM};
 
 /// Draws one frame and returns the actions of the user.
 pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action> {
     let mut actions = Vec::new();
-    Panel::top("tabs").show(ui, |ui| {
-        ui.add_space(4.0);
+    ui.painter().rect_filled(ui.max_rect(), 0.0, look::BACK);
+    let tabs = Panel::top("tabs").show_separator_line(false);
+    tabs.frame(look::bare()).show(ui, |ui| {
         ui.horizontal(|ui| {
             for (tab, text) in [(Tab::Disk, "Disk space"), (Tab::Hardware, "Hardware")] {
-                let mut text = RichText::new(text).size(16.0);
+                let mut text = RichText::new(text).font(look::title_font(look::TITLE));
                 let hot = state.snapshot.as_ref().map(hardware::hot_parts);
                 if tab == Tab::Hardware
                     && state.tab != tab
@@ -53,7 +43,6 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
             });
         });
         update::message(state, ui, &mut actions);
-        ui.add_space(4.0);
     });
     match state.tab {
         Tab::Disk => disk::show(state, cache, ui, &mut actions),

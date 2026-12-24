@@ -1,13 +1,12 @@
 //! The list of running programs in the hardware tab.
 
 use egui::{
-    Align2, Button, Color32, FontId, Rect, RichText, Role, ScrollArea, Sense, TextEdit, Ui,
-    WidgetInfo, pos2, vec2,
+    Align2, Button, FontId, Rect, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use sysmon_sensors::Process;
 
 use super::hardware::title;
-use super::{ACCENT, HOT, triangle};
+use super::{look, triangle};
 use crate::format;
 use crate::processes::{Choice, Program, Sorting, programs, protection};
 use crate::state::{Action, Ending, ProcessList};
@@ -141,7 +140,7 @@ fn head(sorting: Sorting, ui: &mut Ui, actions: &mut Vec<Action>) {
             Sorting::Name => (place.left_center() + vec2(ARROW, 0.0), Align2::LEFT_CENTER),
             _ => (place.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER),
         };
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(look::BODY);
         let text = ui.painter().text(at, align, name, font, color);
         if chosen {
             let center = match own {
@@ -183,16 +182,14 @@ impl Line<'_> {
         let chosen = list.selected.as_ref() == Some(&choice);
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, &text));
         let fill = if chosen {
-            Some(ACCENT.gamma_multiply(0.45))
+            Some(look::SELECTED)
         } else if response.hovered() {
-            Some(Color32::from_white_alpha(16))
+            Some(look::HOVERED)
         } else {
-            number
-                .is_multiple_of(2)
-                .then(|| Color32::from_white_alpha(6))
+            number.is_multiple_of(2).then_some(look::STRIPE)
         };
         if let Some(fill) = fill {
-            ui.painter().rect_filled(rect, 2.0, fill);
+            ui.painter().rect_filled(rect, 0.0, fill);
         }
         let [name, cpu, ram] = columns(rect);
         let own = match self {
@@ -208,13 +205,13 @@ impl Line<'_> {
             Self::One(_) => 2.0 * ARROW,
         };
         let painter = ui.painter().with_clip_rect(name.intersect(ui.clip_rect()));
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(look::BODY);
         let at = name.left_center() + vec2(indent, 0.0);
         let color = if own { strong } else { weak };
         let end = painter.text(at, Align2::LEFT_CENTER, &text, font.clone(), color);
         if !own && matches!(self, Self::Program(..)) {
             let at = pos2(end.right() + 8.0, at.y);
-            let small = FontId::proportional(11.0);
+            let small = FontId::proportional(look::SMALL);
             painter.text(at, Align2::LEFT_CENTER, "system", small, weak);
         }
         for (place, value) in [
@@ -287,9 +284,7 @@ fn dialog(ending: &Ending, ui: &mut Ui, actions: &mut Vec<Action>) {
             if cancel.clicked() {
                 actions.push(Action::CancelEnd);
             }
-            let text = RichText::new(button).color(Color32::WHITE);
-            let button = Button::new(text).fill(HOT.gamma_multiply(0.6));
-            if ui.add(button).clicked() {
+            if look::danger_button(ui, button).clicked() {
                 actions.push(Action::ConfirmEnd);
             }
         });

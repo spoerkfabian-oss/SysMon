@@ -1,8 +1,9 @@
 use std::ffi::OsString;
 use std::fs;
+use std::ops::Range;
 use std::time::Duration;
 
-use egui::{Key, vec2};
+use egui::{Color32, Event, Key, vec2};
 use sysmon_scan::{Drive, Hint, Kind, Reason, Tree};
 use sysmon_sensors::{
     Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Process, ProcessId, Reader, Roots, Snapshot,
@@ -772,6 +773,36 @@ fn a_hot_processor_is_named_once() {
     program.wait();
     assert!(program.texts().contains(&"Hot: CPU (97 °C)"));
     assert!(shows(&program, "power of the CPU"));
+    // The chosen entry has the red mark at its left edge; the words are not red there.
+    let row = program.button("CPU").unwrap().y as usize;
+    let marks = pixels(&program, 0..30, row..row + 1);
+    assert!(marks.contains(&super::look::HOT));
+    let words = pixels(&program, 80..230, row - 25..row + 25);
+    assert!(!words.contains(&super::look::HOT) && words.contains(&super::look::SELECTED));
+}
+
+fn pixels(program: &Headless, columns: Range<usize>, rows: Range<usize>) -> Vec<Color32> {
+    let image = program.screenshot();
+    let pixels = rows.flat_map(|y| columns.clone().map(move |x| (x, y)));
+    pixels.map(|(x, y)| image[(x, y)]).collect()
+}
+
+#[test]
+fn the_dangerous_button_shows_focus_and_mouse() {
+    let (mut program, _) = process_list();
+    click(&mut program, "game");
+    click(&mut program, "End program …");
+    let place = program.button("End program").unwrap();
+    // The upper edge of the button; its text is lower.
+    let (x, y) = (place.x as usize, place.y as usize);
+    let edge = |program: &Headless| pixels(program, x..x + 1, y - 14..y - 7);
+    let calm = edge(&program);
+    assert!(!calm.contains(&Color32::WHITE));
+    program.key(Key::Tab);
+    assert!(edge(&program).contains(&Color32::WHITE), "has the focus");
+    program.key(Key::Tab);
+    program.input([Event::PointerMoved(place)]);
+    assert_ne!(edge(&program), calm, "is under the mouse");
 }
 
 #[test]

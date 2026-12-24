@@ -1,8 +1,8 @@
 //! Everything about updates: the button beside the tabs, news and the question.
 
-use egui::{Color32, RichText, Ui};
+use egui::Ui;
 
-use super::ACCENT;
+use super::look;
 use crate::format;
 use crate::state::{Action, Asked, State, Update};
 
@@ -18,7 +18,7 @@ pub(super) fn button(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
         }
         Update::Available(_) | Update::Asking(_) => {
-            if main_button(ui, "Update available").clicked() {
+            if look::main_button(ui, "Update available").clicked() {
                 actions.push(Action::AskUpdate);
             }
         }
@@ -26,11 +26,6 @@ pub(super) fn button(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         Update::Downloading(_) => busy(ui, "Downloading the update …"),
         Update::Ready(_) | Update::Installing => busy(ui, "SysMon closes for the update …"),
     }
-}
-
-fn main_button(ui: &mut Ui, text: &str) -> egui::Response {
-    let text = RichText::new(text).color(Color32::WHITE);
-    ui.add(egui::Button::new(text).fill(ACCENT.gamma_multiply(0.6)))
 }
 
 pub(super) fn message(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -73,7 +68,7 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             if cancel.clicked() {
                 actions.push(Action::CancelUpdate);
             }
-            if main_button(ui, "Install").clicked() {
+            if look::main_button(ui, "Install").clicked() {
                 actions.push(Action::ConfirmUpdate);
             }
         });
