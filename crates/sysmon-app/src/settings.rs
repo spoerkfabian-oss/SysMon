@@ -15,6 +15,8 @@ pub(crate) struct Settings {
     pub(crate) heat: bool,
     pub(crate) drives: bool,
     pub(crate) memory: bool,
+    /// Whether the values of the last days are kept.
+    pub(crate) history: bool,
     /// Whether Timesaver may measure SysMon.
     pub(crate) timesaver: bool,
 }
@@ -26,6 +28,7 @@ impl Default for Settings {
             heat: true,
             drives: true,
             memory: true,
+            history: true,
             timesaver: true,
         }
     }
@@ -41,8 +44,13 @@ impl Settings {
     }
 
     /// Whether there is anything to warn of.
-    pub(crate) fn any(self) -> bool {
+    pub(crate) fn warns(self) -> bool {
         self.warn && (self.heat || self.drives || self.memory)
+    }
+
+    /// Whether the program in the background has something to do.
+    pub(crate) fn needs_background(self) -> bool {
+        self.warns() || self.history
     }
 
     /// Reads the file. What is missing or broken in it counts as never changed.
@@ -56,13 +64,14 @@ impl Settings {
             heat: on("heat"),
             drives: on("drives"),
             memory: on("memory"),
+            history: is_on(&json["history"]),
             timesaver: is_on(&json["timesaver"]),
         }
     }
 
     /// Replaces the file in one step, so that nobody ever reads half of it.
     fn save(self, file: &Path) -> io::Result<()> {
-        let json = json!({ "timesaver": self.timesaver, "warnings": {
+        let json = json!({ "history": self.history, "timesaver": self.timesaver, "warnings": {
             "on": self.warn,
             "heat": self.heat,
             "drives": self.drives,
@@ -161,14 +170,14 @@ mod tests {
     #[test]
     fn without_any_kind_there_is_nothing_to_warn_of() {
         let all = Settings::default();
-        assert!(all.any());
-        assert!(!Settings { warn: false, ..all }.any());
+        assert!(all.warns());
+        assert!(!Settings { warn: false, ..all }.warns());
         let none = Settings {
             heat: false,
             drives: false,
             memory: false,
             ..all
         };
-        assert!(!none.any());
+        assert!(!none.warns());
     }
 }

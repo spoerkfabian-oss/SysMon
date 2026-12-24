@@ -13,6 +13,7 @@ use crate::drives::DriveInfo;
 use crate::history::History;
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, protection};
 use crate::settings::Settings;
+use crate::table::{self, Saved, Table};
 use crate::trash::{Checked, Outcome, Refusal};
 use crate::update::{Origin, Package, Release, UpdateError, explain_result};
 
@@ -100,6 +101,18 @@ pub(crate) enum Action {
     CancelDuplicates,
     DuplicatesProgress(Generation, Compared),
     DuplicatesFound(Generation, Found),
+    /// Notes all values from now on.
+    StartRecording,
+    StopRecording,
+    /// Asks again where to save what was recorded.
+    SaveRecording,
+    DiscardRecording,
+    RecordingSaved(Saved),
+    /// Saves the values that were kept in the background.
+    ExportHistory,
+    HistoryExported(Saved),
+    DeleteHistory,
+    CloseTableMessage,
     OpenSettings,
     CloseSettings,
     /// The user has switched something on or off.
@@ -187,6 +200,10 @@ pub(crate) enum Effect {
     /// Compares these files of a scan.
     FindDuplicates(Generation, Vec<(NodeId, PathBuf)>),
     CancelDuplicates,
+    /// Asks for a place and saves the table there.
+    SaveRecording(Table),
+    ExportHistory,
+    DeleteHistory,
     ShowInFileManager(PathBuf),
     CopyText(String),
     /// A path, and whether it is a folder.
@@ -228,6 +245,21 @@ pub(crate) enum TrashStep {
     Asking(Checked),
     Moving,
 }
+
+/// Values that are noted after a click.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) enum Recording {
+    #[default]
+    Off,
+    Running(Table),
+    /// Finished, but not saved yet.
+    Unsaved(Table),
+    /// The window for saving is open.
+    Saving,
+}
+
+/// A recording ends by itself after a day, one row for each second.
+const LONGEST_RECORDING: usize = 24 * 60 * 60;
 
 /// What the list beside the treemap shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +332,18 @@ impl View {
     }
 }
 
+/// What is left to save, and what to tell the user.
+fn table_news(saved: Saved) -> (Option<Table>, Option<Result<String, String>>) {
+    match saved {
+        Saved::Yes(path) => (None, Some(Ok(format!("Saved as {}", path.display())))),
+        Saved::Cancelled(table) => (Some(table), None),
+        Saved::Failed(table, reason) => {
+            let problem = format!("The values could not be saved: {reason}");
+            (Some(table), Some(Err(problem)))
+        }
+    }
+}
+
 /// Takes out files that are gone, and then files that are the only ones left.
 fn clean(found: &mut Found, tree: &Tree) {
     for group in &mut found.groups {
@@ -342,6 +386,11 @@ pub(crate) struct State {
     pub(crate) drives: Vec<DriveInfo>,
     ranges: HashMap<SensorId, Range>,
     pub(crate) history: History,
+    pub(crate) recording: Recording,
+    /// Whether the kept values are being saved.
+    pub(crate) exporting: bool,
+    /// News about saved values: good news, or else a problem.
+    pub(crate) table_message: Option<Result<String, String>>,
     generation: Generation,
     home: Option<PathBuf>,
 }
@@ -369,6 +418,9 @@ impl State {
             drives: Vec::new(),
             ranges: HashMap::new(),
             history: History::default(),
+            recording: Recording::Off,
+            exporting: false,
+            table_message: None,
             generation: Generation::default(),
             home,
         }
@@ -380,9 +432,10 @@ impl State {
         effect.or_else(|| self.install_update())
     }
 
-    /// Installs a finished download, but never while something is moved to the trash.
+    /// Installs a finished download, but never while something is moved to the trash or a recording
+    /// is not saved.
     fn install_update(&mut self) -> Option<Effect> {
-        if self.trash.is_some() {
+        if self.trash.is_some() || self.recording != Recording::Off {
             return None;
         }
         match std::mem::replace(&mut self.update, Update::Installing) {
@@ -626,6 +679,47 @@ impl State {
                     view.changes += 1;
                 }
             }
+            Action::StartRecording => {
+                if self.recording == Recording::Off {
+                    self.recording = Recording::Running(Table::default());
+                    self.table_message = None;
+                }
+            }
+            Action::StopRecording | Action::SaveRecording => {
+                match std::mem::take(&mut self.recording) {
+                    Recording::Running(table) if table.is_empty() => {}
+                    Recording::Running(table) | Recording::Unsaved(table) => {
+                        self.recording = Recording::Saving;
+                        self.table_message = None;
+                        return Some(Effect::SaveRecording(table));
+                    }
+                    other => self.recording = other,
+                }
+            }
+            Action::DiscardRecording => {
+                if matches!(self.recording, Recording::Unsaved(_)) {
+                    self.recording = Recording::Off;
+                    self.table_message = None;
+                }
+            }
+            Action::RecordingSaved(saved) => {
+                let (table, message) = table_news(saved);
+                self.recording = table.map_or(Recording::Off, Recording::Unsaved);
+                self.table_message = message;
+            }
+            Action::ExportHistory => {
+                if !self.exporting {
+                    self.exporting = true;
+                    self.table_message = None;
+                    return Some(Effect::ExportHistory);
+                }
+            }
+            Action::HistoryExported(saved) => {
+                self.exporting = false;
+                self.table_message = table_news(saved).1;
+            }
+            Action::DeleteHistory => return Some(Effect::DeleteHistory),
+            Action::CloseTableMessage => self.table_message = None,
             Action::OpenSettings => {
                 self.settings_window = Some(SettingsWindow::default());
                 return Some(Effect::LoadSettings);
@@ -712,7 +806,15 @@ impl State {
                     range.min = range.min.min(value);
                     range.max = range.max.max(value);
                 }
+                let mut full = false;
+                if let Recording::Running(table) = &mut self.recording {
+                    table.add(snapshot.time.as_secs() as i64, table::measure(&snapshot));
+                    full = table.len() >= LONGEST_RECORDING;
+                }
                 self.snapshot = Some(snapshot);
+                if full {
+                    return self.apply(Action::StopRecording);
+                }
             }
         }
         None

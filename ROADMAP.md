@@ -73,6 +73,6 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 ## Phase 8 – More for the disk, recording, overlay
 - [x] The largest files of a folder as a list
 - [x] Files with the same content, with progress and a way to stop
-- [ ] Record values with a button and save them as a table
-- [ ] The last days in the background, can be switched off
+- [x] Record values with a button and save them as a table
+- [x] The last days in the background, can be switched off
 - [ ] A small display over other windows and games

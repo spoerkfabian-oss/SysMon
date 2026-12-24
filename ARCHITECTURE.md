@@ -47,6 +47,8 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `heat` | Names the parts that are too hot |
 | `files` | Shows files in the file manager |
 | `history` | The last 60 seconds for the graphs. A missing value breaks the line |
+| `table` | Measured values as a table with changing columns, saved as CSV |
+| `archive` | The values of the last 30 days, written by the background process |
 | `monitor` | Thread that reads the sensors once per second |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
 | `update` | Looks for a newer release on GitHub, downloads and checks it, and hands it to the scripts in `packaging/` |

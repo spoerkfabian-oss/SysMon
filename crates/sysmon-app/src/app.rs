@@ -17,9 +17,10 @@ use crate::drives::DriveInfo;
 use crate::picker;
 use crate::settings::{Settings, Store};
 use crate::state::{Action, Effect, Generation, State};
+use crate::table::{self, Saved, Table};
 use crate::trace::Tracer;
 use crate::ui::{self, Cache};
-use crate::{background, files, processes, trash, update, warnings};
+use crate::{archive, background, files, monitor, processes, trash, update, warnings};
 
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -48,6 +49,10 @@ pub(crate) struct App {
     store: Option<Arc<Store>>,
     /// Starts the program that warns.
     pub(crate) start_background: fn() -> io::Result<()>,
+    /// Asks for a place and saves a table there.
+    pub(crate) save_table: fn(Table) -> Saved,
+    /// Where the background program keeps its values.
+    pub(crate) archive: Option<PathBuf>,
 }
 
 impl App {
@@ -71,6 +76,8 @@ impl App {
             tracer: Arc::default(),
             store: None,
             start_background: background::start,
+            save_table: table::save,
+            archive: archive::folder(),
         }
     }
 
@@ -91,7 +98,7 @@ impl App {
         };
         self.state.settings = Settings::load(&file);
         self.store = Some(Arc::new(Store::new(file)));
-        if self.state.settings.any() {
+        if self.state.settings.needs_background() {
             let start = self.start_background;
             self.start_job(move || {
                 // Nobody has asked for it, so a problem is no news. The settings window
@@ -189,11 +196,13 @@ impl App {
                 store.set(settings);
                 let start = self.start_background;
                 self.start_job(move || {
-                    let done = store.save().and_then(|()| match store.load().any() {
-                        true => start(),
-                        // It reads the settings and ends itself.
-                        false => Ok(()),
-                    });
+                    let done = store
+                        .save()
+                        .and_then(|()| match store.load().needs_background() {
+                            true => start(),
+                            // It reads the settings and ends itself.
+                            false => Ok(()),
+                        });
                     let problem = done.err();
                     let problem =
                         problem.map(|error| format!("This could not be changed ({error})."));
@@ -204,6 +213,35 @@ impl App {
                 if let Some(store) = self.store.clone() {
                     self.start_job(move || Some(Action::SettingsLoaded(store.load(), None)));
                 }
+            }
+            Effect::SaveRecording(mut table) => {
+                table.set_start(table::now() - monitor::now().as_secs() as i64);
+                let save = self.save_table;
+                self.start_job(move || Some(Action::RecordingSaved(save(table))));
+            }
+            Effect::ExportHistory => {
+                let save = self.save_table;
+                let folder = self.archive.clone();
+                self.start_job(move || {
+                    let since = table::now() - archive::DAYS * 24 * 60 * 60;
+                    let table = folder.map(|folder| archive::load(&folder, since));
+                    let table = table.unwrap_or_default();
+                    Some(Action::HistoryExported(if table.is_empty() {
+                        Saved::Failed(table, "there are none yet.".into())
+                    } else {
+                        save(table)
+                    }))
+                });
+            }
+            Effect::DeleteHistory => {
+                let folder = self.archive.clone();
+                self.start_job(move || {
+                    let result = folder.map_or(Ok(()), |folder| archive::delete(&folder));
+                    Some(Action::SettingsReport(match result {
+                        Ok(()) => Ok("The kept values are deleted.".into()),
+                        Err(error) => Err(format!("They could not be deleted ({error}).")),
+                    }))
+                });
             }
             Effect::TestWarning => self.start_job(|| {
                 Some(Action::SettingsReport(match warnings::test() {

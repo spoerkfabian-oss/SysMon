@@ -45,6 +45,10 @@ update itself.
 - "Duplicates" finds files of 1 MB and more with the same content. SysMon only reads them. You decide what
   goes to the trash, one file at a time. On drives with btrfs, copies may share their space already, so
   less may become free.
+- "Record" in the tab "Hardware" notes all values every second. "Stop and save …" makes a table (.csv) of
+  them, for example for LibreOffice.
+- A small part of SysMon also keeps one average for each minute of the last 30 days, only on your
+  computer. "Save the last days …" makes a table of them. "Settings …" switches this off.
 - SysMon warns with a message of your desktop when a part is too hot, a drive has less than 10% free
   or 90% of the memory is used. This also works while its window is closed: a small part of SysMon
   starts with your desktop. "Settings …" at the top right switches each kind or everything off, and

@@ -1,0 +1,72 @@
+//! The bar for recording values, above the hardware.
+
+use egui::{Panel, RichText, Ui};
+
+use super::{HOT, look};
+use crate::state::{Action, Recording, State};
+
+pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let panel = Panel::top("recording").show_separator_line(false);
+    panel.frame(look::area()).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            match &state.recording {
+                Recording::Off => {
+                    if ui
+                        .button("Record")
+                        .on_hover_text("Notes all values every second, until you stop it.")
+                        .clicked()
+                    {
+                        actions.push(Action::StartRecording);
+                    }
+                }
+                Recording::Running(table) => {
+                    if look::main_button(ui, "Stop and save …").clicked() {
+                        actions.push(Action::StopRecording);
+                    }
+                    ui.label(RichText::new("Recording").color(HOT).strong());
+                    // One row for each second.
+                    let time = duration(table.len());
+                    ui.label(format!("{time} – keep SysMon open"));
+                }
+                Recording::Unsaved(table) => {
+                    if look::main_button(ui, "Save …").clicked() {
+                        actions.push(Action::SaveRecording);
+                    }
+                    if ui.button("Discard").clicked() {
+                        actions.push(Action::DiscardRecording);
+                    }
+                    let time = duration(table.len());
+                    ui.label(format!("The recording ({time}) is not saved yet."));
+                }
+                Recording::Saving => {
+                    ui.spinner();
+                    ui.label("Saving …");
+                }
+            }
+            if ui
+                .add_enabled(!state.exporting, egui::Button::new("Save the last days …"))
+                .on_hover_text("One row for each minute. SysMon notes them in the background.")
+                .clicked()
+            {
+                actions.push(Action::ExportHistory);
+            }
+        });
+        if let Some(message) = &state.table_message {
+            ui.horizontal_wrapped(|ui| {
+                match message {
+                    Ok(text) => ui.label(text),
+                    Err(text) => ui.colored_label(ui.visuals().warn_fg_color, text),
+                };
+                if ui.button("OK").clicked() {
+                    actions.push(Action::CloseTableMessage);
+                }
+            });
+        }
+    });
+}
+
+/// Like `1:02:03`.
+fn duration(seconds: usize) -> String {
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    format!("{hours}:{minutes:02}:{:02}", seconds % 60)
+}

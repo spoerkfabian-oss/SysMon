@@ -10,7 +10,7 @@ use sysmon_sensors::{Battery, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor,
 
 use super::graph::{Graph, Scale};
 use super::look::{self, ACCENT, HOT, WARM};
-use super::{heat_color, processes, sensors};
+use super::{heat_color, processes, recording, sensors};
 use crate::format;
 use crate::heat::{device, hot_parts};
 use crate::history::{Series, cpu_clock, cpu_temperature};
@@ -35,6 +35,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         });
         return;
     };
+    recording::bar(state, ui, actions);
     let entries = entries(snapshot);
     // The chosen part can be gone, for example an unplugged disk.
     let page = match entries.iter().any(|entry| entry.page == state.page) {

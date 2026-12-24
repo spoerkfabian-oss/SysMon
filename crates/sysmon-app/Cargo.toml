@@ -17,6 +17,7 @@ workspace = true
 anyhow.workspace = true
 eframe.workspace = true
 egui.workspace = true
+jiff.workspace = true
 png.workspace = true
 rfd.workspace = true
 rustix.workspace = true

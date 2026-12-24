@@ -2,6 +2,7 @@
 
 use egui::Ui;
 
+use crate::archive;
 use crate::state::{Action, State};
 
 pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -26,6 +27,16 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             "Warnings appear as messages of your desktop, once for each problem that lasts longer \
              than 30 seconds. For this, a small part of SysMon runs without a window.",
         );
+        ui.add_space(10.0);
+        let text = format!("Keep the values of the last {} days", archive::DAYS);
+        ui.checkbox(&mut settings.history, text);
+        ui.weak(
+            "Temperatures, loads and so on, one average for each minute, only on this computer. \
+             “Save the last days …” in the tab “Hardware” makes a table of them.",
+        );
+        if ui.button("Delete the kept values").clicked() {
+            actions.push(Action::DeleteHistory);
+        }
         ui.add_space(10.0);
         ui.checkbox(&mut settings.timesaver, "Let Timesaver measure SysMon");
         ui.weak(

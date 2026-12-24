@@ -5,6 +5,7 @@ mod graph;
 mod hardware;
 mod look;
 mod processes;
+mod recording;
 mod sensors;
 mod settings;
 #[cfg(test)]
