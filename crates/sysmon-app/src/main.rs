@@ -13,7 +13,6 @@ mod raster;
 mod state;
 mod trash;
 mod ui;
-mod update;
 mod window;
 
 use std::process::ExitCode;

@@ -20,11 +20,8 @@ egui.workspace = true
 png.workspace = true
 rfd.workspace = true
 rustix.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
 sysmon-scan.workspace = true
 sysmon-sensors.workspace = true
-ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

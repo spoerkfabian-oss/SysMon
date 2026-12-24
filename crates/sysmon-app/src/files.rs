@@ -39,17 +39,6 @@ pub(crate) fn show(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Opens a page in the browser. The error is a message for the user.
-pub(crate) fn open_page(address: &str) -> Result<(), String> {
-    if run("xdg-open", &[address]) {
-        Ok(())
-    } else {
-        Err(format!(
-            "The browser cannot be opened. The page is {address}"
-        ))
-    }
-}
-
 fn run(program: &str, arguments: &[&str]) -> bool {
     let status = Command::new(program)
         .args(arguments)

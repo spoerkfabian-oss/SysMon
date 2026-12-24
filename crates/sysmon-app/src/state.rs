@@ -9,7 +9,6 @@ use sysmon_sensors::{Gpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
 use crate::drives::DriveInfo;
 use crate::history::History;
 use crate::trash::{Checked, Outcome, Refusal};
-use crate::update::Release;
 
 /// The two pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,43 +75,6 @@ pub(crate) enum Action {
     ResetRanges,
     Sample(Snapshot),
     Drives(Vec<DriveInfo>),
-    /// Says which program this is, once at the start.
-    Installed(Installed),
-    /// Looks for a new version because the user wants it.
-    CheckUpdate,
-    UpdateChecked(Result<Option<Release>, String>),
-    /// Asks the user about the new version.
-    AskUpdate,
-    /// The user said yes.
-    ConfirmUpdate,
-    CancelUpdate,
-    /// The installation waits for the end of the program.
-    UpdateReady,
-    UpdateFailed(String),
-    OpenDownloadPage,
-}
-
-/// How this program came to this computer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Installed {
-    pub(crate) build: u32,
-    /// The package manager can replace it.
-    pub(crate) package: bool,
-}
-
-/// How far the search for a new version is.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Update {
-    /// Not searched or nothing found.
-    Nothing,
-    /// The user only hears about the result if they asked.
-    Checking {
-        asked: bool,
-    },
-    Available(Release),
-    /// Waits for the answer of the user.
-    Asking(Release),
-    Downloading,
 }
 
 /// What the program must do after an action.
@@ -126,11 +88,6 @@ pub(crate) enum Effect {
     /// A path, and whether it is a folder.
     CheckTrash(Target, PathBuf, bool),
     MoveToTrash(Target, Checked),
-    /// Newer than this build.
-    CheckUpdate(u32),
-    DownloadUpdate(Release),
-    OpenDownloadPage,
-    Close,
 }
 
 /// A file or folder of a certain scan.
@@ -229,9 +186,6 @@ pub(crate) struct State {
     pub(crate) drives: Vec<DriveInfo>,
     ranges: HashMap<SensorId, Range>,
     pub(crate) history: History,
-    /// `None` for programs that were built by hand.
-    pub(crate) installed: Option<Installed>,
-    pub(crate) update: Update,
     generation: Generation,
     home: Option<PathBuf>,
 }
@@ -253,8 +207,6 @@ impl State {
             drives: Vec::new(),
             ranges: HashMap::new(),
             history: History::default(),
-            installed: None,
-            update: Update::Nothing,
             generation: Generation::default(),
             home,
         }
@@ -409,52 +361,6 @@ impl State {
                 }
             }
             Action::Drives(drives) => self.drives = drives,
-            Action::Installed(installed) => {
-                self.installed = Some(installed);
-                return self.check_update(false);
-            }
-            Action::CheckUpdate => {
-                self.message = None;
-                self.notice = None;
-                return self.check_update(true);
-            }
-            Action::UpdateChecked(result) => self.update_checked(result),
-            Action::AskUpdate => {
-                if let Update::Available(release) = &self.update {
-                    self.update = Update::Asking(release.clone());
-                }
-            }
-            Action::CancelUpdate => {
-                if let Update::Asking(release) = &self.update {
-                    self.update = Update::Available(release.clone());
-                }
-            }
-            Action::ConfirmUpdate => {
-                let Update::Asking(release) = &self.update else {
-                    return None;
-                };
-                let release = release.clone();
-                // The program closes after the download.
-                if self.trash.is_some() {
-                    self.message = Some("Wait until everything is in the trash.".into());
-                    self.update = Update::Available(release);
-                    return None;
-                }
-                self.message = None;
-                self.update = Update::Downloading;
-                return Some(Effect::DownloadUpdate(release));
-            }
-            Action::UpdateReady => return Some(Effect::Close),
-            Action::UpdateFailed(reason) => {
-                self.update = Update::Nothing;
-                self.message = Some(format!("The update did not work: {reason}."));
-            }
-            Action::OpenDownloadPage => {
-                if let Update::Asking(release) = &self.update {
-                    self.update = Update::Available(release.clone());
-                }
-                return Some(Effect::OpenDownloadPage);
-            }
             // Until the next sample, `range` gives the current values.
             Action::ResetRanges => self.ranges.clear(),
             Action::Sample(snapshot) => {
@@ -473,42 +379,6 @@ impl State {
             }
         }
         None
-    }
-
-    fn check_update(&mut self, asked: bool) -> Option<Effect> {
-        let build = self.installed?.build;
-        match self.update {
-            Update::Nothing | Update::Available(_) => {
-                self.update = Update::Checking { asked };
-                Some(Effect::CheckUpdate(build))
-            }
-            Update::Checking { .. } => {
-                self.update = Update::Checking { asked };
-                None
-            }
-            Update::Asking(_) | Update::Downloading => None,
-        }
-    }
-
-    fn update_checked(&mut self, result: Result<Option<Release>, String>) {
-        let Update::Checking { asked } = self.update else {
-            return;
-        };
-        // A release without the package cannot be installed yet.
-        let fits = |release: &Release| {
-            let package = self.installed.is_some_and(|installed| installed.package);
-            !package || release.has_package()
-        };
-        let result = result.map(|release| release.filter(fits));
-        self.update = Update::Nothing;
-        match result {
-            Ok(Some(release)) => self.update = Update::Available(release),
-            Ok(None) if asked => self.notice = Some("SysMon is up to date.".into()),
-            Err(reason) if asked => {
-                self.message = Some(format!("Could not look for updates: {reason}."));
-            }
-            Ok(None) | Err(_) => {}
-        }
     }
 
     fn ask_trash(&mut self, node: NodeId) -> Option<Effect> {
@@ -536,9 +406,7 @@ impl State {
         let Some(view) = &self.view else {
             return false;
         };
-        // After the download of an update, the program closes.
-        let idle =
-            self.scanning.is_none() && self.trash.is_none() && self.update != Update::Downloading;
+        let idle = self.scanning.is_none() && self.trash.is_none();
         idle && node != Tree::ROOT && view.scan.tree.kind(node) != Kind::Foreign
     }
 

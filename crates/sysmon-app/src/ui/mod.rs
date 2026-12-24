@@ -6,7 +6,6 @@ mod hardware;
 mod sensors;
 #[cfg(test)]
 mod tests;
-mod update;
 
 use egui::{Color32, Panel, RichText, Ui};
 
@@ -47,37 +46,14 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
                     actions.push(Action::SelectTab(tab));
                 }
             }
-            update::corner(state, ui, &mut actions);
         });
-        messages(state, ui, &mut actions);
         ui.add_space(4.0);
     });
-    update::question(state, ui, &mut actions);
     match state.tab {
         Tab::Disk => disk::show(state, cache, ui, &mut actions),
         Tab::Hardware => hardware::show(state, ui, &mut actions),
     }
     actions
-}
-
-/// Good news and problems, in every tab.
-fn messages(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
-    if let Some(notice) = &state.notice {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(notice);
-            if ui.button("OK").clicked() {
-                actions.push(Action::CloseMessage);
-            }
-        });
-    }
-    if let Some(message) = &state.message {
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(ui.visuals().error_fg_color, message);
-            if ui.button("Close message").clicked() {
-                actions.push(Action::CloseMessage);
-            }
-        });
-    }
 }
 
 fn heat_color(heat: Heat, ui: &Ui) -> Color32 {

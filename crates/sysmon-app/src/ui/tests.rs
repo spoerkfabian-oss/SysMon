@@ -9,8 +9,7 @@ use tempfile::TempDir;
 
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
-use crate::state::{Action, Installed, Page, Tab, Update};
-use crate::update::Source;
+use crate::state::{Action, Page, Tab};
 
 fn program() -> Headless {
     Headless::new(vec2(1200.0, 700.0), 1.0)
@@ -769,89 +768,4 @@ fn a_hot_processor_is_named_once() {
     program.wait();
     assert!(program.texts().contains(&"Hot: CPU (97 °C)"));
     assert!(shows(&program, "power of the CPU"));
-}
-
-/// A program whose search has found the release `tag`.
-fn with_update(package: bool, tag: &str) -> Headless {
-    let mut program = program();
-    // Nothing is asked over the network.
-    program.app.updates = Source::nowhere();
-    program
-        .app
-        .act(Action::Installed(Installed { build: 5, package }));
-    program.app.finish_jobs();
-    program.wait();
-    let found = Source::release_for_tests(tag);
-    click(&mut program, "Build 5");
-    click(&mut program, "Check for updates");
-    // The real answer may already be there.
-    program.app.finish_jobs();
-    program.app.state.update = Update::Checking { asked: true };
-    program.app.act(Action::UpdateChecked(Ok(found)));
-    program.wait();
-    program
-}
-
-#[test]
-fn an_update_starts_only_after_a_yes() {
-    let mut program = with_update(true, "build-6");
-    click(&mut program, "Update available");
-    assert!(
-        shows(&program, "asks for your password"),
-        "{:?}",
-        program.texts()
-    );
-    click(&mut program, "Later");
-    assert!(matches!(program.app.state.update, Update::Available(_)));
-    click(&mut program, "Update available");
-    click(&mut program, "Update now");
-    // The download fails here, and that is said in every tab.
-    click(&mut program, "Hardware");
-    program.app.finish_jobs();
-    program.wait();
-    assert!(shows(&program, "The update did not work"));
-}
-
-#[test]
-fn a_copy_without_a_package_only_links_to_the_page() {
-    let mut program = with_update(false, "build-6");
-    click(&mut program, "Update available");
-    assert!(program.button("Update now").is_none());
-    assert!(program.button("Open download page").is_some());
-}
-
-#[test]
-fn only_a_wanted_search_tells_that_nothing_was_found() {
-    let mut program = with_update(true, "nothing");
-    assert!(shows(&program, "SysMon is up to date"));
-    click(&mut program, "OK");
-    program.app.act(Action::Installed(Installed {
-        build: 5,
-        package: true,
-    }));
-    program.app.finish_jobs();
-    program.wait();
-    assert!(!shows(&program, "Could not look"), "{:?}", program.texts());
-    click(&mut program, "Build 5");
-    click(&mut program, "Check for updates");
-    program.app.finish_jobs();
-    program.wait();
-    assert!(shows(&program, "Could not look for updates"));
-}
-
-#[test]
-fn a_program_built_by_hand_knows_no_updates() {
-    let program = program();
-    assert!(!shows(&program, "Build"));
-    assert_eq!(program.app.state.update, Update::Nothing);
-}
-
-#[test]
-fn nothing_goes_to_the_trash_before_the_program_closes_for_an_update() {
-    let mut program = scanned(&folder());
-    let view = program.app.state.view.as_ref().unwrap();
-    let films = view.scan.tree.children(Tree::ROOT)[0];
-    assert!(program.app.state.may_trash(films));
-    program.app.state.update = Update::Downloading;
-    assert!(!program.app.state.may_trash(films));
 }
