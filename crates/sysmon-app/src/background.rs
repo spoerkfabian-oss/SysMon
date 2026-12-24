@@ -211,9 +211,10 @@ mod tests {
         assert!(screen.is_there());
         drop(listener);
         assert!(!screen.is_there());
-        // The next user of the computer.
-        std::fs::remove_file(dir.path().join("wayland-0")).unwrap();
-        let _listener = UnixListener::bind(dir.path().join("wayland-0")).unwrap();
+        // The next user of the computer. Both files exist for a moment, so that they surely differ.
+        let _listener = UnixListener::bind(dir.path().join("new")).unwrap();
+        std::fs::rename(dir.path().join("new"), dir.path().join("wayland-0")).unwrap();
+        assert!(UnixStream::connect(dir.path().join("wayland-0")).is_ok());
         assert!(!screen.is_there());
 
         let x11 = find("DISPLAY", ":7.0").unwrap();
