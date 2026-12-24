@@ -1018,3 +1018,63 @@ fn warnings_can_be_switched_off() {
     let effect = state.apply(Action::ChangeSettings(Settings::default()));
     assert_eq!(effect, Some(Effect::SaveSettings(Settings::default())));
 }
+
+#[test]
+fn settings_are_kept_and_shared_between_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config/settings.json");
+    let window = || {
+        let mut program = program();
+        program.app.start_background = || Err(std::io::Error::other("started"));
+        program.app.use_settings(Some(file.clone()));
+        program.app.finish_jobs();
+        program
+    };
+    let message = |program: &Headless| match &program.app.state.warnings.as_ref()?.message {
+        Some(Err(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let (mut first, mut second) = (window(), window());
+    let off = Settings {
+        warn: false,
+        ..Settings::default()
+    };
+    first.app.act(Action::OpenWarnings);
+    first.app.act(Action::ChangeSettings(off));
+    first.app.finish_jobs();
+    assert_eq!(Settings::load(&file), off);
+    assert_eq!(message(&first), None, "nothing to start");
+
+    // The other window learns of it before anything can be changed there.
+    assert!(second.app.state.settings.any());
+    second.app.act(Action::OpenWarnings);
+    second.app.finish_jobs();
+    assert_eq!(second.app.state.settings, off);
+    assert_eq!(window().app.state.settings, off);
+
+    second.app.act(Action::ChangeSettings(Settings::default()));
+    second.app.finish_jobs();
+    assert!(message(&second).unwrap().contains("started"));
+    assert!(Settings::load(&file).any());
+}
+
+#[test]
+fn settings_that_cannot_be_saved_are_not_shown_as_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config"), "a file, not a folder").unwrap();
+    let mut program = program();
+    program.app.start_background = || Ok(());
+    program
+        .app
+        .use_settings(Some(dir.path().join("config/settings.json")));
+    program.app.act(Action::OpenWarnings);
+    let off = Settings {
+        warn: false,
+        ..Settings::default()
+    };
+    program.app.act(Action::ChangeSettings(off));
+    program.app.finish_jobs();
+    assert_eq!(program.app.state.settings, Settings::default());
+    program.wait();
+    assert!(shows(&program, "could not be changed"));
+}

@@ -1,6 +1,7 @@
 //! Connects the state with the window, the scanner and the sensors.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +42,8 @@ pub(crate) struct App {
     wants_processes: Arc<AtomicBool>,
     /// Where the settings are kept. `None` in tests and pictures.
     store: Option<Arc<Store>>,
+    /// Starts the program that warns.
+    pub(crate) start_background: fn() -> io::Result<()>,
 }
 
 impl App {
@@ -61,6 +64,7 @@ impl App {
             waiting: None,
             wants_processes: Arc::default(),
             store: None,
+            start_background: background::start,
         }
     }
 
@@ -80,12 +84,13 @@ impl App {
             return;
         };
         self.state.settings = Settings::load(&file);
-        self.store = Some(Arc::new(Store::new(file, self.state.settings)));
+        self.store = Some(Arc::new(Store::new(file)));
         if self.state.settings.any() {
-            self.start_job(|| {
+            let start = self.start_background;
+            self.start_job(move || {
                 // Nobody has asked for it, so a problem is no news. The window about warnings
                 // tells it when something is changed there.
-                let _ = background::start();
+                let _ = start();
                 None
             });
         }
@@ -160,17 +165,23 @@ impl App {
                     return;
                 };
                 store.set(settings);
+                let start = self.start_background;
                 self.start_job(move || {
-                    let saved = store.save();
-                    let done = saved.and_then(|()| match settings.any() {
-                        true => background::start(),
+                    let done = store.save().and_then(|()| match store.load().any() {
+                        true => start(),
                         // It reads the settings and ends itself.
                         false => Ok(()),
                     });
-                    let error = done.err()?;
-                    let text = format!("This could not be changed ({error}).");
-                    Some(Action::WarningsReport(Err(text)))
+                    let problem = done.err();
+                    let problem =
+                        problem.map(|error| format!("This could not be changed ({error})."));
+                    Some(Action::SettingsLoaded(store.load(), problem))
                 });
+            }
+            Effect::LoadSettings => {
+                if let Some(store) = self.store.clone() {
+                    self.start_job(move || Some(Action::SettingsLoaded(store.load(), None)));
+                }
             }
             Effect::TestWarning => self.start_job(|| {
                 Some(Action::WarningsReport(match warnings::test() {

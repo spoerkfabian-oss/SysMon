@@ -97,6 +97,8 @@ pub(crate) enum Action {
     /// The user has switched something on or off.
     ChangeSettings(Settings),
     TestWarning,
+    /// What is really in the settings file, and what went wrong.
+    SettingsLoaded(Settings, Option<String>),
     /// Good news, or else a problem, for the window about warnings.
     WarningsReport(Result<String, String>),
     CheckUpdate(Asked),
@@ -182,6 +184,8 @@ pub(crate) enum Effect {
     /// Ends processes, by force or not.
     EndProcesses(Vec<ProcessId>, bool),
     SaveSettings(Settings),
+    /// Reads them again, because another window may have changed them.
+    LoadSettings,
     /// Shows a warning that means nothing.
     TestWarning,
     /// Looks for something newer than this build.
@@ -542,7 +546,16 @@ impl State {
             }
             Action::ProcessesEnded(ended) => self.processes_ended(ended),
             Action::CloseProcessMessage => self.processes.message = None,
-            Action::OpenWarnings => self.warnings = Some(Warnings::default()),
+            Action::OpenWarnings => {
+                self.warnings = Some(Warnings::default());
+                return Some(Effect::LoadSettings);
+            }
+            Action::SettingsLoaded(settings, problem) => {
+                self.settings = settings;
+                if let (Some(warnings), Some(problem)) = (&mut self.warnings, problem) {
+                    warnings.message = Some(Err(problem));
+                }
+            }
             Action::CloseWarnings => self.warnings = None,
             Action::ChangeSettings(settings) => {
                 self.settings = settings;

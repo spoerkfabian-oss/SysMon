@@ -68,6 +68,7 @@ pub(crate) fn problems(
             urgent: false,
         });
     }
+    let mut full = Vec::new();
     for DriveInfo { drive, space } in drives.iter().filter(|_| settings.drives) {
         let Some(space) = space.filter(|space| space.total > 0 && !space.read_only) else {
             continue;
@@ -75,6 +76,11 @@ pub(crate) fn problems(
         if drive.is_network() || percent(space.available, space.total) >= FREE {
             continue;
         }
+        // Parts of one btrfs drive share its space.
+        if full.contains(&&drive.source) {
+            continue;
+        }
+        full.push(&drive.source);
         let name = match drive.point.file_name() {
             Some(name) => format!("Drive “{}”", format::name(name)),
             None => "The system drive".into(),
@@ -126,15 +132,16 @@ impl Watch {
         }
         self.courses
             .retain(|_, course| course.wrong || (course.warned && now - course.since < CALM));
-        let mut due = Vec::new();
+        let mut due: Vec<Problem> = Vec::new();
         for problem in wrong {
             let course = self.courses.entry(problem.key.clone()).or_insert(Course {
                 wrong: true,
                 since: now,
                 warned: false,
             });
-            // Two devices can have the same name.
-            if !course.warned && now - course.since >= LASTING && !due.contains(&problem) {
+            // Two devices can have the same name, but different temperatures.
+            let told = course.warned || due.iter().any(|other| other.key == problem.key);
+            if !told && now - course.since >= LASTING {
                 due.push(problem);
             }
         }
@@ -333,6 +340,32 @@ mod tests {
         // Another one counts for itself.
         assert_eq!(at(&mut watch, 2000, [wrong("a"), wrong("b")].concat()), 0);
         assert_eq!(at(&mut watch, 2030, [wrong("a"), wrong("b")].concat()), 1);
+    }
+
+    #[test]
+    fn two_devices_with_the_same_name_give_one_warning() {
+        let mut watch = Watch::default();
+        let both = || {
+            let mut both = [wrong("a"), wrong("a")].concat();
+            both[1].text = "warmer".into();
+            both
+        };
+        assert_eq!(at(&mut watch, 0, both()), 0);
+        assert_eq!(at(&mut watch, 30, both()), 1);
+        assert_eq!(at(&mut watch, 40, both()), 0);
+    }
+
+    #[test]
+    fn parts_of_one_drive_give_one_warning() {
+        let mut drives = vec![
+            drive("/", "btrfs", 0, false),
+            drive("/home", "btrfs", 0, false),
+        ];
+        let found =
+            |drives: &[DriveInfo]| titles(Settings::default(), &Snapshot::default(), drives).len();
+        assert_eq!(found(&drives), 1);
+        drives[1].drive.source = "/dev/y".into();
+        assert_eq!(found(&drives), 2);
     }
 
     #[test]

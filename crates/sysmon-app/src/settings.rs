@@ -1,9 +1,9 @@
 //! What the user has switched on and off, in a small file in the home folder.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -63,39 +63,53 @@ impl Settings {
             "drives": self.drives,
             "memory": self.memory,
         }});
-        fs::create_dir_all(file.parent().unwrap_or(Path::new("/")))?;
-        let new = file.with_extension("new");
-        fs::write(&new, format!("{json:#}\n"))?;
-        fs::rename(new, file)
+        let folder = file.parent().unwrap_or(Path::new("/"));
+        fs::create_dir_all(folder)?;
+        let mut new = tempfile::NamedTempFile::new_in(folder)?;
+        writeln!(new, "{json:#}")?;
+        new.persist(file)?;
+        Ok(())
     }
 }
 
 /// Saves settings from several threads, and always the newest ones last.
 pub(crate) struct Store {
     file: PathBuf,
-    newest: Mutex<Settings>,
+    /// What the user has changed and is not in the file yet.
+    unsaved: Mutex<Option<Settings>>,
     writing: Mutex<()>,
 }
 
 impl Store {
-    pub(crate) fn new(file: PathBuf, settings: Settings) -> Self {
+    pub(crate) fn new(file: PathBuf) -> Self {
         Self {
             file,
-            newest: Mutex::new(settings),
+            unsaved: Mutex::default(),
             writing: Mutex::default(),
         }
     }
 
     /// Never waits for the disk.
     pub(crate) fn set(&self, settings: Settings) {
-        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = settings;
+        *self.unsaved() = Some(settings);
     }
 
-    /// Writes what was set last.
+    /// Writes what was set last. What cannot be written is given up.
     pub(crate) fn save(&self) -> io::Result<()> {
         let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let settings = *self.newest.lock().unwrap_or_else(PoisonError::into_inner);
-        settings.save(&self.file)
+        let settings = self.unsaved().take();
+        settings.map_or(Ok(()), |settings| settings.save(&self.file))
+    }
+
+    /// The settings that count now. Another window may have changed them.
+    pub(crate) fn load(&self) -> Settings {
+        let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let unsaved = *self.unsaved();
+        unsaved.unwrap_or_else(|| Settings::load(&self.file))
+    }
+
+    fn unsaved(&self) -> MutexGuard<'_, Option<Settings>> {
+        self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -126,7 +140,7 @@ mod tests {
                 ..Settings::default()
             },
         ] {
-            let store = Store::new(file.clone(), Settings::default());
+            let store = Store::new(file.clone());
             store.set(settings);
             store.save().unwrap();
             assert_eq!(Settings::load(&file), settings);

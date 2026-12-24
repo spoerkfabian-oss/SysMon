@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ const NVIDIA: Duration = Duration::from_secs(15);
 pub(crate) fn start() -> io::Result<()> {
     let mut child = Command::new(program(&std::env::current_exe()?).0)
         .arg(OPTION)
+        // Else a drive that the window was started from could not be ejected.
+        .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -48,7 +51,8 @@ pub(crate) fn run() -> Result<()> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let runtime = runtime.context("there is no desktop (XDG_RUNTIME_DIR is missing)")?;
     // Belongs to this process until it ends, also if it crashes.
-    let Some(_only) = lock(&runtime.join("sysmon-desktop.lock"))? else {
+    let lock_path = runtime.join("sysmon-desktop.lock");
+    let Some(only) = lock(&lock_path)? else {
         return Ok(());
     };
     let screen = Screen::find(&runtime, |name| std::env::var_os(name));
@@ -57,7 +61,8 @@ pub(crate) fn run() -> Result<()> {
     let news = drives::start(egui::Context::default());
     let mut drives = Vec::new();
     let mut watch = Watch::default();
-    while screen.is_there() {
+    // After logging out the lock file is gone. The next login has a new one and its own process.
+    while screen.is_there() && is_same(&only, &lock_path) {
         let settings = Settings::load(&settings);
         if !settings.any() {
             break;
@@ -108,8 +113,41 @@ fn lock(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+/// Whether the path still leads to this open file.
+fn is_same(file: &File, path: &Path) -> bool {
+    let (Ok(file), Ok(there)) = (file.metadata(), path.metadata()) else {
+        return false;
+    };
+    (file.dev(), file.ino()) == (there.dev(), there.ino())
+}
+
 /// The desktop, which is gone after logging out. Linux does not end other programs then.
-struct Screen(Vec<PathBuf>);
+struct Screen(Vec<Socket>);
+
+/// The door to the desktop. The login screen or somebody else can open a new one with the same name.
+struct Socket {
+    path: PathBuf,
+    /// The file and when it was made, if it could be seen at the start.
+    id: Option<(u64, i64, i64)>,
+}
+
+impl Socket {
+    fn new(path: PathBuf) -> Self {
+        let id = Self::id(&path);
+        Self { path, id }
+    }
+
+    fn id(path: &Path) -> Option<(u64, i64, i64)> {
+        let data = path.metadata().ok()?;
+        Some((data.ino(), data.mtime(), data.mtime_nsec()))
+    }
+
+    fn is_there(&self) -> bool {
+        self.id.is_some()
+            && Self::id(&self.path) == self.id
+            && UnixStream::connect(&self.path).is_ok()
+    }
+}
 
 impl Screen {
     fn find(runtime: &Path, variable: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<Self> {
@@ -121,12 +159,12 @@ impl Screen {
             let number = name.strip_prefix(':')?.split('.').next()?.to_owned();
             Some(Path::new("/tmp/.X11-unix").join(format!("X{number}")))
         });
-        let sockets: Vec<_> = wayland.into_iter().chain(x11).collect();
+        let sockets: Vec<_> = wayland.into_iter().chain(x11).map(Socket::new).collect();
         (!sockets.is_empty()).then_some(Self(sockets))
     }
 
     fn is_there(&self) -> bool {
-        self.0.iter().any(|path| UnixStream::connect(path).is_ok())
+        self.0.iter().any(Socket::is_there)
     }
 }
 
@@ -144,7 +182,12 @@ mod tests {
         assert!(first.is_some());
         assert!(lock(&path).unwrap().is_none());
         drop(first);
-        assert!(lock(&path).unwrap().is_some());
+        let second = lock(&path).unwrap().unwrap();
+        assert!(is_same(&second, &path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_same(&second, &path));
+        let _new = lock(&path).unwrap().unwrap();
+        assert!(!is_same(&second, &path));
     }
 
     #[test]
@@ -168,9 +211,13 @@ mod tests {
         assert!(screen.is_there());
         drop(listener);
         assert!(!screen.is_there());
+        // The next user of the computer.
+        std::fs::remove_file(dir.path().join("wayland-0")).unwrap();
+        let _listener = UnixListener::bind(dir.path().join("wayland-0")).unwrap();
+        assert!(!screen.is_there());
 
         let x11 = find("DISPLAY", ":7.0").unwrap();
-        assert_eq!(x11.0, [Path::new("/tmp/.X11-unix/X7")]);
+        assert_eq!(x11.0[0].path, Path::new("/tmp/.X11-unix/X7"));
         assert!(find("DISPLAY", "").is_none());
     }
 }
