@@ -26,4 +26,5 @@ sysmon-scan.workspace = true
 sysmon-sensors.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+trace-client.workspace = true
 ureq.workspace = true

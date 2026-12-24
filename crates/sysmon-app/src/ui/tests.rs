@@ -990,7 +990,7 @@ fn only_what_is_visible_can_be_ended() {
 #[test]
 fn warnings_can_be_switched_off() {
     let mut program = program();
-    click(&mut program, "Warnings …");
+    click(&mut program, "Settings …");
     assert!(program.app.state.settings.any());
     let kind = |program: &mut Headless, label| {
         let place = program.text(label).unwrap();
@@ -1007,12 +1007,16 @@ fn warnings_can_be_switched_off() {
     );
     kind(&mut program, "Warn me, also when SysMon is closed");
     assert!(!program.app.state.settings.any());
-    let report = Action::WarningsReport(Err("no room".into()));
+    let report = Action::SettingsReport(Err("no room".into()));
     program.app.act(report);
     program.wait();
     assert!(shows(&program, "no room"));
     click(&mut program, "Close");
-    assert!(program.app.state.warnings.is_none());
+    assert!(program.app.state.settings_window.is_none());
+
+    click(&mut program, "Settings …");
+    kind(&mut program, "Let Timesaver measure SysMon");
+    assert!(!program.app.state.settings.timesaver);
 
     let state = &mut program.app.state;
     let effect = state.apply(Action::ChangeSettings(Settings::default()));
@@ -1030,7 +1034,7 @@ fn settings_are_kept_and_shared_between_windows() {
         program.app.finish_jobs();
         program
     };
-    let message = |program: &Headless| match &program.app.state.warnings.as_ref()?.message {
+    let message = |program: &Headless| match &program.app.state.settings_window.as_ref()?.message {
         Some(Err(text)) => Some(text.clone()),
         _ => None,
     };
@@ -1039,7 +1043,7 @@ fn settings_are_kept_and_shared_between_windows() {
         warn: false,
         ..Settings::default()
     };
-    first.app.act(Action::OpenWarnings);
+    first.app.act(Action::OpenSettings);
     first.app.act(Action::ChangeSettings(off));
     first.app.finish_jobs();
     assert_eq!(Settings::load(&file), off);
@@ -1047,7 +1051,7 @@ fn settings_are_kept_and_shared_between_windows() {
 
     // The other window learns of it before anything can be changed there.
     assert!(second.app.state.settings.any());
-    second.app.act(Action::OpenWarnings);
+    second.app.act(Action::OpenSettings);
     second.app.finish_jobs();
     assert_eq!(second.app.state.settings, off);
     assert_eq!(window().app.state.settings, off);
@@ -1067,7 +1071,7 @@ fn settings_that_cannot_be_saved_are_not_shown_as_changed() {
     program
         .app
         .use_settings(Some(dir.path().join("config/settings.json")));
-    program.app.act(Action::OpenWarnings);
+    program.app.act(Action::OpenSettings);
     let off = Settings {
         warn: false,
         ..Settings::default()

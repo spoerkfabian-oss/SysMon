@@ -92,15 +92,15 @@ pub(crate) enum Action {
     CancelEnd,
     ProcessesEnded(Ended),
     CloseProcessMessage,
-    OpenWarnings,
-    CloseWarnings,
+    OpenSettings,
+    CloseSettings,
     /// The user has switched something on or off.
     ChangeSettings(Settings),
     TestWarning,
     /// What is really in the settings file, and what went wrong.
     SettingsLoaded(Settings, Option<String>),
-    /// Good news, or else a problem, for the window about warnings.
-    WarningsReport(Result<String, String>),
+    /// Good news, or else a problem, for the settings window.
+    SettingsReport(Result<String, String>),
     CheckUpdate(Asked),
     UpdateChecked(Asked, Result<Option<Release>, UpdateError>),
     /// Asks the user whether to install the update.
@@ -140,9 +140,9 @@ pub(crate) struct Ending {
     pub(crate) running: bool,
 }
 
-/// The window for switching warnings on and off.
+/// The settings window.
 #[derive(Default)]
-pub(crate) struct Warnings {
+pub(crate) struct SettingsWindow {
     /// Good news, or else a problem.
     pub(crate) message: Option<Result<String, String>>,
 }
@@ -289,8 +289,8 @@ pub(crate) struct State {
     pub(crate) trash: Option<Trash>,
     pub(crate) processes: ProcessList,
     pub(crate) settings: Settings,
-    /// The window about warnings, if it is open.
-    pub(crate) warnings: Option<Warnings>,
+    /// The settings window, if it is open.
+    pub(crate) settings_window: Option<SettingsWindow>,
     pub(crate) update: Update,
     /// News about updates: good news, or else a problem.
     pub(crate) update_message: Option<Result<String, String>>,
@@ -318,7 +318,7 @@ impl State {
             trash: None,
             processes: ProcessList::default(),
             settings: Settings::default(),
-            warnings: None,
+            settings_window: None,
             update: Update::None,
             update_message: None,
             origin: Origin::Local,
@@ -546,25 +546,25 @@ impl State {
             }
             Action::ProcessesEnded(ended) => self.processes_ended(ended),
             Action::CloseProcessMessage => self.processes.message = None,
-            Action::OpenWarnings => {
-                self.warnings = Some(Warnings::default());
+            Action::OpenSettings => {
+                self.settings_window = Some(SettingsWindow::default());
                 return Some(Effect::LoadSettings);
             }
             Action::SettingsLoaded(settings, problem) => {
                 self.settings = settings;
-                if let (Some(warnings), Some(problem)) = (&mut self.warnings, problem) {
-                    warnings.message = Some(Err(problem));
+                if let (Some(window), Some(problem)) = (&mut self.settings_window, problem) {
+                    window.message = Some(Err(problem));
                 }
             }
-            Action::CloseWarnings => self.warnings = None,
+            Action::CloseSettings => self.settings_window = None,
             Action::ChangeSettings(settings) => {
                 self.settings = settings;
                 return Some(Effect::SaveSettings(settings));
             }
             Action::TestWarning => return Some(Effect::TestWarning),
-            Action::WarningsReport(message) => {
-                if let Some(warnings) = &mut self.warnings {
-                    warnings.message = Some(message);
+            Action::SettingsReport(message) => {
+                if let Some(window) = &mut self.settings_window {
+                    window.message = Some(message);
                 }
             }
             Action::CheckUpdate(asked) => return self.check_update(asked),

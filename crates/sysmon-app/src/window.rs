@@ -1,15 +1,18 @@
 //! The real window.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use egui::vec2;
+use trace_client::{frame_mark, zone};
 
 use crate::app::App;
 use crate::drives;
 use crate::monitor;
 use crate::settings::Settings;
 use crate::state::{Action, Asked, Page, Tab};
+use crate::trace::Traced;
 use crate::update;
 
 const TITLE: &str = "SysMon";
@@ -35,9 +38,11 @@ pub(crate) fn run(
         options,
         Box::new(move |creation| {
             let mut app = App::new(&creation.egui_ctx);
+            let tracer = app.tracer();
             app.watch(monitor::start(
                 creation.egui_ctx.clone(),
                 app.wants_processes(),
+                Traced::new(Arc::clone(&tracer), "Sensors"),
             ));
             app.watch_drives(drives::start(creation.egui_ctx.clone()));
             app.act(Action::SelectTab(tab));
@@ -51,7 +56,10 @@ pub(crate) fn run(
             if let Some(folder) = folder {
                 app.scan(&folder);
             }
-            Ok(Box::new(Window(app)))
+            // Only now, because the settings may forbid it.
+            tracer.start();
+            let traced = Traced::new(tracer, "Window");
+            Ok(Box::new(Window(app, traced)))
         }),
     );
     start.map_err(|error| {
@@ -60,15 +68,20 @@ pub(crate) fn run(
     })
 }
 
-struct Window(App);
+struct Window(App, Traced);
 
 impl eframe::App for Window {
     /// Also runs while the window is hidden, so that the samples do not pile up.
     fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+        self.1.follow();
         self.0.news();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        self.0.ui(ui);
+        {
+            zone!("Draw the window");
+            self.0.ui(ui);
+        }
+        frame_mark!();
     }
 }

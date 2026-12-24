@@ -16,6 +16,7 @@
 - 2026-12-24: SysMon takes over the look of the owner's app Musiton: flat, square, dark.
 - 2026-12-24: SysMon warns of heat, full drives and full memory, always, also in the background. It must
   be possible to switch it off. No warning about the battery.
+- 2026-12-24: Timesaver is a standard tool in every app, always built in, for example for finding bugs.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
@@ -84,6 +85,11 @@
 - 2026-12-24: A problem must last 30 seconds. The same one is told again only after 10 good minutes, or
   after the next login. Network and read-only drives are left out.
 - 2026-12-24: Settings are a small JSON file. What is missing in it counts as switched on.
+- 2026-12-24: Timesaver's client wakes up 100 times per second even without a viewer (0.3 % of a processor
+  core). So SysMon starts it only while something listens at port 47800, seen in `/proc/net/tcp`.
+- 2026-12-24: The client is pinned to a commit. To update it, change `rev` in `Cargo.toml`. The background
+  process that warns is not measured, because it must stay as small as possible.
+- 2026-12-24: "Warnings …" is now "Settings …", because there is more than one kind of setting.
 
 ## Open questions for the owner
 - None.

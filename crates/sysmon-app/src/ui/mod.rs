@@ -6,10 +6,10 @@ mod hardware;
 mod look;
 mod processes;
 mod sensors;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod update;
-mod warnings;
 
 use egui::{Align, Color32, Layout, Panel, RichText, Ui, vec2};
 
@@ -42,8 +42,8 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 update::button(state, ui, &mut actions);
-                if ui.button("Warnings …").clicked() {
-                    actions.push(Action::OpenWarnings);
+                if ui.button("Settings …").clicked() {
+                    actions.push(Action::OpenSettings);
                 }
             });
         });
@@ -54,7 +54,7 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
         Tab::Hardware => hardware::show(state, ui, &mut actions),
     }
     update::dialog(state, ui, &mut actions);
-    warnings::dialog(state, ui, &mut actions);
+    settings::dialog(state, ui, &mut actions);
     actions
 }
 

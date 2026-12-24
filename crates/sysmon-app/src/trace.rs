@@ -1,0 +1,175 @@
+//! Shows Timesaver, our tool for finding slow places, how long the work of SysMon takes.
+//!
+//! The client of Timesaver wakes up a hundred times per second even if nobody listens. So it is
+//! only started while Timesaver is open, which can be seen without connecting to it.
+
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use trace_client::{Config, DEFAULT_PORT, Handle, Session};
+
+const INTERVAL: Duration = Duration::from_secs(2);
+/// SysMon measures little, so a small buffer for each thread is enough.
+const CONFIG: Config = Config {
+    events_per_thread: 4096,
+};
+
+/// Decides whether there is a session with Timesaver.
+#[derive(Default)]
+pub(crate) struct Tracer {
+    wanted: AtomicBool,
+    /// Grows with every session.
+    number: AtomicU64,
+    handle: Mutex<Option<Handle>>,
+}
+
+impl Tracer {
+    /// Whether the user allows it.
+    pub(crate) fn allow(&self, wanted: bool) {
+        self.wanted.store(wanted, Relaxed);
+    }
+
+    /// Looks for Timesaver until the program ends.
+    pub(crate) fn start(self: &Arc<Self>) {
+        let tracer = Arc::clone(self);
+        thread::spawn(move || {
+            let mut session = None;
+            loop {
+                tracer.check(&mut session, DEFAULT_PORT);
+                thread::sleep(INTERVAL);
+            }
+        });
+    }
+
+    /// Starts or ends the session if something has changed.
+    fn check(&self, session: &mut Option<Session>, port: u16) {
+        let listens = || {
+            let table = fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+            listens(&table, port)
+        };
+        let wanted = self.wanted.load(Relaxed) && listens();
+        if wanted == session.is_some() {
+            return;
+        }
+        // Without a session nothing is measured. That is no problem of the user.
+        *session = wanted
+            .then(|| Session::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), CONFIG).ok())
+            .flatten();
+        let handle = session.as_ref().map(|session| session.handle().clone());
+        let new = handle.is_some();
+        *self.handle.lock().unwrap_or_else(PoisonError::into_inner) = handle;
+        if new {
+            self.number.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+/// A thread that is measured.
+pub(crate) struct Traced {
+    tracer: Arc<Tracer>,
+    name: &'static str,
+    /// The last session it has joined.
+    joined: u64,
+}
+
+impl Traced {
+    pub(crate) fn new(tracer: Arc<Tracer>, name: &'static str) -> Self {
+        Self {
+            tracer,
+            name,
+            joined: 0,
+        }
+    }
+
+    /// Joins a new session. Call it on the thread before each round of work.
+    pub(crate) fn follow(&mut self) {
+        let number = self.tracer.number.load(Relaxed);
+        if number == self.joined {
+            return;
+        }
+        // Never waits; else it is tried again in the next round.
+        if let Ok(handle) = self.tracer.handle.try_lock() {
+            if let Some(handle) = &*handle {
+                handle.register_thread(self.name);
+            }
+            self.joined = number;
+        }
+    }
+}
+
+/// Whether a program on this computer waits for connections at `127.0.0.1` and this port,
+/// according to the content of `/proc/net/tcp`.
+fn listens(table: &str, port: u16) -> bool {
+    /// How Linux writes "waits for connections" there.
+    const LISTEN: &str = "0A";
+    let address = format!("0100007F:{port:04X}");
+    table.lines().skip(1).any(|line| {
+        let mut words = line.split_ascii_whitespace().skip(1);
+        words.next() == Some(&address) && words.nth(1) == Some(LISTEN)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    use trace_client::{frame_mark, zone};
+
+    use super::*;
+
+    #[test]
+    fn a_waiting_viewer_is_recognised() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:BAB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 132 1 0 100 0 0 10 0
+   1: 0100007F:B18B 0100007F:BAB9 01 00000000:00000000 00:00000000 00000000  1000        0 133 1 0 100 0 0 10 0
+   2: 0100007F:BAB9 0100007F:B18B 01 00000000:00000000 00:00000000 00000000  1000        0 134 1 0 100 0 0 10 0";
+        assert!(listens(table, 47800));
+        assert!(!listens(table, 47801), "only a connection");
+        assert!(!listens(table, 47802));
+        assert!(!listens("", 47800));
+    }
+
+    #[test]
+    fn measures_only_while_somebody_watches_and_the_user_allows_it() {
+        let viewer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = viewer.local_addr().unwrap().port();
+        let tracer = Arc::new(Tracer::default());
+        let mut thread = Traced::new(Arc::clone(&tracer), "Test thread");
+        let mut session = None;
+
+        tracer.check(&mut session, port);
+        assert!(session.is_none(), "not allowed");
+        tracer.allow(true);
+        tracer.check(&mut session, port);
+        let (mut stream, _) = viewer.accept().unwrap();
+        while !session.as_ref().unwrap().handle().is_connected() {
+            thread::yield_now();
+        }
+        thread.follow();
+        {
+            zone!("Test work");
+        }
+        frame_mark!();
+        tracer.allow(false);
+        tracer.check(&mut session, port);
+        assert!(session.is_none());
+        let mut trace = Vec::new();
+        stream.read_to_end(&mut trace).unwrap();
+        for name in ["Test thread", "Test work"] {
+            let found = trace
+                .windows(name.len())
+                .any(|part| part == name.as_bytes());
+            assert!(found, "{name}");
+        }
+
+        tracer.allow(true);
+        drop((viewer, stream));
+        tracer.check(&mut session, port);
+        assert!(session.is_none(), "nobody watches");
+    }
+}

@@ -10,9 +10,11 @@ use egui::{
 use sysmon_scan::{
     Area, Category, Cell, Filter, Hint, Kind, NodeId, Reason, Shown, Special, Tree, cells,
 };
+use trace_client::zone;
 
 use super::look::{self, ACCENT, WARM};
 use super::triangle;
+
 use crate::drives::DriveInfo;
 use crate::format;
 use crate::state::{Action, Generation, State, Trash, TrashStep, View};
@@ -374,6 +376,7 @@ impl Rows {
 }
 
 fn list(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
+    zone!("List of files");
     let shown = view.shown();
     let fits = |old: &Rows| {
         (old.generation, old.folder, old.changes)
@@ -617,6 +620,7 @@ fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Actio
 }
 
 fn treemap(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
+    zone!("Treemap");
     let tree = &view.scan.tree;
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
     let fits = |old: &Treemap| {

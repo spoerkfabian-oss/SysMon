@@ -1,16 +1,16 @@
-//! The window for switching warnings on and off.
+//! The settings window.
 
 use egui::Ui;
 
 use crate::state::{Action, State};
 
 pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
-    let Some(warnings) = &state.warnings else {
+    let Some(window) = &state.settings_window else {
         return;
     };
-    let modal = egui::Modal::new(egui::Id::unique("warnings")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("settings")).show(ui.ctx(), |ui| {
         ui.set_width(440.0);
-        ui.heading("Warnings");
+        ui.heading("Settings");
         ui.add_space(6.0);
         let mut settings = state.settings;
         ui.checkbox(&mut settings.warn, "Warn me, also when SysMon is closed");
@@ -21,15 +21,21 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 ui.checkbox(&mut settings.memory, "90% of the memory is used");
             });
         });
-        if settings != state.settings {
-            actions.push(Action::ChangeSettings(settings));
-        }
         ui.add_space(6.0);
         ui.weak(
             "Warnings appear as messages of your desktop, once for each problem that lasts longer \
              than 30 seconds. For this, a small part of SysMon runs without a window.",
         );
-        match &warnings.message {
+        ui.add_space(10.0);
+        ui.checkbox(&mut settings.timesaver, "Let Timesaver measure SysMon");
+        ui.weak(
+            "Timesaver is our tool for finding slow places. While it is open on this computer, \
+             SysMon tells it how long its own work takes, and nothing else.",
+        );
+        if settings != state.settings {
+            actions.push(Action::ChangeSettings(settings));
+        }
+        match &window.message {
             Some(Ok(text)) => {
                 ui.label(text);
             }
@@ -41,7 +47,7 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if ui.button("Close").clicked() {
-                actions.push(Action::CloseWarnings);
+                actions.push(Action::CloseSettings);
             }
             if ui.button("Show a test message").clicked() {
                 actions.push(Action::TestWarning);
@@ -49,6 +55,6 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         });
     });
     if modal.should_close() {
-        actions.push(Action::CloseWarnings);
+        actions.push(Action::CloseSettings);
     }
 }

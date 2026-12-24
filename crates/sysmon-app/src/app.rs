@@ -11,11 +11,13 @@ use std::time::Duration;
 
 use sysmon_scan::ScanHandle;
 use sysmon_sensors::Snapshot;
+use trace_client::zone;
 
 use crate::drives::DriveInfo;
 use crate::picker;
 use crate::settings::{Settings, Store};
 use crate::state::{Action, Effect, Generation, State};
+use crate::trace::Tracer;
 use crate::ui::{self, Cache};
 use crate::{background, files, processes, trash, update, warnings};
 
@@ -40,6 +42,7 @@ pub(crate) struct App {
     waiting: Option<update::Waiting>,
     /// Whether the samples need the running processes.
     wants_processes: Arc<AtomicBool>,
+    tracer: Arc<Tracer>,
     /// Where the settings are kept. `None` in tests and pictures.
     store: Option<Arc<Store>>,
     /// Starts the program that warns.
@@ -63,6 +66,7 @@ impl App {
             trash_command: trash::command(),
             waiting: None,
             wants_processes: Arc::default(),
+            tracer: Arc::default(),
             store: None,
             start_background: background::start,
         }
@@ -84,11 +88,12 @@ impl App {
             return;
         };
         self.state.settings = Settings::load(&file);
+        self.tracer.allow(self.state.settings.timesaver);
         self.store = Some(Arc::new(Store::new(file)));
         if self.state.settings.any() {
             let start = self.start_background;
             self.start_job(move || {
-                // Nobody has asked for it, so a problem is no news. The window about warnings
+                // Nobody has asked for it, so a problem is no news. The settings window
                 // tells it when something is changed there.
                 let _ = start();
                 None
@@ -113,10 +118,16 @@ impl App {
         self.wants_processes.clone()
     }
 
+    /// Measures the work for Timesaver.
+    pub(crate) fn tracer(&self) -> Arc<Tracer> {
+        Arc::clone(&self.tracer)
+    }
+
     pub(crate) fn act(&mut self, action: Action) {
         let effect = self.state.apply(action);
         let shown = self.state.shows_processes();
         self.wants_processes.store(shown, Ordering::Relaxed);
+        self.tracer.allow(self.state.settings.timesaver);
         if let Some(effect) = effect {
             self.run(effect);
         }
@@ -184,7 +195,7 @@ impl App {
                 }
             }
             Effect::TestWarning => self.start_job(|| {
-                Some(Action::WarningsReport(match warnings::test() {
+                Some(Action::SettingsReport(match warnings::test() {
                     true => Ok("Sent. You should see it at the edge of the screen.".into()),
                     false => Err("Your desktop did not accept the message.".into()),
                 }))
@@ -237,6 +248,7 @@ impl App {
 
     /// Takes over what the background threads have found out.
     pub(crate) fn news(&mut self) {
+        zone!("Take over news");
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
             self.act(Action::Sample(sample));
         }
