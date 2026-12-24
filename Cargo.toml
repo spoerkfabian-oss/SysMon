@@ -26,7 +26,7 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2.0"
 # A fixed commit, so that a change there never gets into a release by surprise.
-trace-client = { git = "https://github.com/spoerkfabian-oss/Timesaver", rev = "dda23d2e8819e92fb97a9c59f67a395a7c04d35c" }
+trace-client = { git = "https://github.com/spoerkfabian-oss/Timesaver", rev = "8e5ef93c31b5173d7fe63ba3683424a43b31c3a9" }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [workspace.lints.rust]

@@ -1,6 +1,6 @@
 //! Shows Timesaver, our tool for finding slow places, how long the work of SysMon takes.
 //!
-//! The client of Timesaver wakes up a hundred times per second even if nobody listens. So it is
+//! The client of Timesaver has its own thread, which wakes up even if nobody listens. So it is
 //! only started while Timesaver is open, which can be seen without connecting to it.
 
 use std::fs;
@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use trace_client::{Config, DEFAULT_PORT, Handle, Session};
+use trace_client::{Config, DEFAULT_PORT, Handle, Session, set_program};
 
 use crate::settings::Store;
+use crate::update;
 
 const INTERVAL: Duration = Duration::from_secs(2);
 /// SysMon measures little, so a small buffer for each thread is enough.
@@ -31,6 +32,9 @@ pub(crate) struct Tracer {
 impl Tracer {
     /// Looks for Timesaver until the program ends, as far as the settings allow it.
     pub(crate) fn start(self: &Arc<Self>, settings: Arc<Store>) {
+        // The viewer lists several programs by name and build.
+        let build = update::build().map_or_else(|| "local".into(), |build| build.to_string());
+        set_program("SysMon", &build);
         let tracer = Arc::clone(self);
         thread::spawn(move || {
             let mut session = None;

@@ -106,6 +106,8 @@
   window manager leaves alone. Wayland lets no program put itself on top, but shows X11 windows through
   Xwayland. Tried with mutter 46 on X11, also over a window in full screen; not yet on a Wayland desktop
   or with a real game.
+- 2026-12-24: Timesaver's client is pinned to its build-13, which can show several programs at once. SysMon
+  gives it its name and build number, nothing else.
 
 ## Open questions for the owner
 - None.
