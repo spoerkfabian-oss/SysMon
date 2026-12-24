@@ -1,20 +1,24 @@
 //! SysMon: disk space and hardware monitor for Linux.
 
 mod app;
+mod background;
 mod cli;
 mod drives;
 mod files;
 mod format;
 mod headless;
+mod heat;
 mod history;
 mod monitor;
 mod picker;
 mod processes;
 mod raster;
+mod settings;
 mod state;
 mod trash;
 mod ui;
 mod update;
+mod warnings;
 mod window;
 
 use std::process::ExitCode;

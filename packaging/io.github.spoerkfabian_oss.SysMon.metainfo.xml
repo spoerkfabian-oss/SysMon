@@ -18,6 +18,9 @@
       The hardware tab shows load, clock, temperatures, fans, memory, disks, network,
       graphics cards and battery, with graphs of the last minute.
     </p>
+    <p>
+      It lists the running programs and warns when something is too hot or almost full.
+    </p>
   </description>
   <launchable type="desktop-id">sysmon.desktop</launchable>
   <url type="homepage">https://github.com/spoerkfabian-oss/SysMon</url>

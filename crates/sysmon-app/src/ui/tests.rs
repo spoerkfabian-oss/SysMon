@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
 use crate::processes::Ended;
+use crate::settings::Settings;
 use crate::state::{Action, Asked, Effect, Page, Tab, Update};
 use crate::update::{Origin, Package, Release, UpdateError};
 
@@ -984,4 +985,36 @@ fn only_what_is_visible_can_be_ended() {
     program.wait();
     click(&mut program, "End program …");
     assert!(!shows(&program, "End “"));
+}
+
+#[test]
+fn warnings_can_be_switched_off() {
+    let mut program = program();
+    click(&mut program, "Warnings …");
+    assert!(program.app.state.settings.any());
+    let kind = |program: &mut Headless, label| {
+        let place = program.text(label).unwrap();
+        program.click(place);
+    };
+    kind(&mut program, "Something is too hot");
+    let settings = program.app.state.settings;
+    assert_eq!(
+        settings,
+        Settings {
+            heat: false,
+            ..Settings::default()
+        }
+    );
+    kind(&mut program, "Warn me, also when SysMon is closed");
+    assert!(!program.app.state.settings.any());
+    let report = Action::WarningsReport(Err("no room".into()));
+    program.app.act(report);
+    program.wait();
+    assert!(shows(&program, "no room"));
+    click(&mut program, "Close");
+    assert!(program.app.state.warnings.is_none());
+
+    let state = &mut program.app.state;
+    let effect = state.apply(Action::ChangeSettings(Settings::default()));
+    assert_eq!(effect, Some(Effect::SaveSettings(Settings::default())));
 }

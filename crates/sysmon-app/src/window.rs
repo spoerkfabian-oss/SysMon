@@ -8,6 +8,7 @@ use egui::vec2;
 use crate::app::App;
 use crate::drives;
 use crate::monitor;
+use crate::settings::Settings;
 use crate::state::{Action, Asked, Page, Tab};
 use crate::update;
 
@@ -42,6 +43,7 @@ pub(crate) fn run(
             app.act(Action::SelectTab(tab));
             app.act(Action::SelectPage(page));
             app.state.origin = update::origin();
+            app.use_settings(Settings::file());
             app.act(Action::CheckUpdate(Asked::Automatically));
             if let Some(code) = update_result {
                 app.act(Action::UpdateEnded(code));

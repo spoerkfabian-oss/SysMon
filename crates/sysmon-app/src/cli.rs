@@ -9,7 +9,7 @@ use egui::{ColorImage, Vec2, vec2};
 
 use crate::headless::Headless;
 use crate::state::{Action, Page, Tab};
-use crate::{drives, monitor, update, window};
+use crate::{background, drives, monitor, update, window};
 
 const HELP: &str = "\
 SysMon shows what takes up disk space and how the hardware is doing.
@@ -19,6 +19,7 @@ SysMon shows what takes up disk space and how the hardware is doing.
       --tab disk|hardware|processes
                               what the window or the picture shows first
       --size WIDTHxHEIGHT     size of the picture, for example 1280x800
+  sysmon --background         only warn, without a window, until you log out
   sysmon --version            show the version";
 
 #[derive(Debug, PartialEq)]
@@ -41,6 +42,9 @@ pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> Result<()> {
     if arguments.iter().any(|a| a == "--version") {
         println!("SysMon {}", version());
         return Ok(());
+    }
+    if arguments.iter().any(|a| a == "--background") {
+        return background::run();
     }
     let arguments = parse(arguments)?;
     match &arguments.screenshot {

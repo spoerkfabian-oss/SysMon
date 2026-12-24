@@ -9,9 +9,11 @@ mod sensors;
 #[cfg(test)]
 mod tests;
 mod update;
+mod warnings;
 
 use egui::{Align, Color32, Layout, Panel, RichText, Ui, vec2};
 
+use crate::heat::hot_parts;
 use crate::state::{Action, Heat, State, Tab};
 
 pub(crate) use disk::Cache;
@@ -27,7 +29,7 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
         ui.horizontal(|ui| {
             for (tab, text) in [(Tab::Disk, "Disk space"), (Tab::Hardware, "Hardware")] {
                 let mut text = RichText::new(text).font(look::title_font(look::TITLE));
-                let hot = state.snapshot.as_ref().map(hardware::hot_parts);
+                let hot = state.snapshot.as_ref().map(hot_parts);
                 if tab == Tab::Hardware
                     && state.tab != tab
                     && hot.is_some_and(|hot| !hot.is_empty())
@@ -40,6 +42,9 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 update::button(state, ui, &mut actions);
+                if ui.button("Warnings …").clicked() {
+                    actions.push(Action::OpenWarnings);
+                }
             });
         });
         update::message(state, ui, &mut actions);
@@ -49,6 +54,7 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
         Tab::Hardware => hardware::show(state, ui, &mut actions),
     }
     update::dialog(state, ui, &mut actions);
+    warnings::dialog(state, ui, &mut actions);
     actions
 }
 

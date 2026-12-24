@@ -14,6 +14,8 @@
 - 2026-12-23: The whole user interface is in English. The hardware tab is a mix of the Windows task
   manager and HWMonitor. The lines in the treemap are thinner.
 - 2026-12-24: SysMon takes over the look of the owner's app Musiton: flat, square, dark.
+- 2026-12-24: SysMon warns of heat, full drives and full memory, always, also in the background. It must
+  be possible to switch it off. No warning about the battery.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
@@ -76,6 +78,12 @@
 - 2026-12-24: `ui/look.rs` holds a copy of Musiton's values instead of depending on that repository.
   Only the dark version. The colours of file types, hardware parts and "hot" stay, because they mean
   something. The font Inter makes the program 1.2 MB bigger; its licence is in both packages.
+- 2026-12-24: Warnings come from a process of its own without a window. The package starts it after the
+  login for every user (`/etc/xdg/autostart`), so SysMon writes nothing into the user's autostart folder.
+  It ends when it cannot reach the desktop any more, because Linux does not end it by itself.
+- 2026-12-24: A problem must last 30 seconds. The same one is told again only after 10 good minutes, or
+  after the next login. Network and read-only drives are left out.
+- 2026-12-24: Settings are a small JSON file. What is missing in it counts as switched on.
 
 ## Open questions for the owner
 - None.
@@ -97,8 +105,12 @@
   stand-in for GitHub and a fake password window: found, downloaded, installed, started again.
 - 2026-12-24, phase 5: list of running programs. Reading 419 processes takes 6 ms per second. Played
   through in the real window with two test programs, one of which ignored the polite request.
+- 2026-12-24, phase 6: warnings. The background process takes 2 MB of its own memory and about 0.02 %
+  of one processor core on the build machine, which has no sensors.
 
 ## Known issues
+- How warnings look on Zorin OS, and whether the background process lets a second graphics card fall
+  asleep, must still be checked on the owner's computer.
 - The list of names that the desktop needs (`processes::protection`) is written from general knowledge
   of the desktops. It is not checked on Zorin OS yet.
 - If `/home` is a second view (bind mount) of a folder on a scanned drive, the home folder is not

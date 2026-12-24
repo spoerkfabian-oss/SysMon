@@ -39,7 +39,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y desktop-file-utils appstream xvfb
-          desktop-file-validate packaging/sysmon.desktop
+          desktop-file-validate packaging/*.desktop
           appstreamcli validate --no-net packaging/*.metainfo.xml
       # Only for the test of the update; built first, so that the real build is the last one.
       - name: Build the next version for the test

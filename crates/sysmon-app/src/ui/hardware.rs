@@ -12,6 +12,7 @@ use super::graph::{Graph, Scale};
 use super::look::{self, ACCENT, HOT, WARM};
 use super::{heat_color, processes, sensors};
 use crate::format;
+use crate::heat::{device, hot_parts};
 use crate::history::{Series, cpu_clock, cpu_temperature};
 use crate::state::{Action, Heat, Page, State, gpu_heat, sensor_heat};
 
@@ -56,7 +57,10 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         });
     CentralPanel::default().frame(look::area()).show(ui, |ui| {
-        let hot = hot_parts(snapshot);
+        let hot = hot_parts(snapshot).into_iter();
+        let hot: Vec<_> = hot
+            .map(|part| format!("{} ({})", part.name, part.value))
+            .collect();
         if !hot.is_empty() {
             let text = format!("Hot: {}", hot.join(", "));
             ui.colored_label(HOT, RichText::new(text).strong())
@@ -78,37 +82,6 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 view.page(page, ui, actions);
             });
     });
-}
-
-/// Everything that is too hot, each device once with its hottest sensor.
-pub(super) fn hot_parts(snapshot: &Snapshot) -> Vec<String> {
-    let mut hottest: Vec<&Sensor> = Vec::new();
-    for sensor in &snapshot.sensors {
-        if sensor_heat(sensor) != Heat::Hot {
-            continue;
-        }
-        let known = hottest
-            .iter_mut()
-            .find(|other| other.id.chip() == sensor.id.chip());
-        match known {
-            Some(other) if other.value < sensor.value => *other = sensor,
-            Some(_) => {}
-            None => hottest.push(sensor),
-        }
-    }
-    let text = |sensor: &Sensor| {
-        let value = format::sensor(sensor.kind, sensor.value);
-        format!("{} ({value})", sensors::device(sensor))
-    };
-    let mut hot: Vec<_> = hottest.into_iter().map(text).collect();
-    // Cards of AMD and Intel are already there as sensors.
-    let gpus = snapshot.gpus.iter();
-    let gpus = gpus.filter(|gpu| gpu.maker == GpuMaker::Nvidia && gpu_heat(gpu) == Heat::Hot);
-    hot.extend(gpus.map(|gpu| {
-        let value = format::optional(gpu.temperature, 0, "°C");
-        format!("Graphics card ({value})")
-    }));
-    hot
 }
 
 /// One part of the computer in the list on the left.
@@ -316,7 +289,7 @@ impl View<'_> {
             Page::Cpu => {
                 self.cpu(&snapshot.cpu, ui);
                 let sensors = snapshot.sensors.iter();
-                belongs.extend(sensors.filter(|sensor| sensors::device(sensor) == "CPU"));
+                belongs.extend(sensors.filter(|sensor| device(sensor) == "CPU"));
             }
             Page::Memory => {
                 if let Some(memory) = &snapshot.memory {

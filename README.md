@@ -41,6 +41,10 @@ update itself.
   single processes of a program.
 - To end a program, click it, then "End program …", and confirm. Programs of the system and those
   your desktop needs cannot be ended here.
+- SysMon warns with a message of your desktop when a part is too hot, a drive has less than 10% free
+  or 90% of the memory is used. This also works while its window is closed: a small part of SysMon
+  starts with your desktop. "Warnings …" at the top right switches each kind or everything off, and
+  shows a test message. The `.tar.gz` starts this part only when you open SysMon.
 
 ## Build
 Needs Rust (<https://rustup.rs>) and a C compiler (`sudo apt install build-essential`).

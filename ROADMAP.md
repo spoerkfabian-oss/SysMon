@@ -8,6 +8,7 @@
 | 3 | Hardware tab complete | done |
 | 4 | Packages and automatic updates | done, first release `build-1` |
 | 5 | List of running programs | done |
+| 6 | Warnings | done |
 
 A phase starts only when every box of the phase before it is ticked.
 
@@ -55,3 +56,9 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 - [x] End a program only after a question; by force only after a second one
 - [x] Programs of others, of the desktop and SysMon itself are protected
 - [x] Read only while the list is on the screen; speed measured
+
+## Phase 6 – Warnings
+- [x] Messages of the desktop when something is too hot, a drive is almost full or memory runs out
+- [x] Also while the window is closed; every kind and everything can be switched off
+- [x] Each problem is told once, short peaks never
+- [x] Played through with a real message service, an update of the program and logging out

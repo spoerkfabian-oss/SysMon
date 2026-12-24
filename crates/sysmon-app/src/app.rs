@@ -13,9 +13,10 @@ use sysmon_sensors::Snapshot;
 
 use crate::drives::DriveInfo;
 use crate::picker;
+use crate::settings::{Settings, Store};
 use crate::state::{Action, Effect, Generation, State};
 use crate::ui::{self, Cache};
-use crate::{files, processes, trash, update};
+use crate::{background, files, processes, trash, update, warnings};
 
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -38,6 +39,8 @@ pub(crate) struct App {
     waiting: Option<update::Waiting>,
     /// Whether the samples need the running processes.
     wants_processes: Arc<AtomicBool>,
+    /// Where the settings are kept. `None` in tests and pictures.
+    store: Option<Arc<Store>>,
 }
 
 impl App {
@@ -57,6 +60,7 @@ impl App {
             trash_command: trash::command(),
             waiting: None,
             wants_processes: Arc::default(),
+            store: None,
         }
     }
 
@@ -68,6 +72,23 @@ impl App {
     /// Shows the drives that arrive here.
     pub(crate) fn watch_drives(&mut self, drives: Receiver<Vec<DriveInfo>>) {
         self.drives = Some(drives);
+    }
+
+    /// Loads and keeps the settings in this file, and starts the program that warns.
+    pub(crate) fn use_settings(&mut self, file: Option<PathBuf>) {
+        let Some(file) = file else {
+            return;
+        };
+        self.state.settings = Settings::load(&file);
+        self.store = Some(Arc::new(Store::new(file, self.state.settings)));
+        if self.state.settings.any() {
+            self.start_job(|| {
+                // Nobody has asked for it, so a problem is no news. The window about warnings
+                // tells it when something is changed there.
+                let _ = background::start();
+                None
+            });
+        }
     }
 
     /// Draws one frame and does what the user wants.
@@ -134,6 +155,29 @@ impl App {
             Effect::EndProcesses(ids, force) => {
                 self.start_job(move || Some(Action::ProcessesEnded(processes::end(&ids, force))));
             }
+            Effect::SaveSettings(settings) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                store.set(settings);
+                self.start_job(move || {
+                    let saved = store.save();
+                    let done = saved.and_then(|()| match settings.any() {
+                        true => background::start(),
+                        // It reads the settings and ends itself.
+                        false => Ok(()),
+                    });
+                    let error = done.err()?;
+                    let text = format!("This could not be changed ({error}).");
+                    Some(Action::WarningsReport(Err(text)))
+                });
+            }
+            Effect::TestWarning => self.start_job(|| {
+                Some(Action::WarningsReport(match warnings::test() {
+                    true => Ok("Sent. You should see it at the edge of the screen.".into()),
+                    false => Err("Your desktop did not accept the message.".into()),
+                }))
+            }),
             Effect::CheckUpdate(asked, build) => {
                 self.start_job(move || Some(Action::UpdateChecked(asked, update::check(build))));
             }

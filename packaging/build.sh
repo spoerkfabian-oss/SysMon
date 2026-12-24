@@ -26,6 +26,8 @@ echo "$build" > "$deb/opt/$name/build.txt"
 mkdir -p "$deb/usr/bin" "$deb/DEBIAN"
 ln -s "/opt/$name/sysmon" "$deb/usr/bin/$name"
 install -Dm644 packaging/sysmon.desktop "$deb/usr/share/applications/sysmon.desktop"
+# Not listed as a file for the administrator to edit, because then an update could stop with a question.
+install -Dm644 packaging/sysmon-autostart.desktop "$deb/etc/xdg/autostart/sysmon-desktop.desktop"
 install -Dm644 packaging/sysmon.svg "$deb/usr/share/icons/hicolor/scalable/apps/$name.svg"
 install -Dm644 packaging/sysmon.png "$deb/usr/share/icons/hicolor/256x256/apps/$name.png"
 metainfo=io.github.spoerkfabian_oss.SysMon.metainfo.xml

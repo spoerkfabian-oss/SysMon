@@ -10,13 +10,14 @@ use rustix::time::{ClockId, clock_gettime};
 use sysmon_sensors::{NvidiaWatcher, Reader, Roots, Snapshot};
 
 const INTERVAL: Duration = Duration::from_secs(1);
+const NVIDIA: Duration = Duration::from_secs(2);
 
 /// Starts reading. Ends when the receiver is dropped. Reads the processes only while
 /// `processes` is set.
 pub(crate) fn start(ctx: egui::Context, processes: Arc<AtomicBool>) -> Receiver<Snapshot> {
     let (sender, receiver) = channel();
     thread::spawn(move || {
-        let mut source = Source::new();
+        let mut source = Source::new(NVIDIA);
         loop {
             source
                 .reader
@@ -33,7 +34,7 @@ pub(crate) fn start(ctx: egui::Context, processes: Arc<AtomicBool>) -> Receiver<
 
 /// Two samples for a picture. Loads and speeds need the time between them.
 pub(crate) fn two_samples() -> [Snapshot; 2] {
-    let mut source = Source::new();
+    let mut source = Source::new(NVIDIA);
     source.reader.watch_processes(true);
     let first = source.sample();
     thread::sleep(INTERVAL);
@@ -47,20 +48,22 @@ fn now() -> Duration {
         .unwrap_or_default()
 }
 
-struct Source {
+/// Everything that is measured.
+pub(crate) struct Source {
     reader: Reader,
     nvidia: NvidiaWatcher,
 }
 
 impl Source {
-    fn new() -> Self {
+    /// `nvidia` is the time between two questions to NVIDIA's tool.
+    pub(crate) fn new(nvidia: Duration) -> Self {
         Self {
             reader: Reader::new(Roots::default()),
-            nvidia: NvidiaWatcher::start(),
+            nvidia: NvidiaWatcher::start(nvidia),
         }
     }
 
-    fn sample(&mut self) -> Snapshot {
+    pub(crate) fn sample(&mut self) -> Snapshot {
         let mut snapshot = self.reader.sample(now());
         snapshot.gpus.extend(self.nvidia.latest());
         snapshot

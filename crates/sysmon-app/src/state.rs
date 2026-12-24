@@ -9,6 +9,7 @@ use sysmon_sensors::{Gpu, GpuId, ProcessId, Sensor, SensorId, SensorKind, Snapsh
 use crate::drives::DriveInfo;
 use crate::history::History;
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, protection};
+use crate::settings::Settings;
 use crate::trash::{Checked, Outcome, Refusal};
 use crate::update::{Origin, Package, Release, UpdateError, explain_result};
 
@@ -91,6 +92,13 @@ pub(crate) enum Action {
     CancelEnd,
     ProcessesEnded(Ended),
     CloseProcessMessage,
+    OpenWarnings,
+    CloseWarnings,
+    /// The user has switched something on or off.
+    ChangeSettings(Settings),
+    TestWarning,
+    /// Good news, or else a problem, for the window about warnings.
+    WarningsReport(Result<String, String>),
     CheckUpdate(Asked),
     UpdateChecked(Asked, Result<Option<Release>, UpdateError>),
     /// Asks the user whether to install the update.
@@ -130,6 +138,13 @@ pub(crate) struct Ending {
     pub(crate) running: bool,
 }
 
+/// The window for switching warnings on and off.
+#[derive(Default)]
+pub(crate) struct Warnings {
+    /// Good news, or else a problem.
+    pub(crate) message: Option<Result<String, String>>,
+}
+
 /// Who wants to know whether there is an update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asked {
@@ -166,6 +181,9 @@ pub(crate) enum Effect {
     MoveToTrash(Target, Checked),
     /// Ends processes, by force or not.
     EndProcesses(Vec<ProcessId>, bool),
+    SaveSettings(Settings),
+    /// Shows a warning that means nothing.
+    TestWarning,
     /// Looks for something newer than this build.
     CheckUpdate(Asked, u32),
     DownloadUpdate(Release),
@@ -266,6 +284,9 @@ pub(crate) struct State {
     pub(crate) notice: Option<String>,
     pub(crate) trash: Option<Trash>,
     pub(crate) processes: ProcessList,
+    pub(crate) settings: Settings,
+    /// The window about warnings, if it is open.
+    pub(crate) warnings: Option<Warnings>,
     pub(crate) update: Update,
     /// News about updates: good news, or else a problem.
     pub(crate) update_message: Option<Result<String, String>>,
@@ -292,6 +313,8 @@ impl State {
             notice: None,
             trash: None,
             processes: ProcessList::default(),
+            settings: Settings::default(),
+            warnings: None,
             update: Update::None,
             update_message: None,
             origin: Origin::Local,
@@ -519,6 +542,18 @@ impl State {
             }
             Action::ProcessesEnded(ended) => self.processes_ended(ended),
             Action::CloseProcessMessage => self.processes.message = None,
+            Action::OpenWarnings => self.warnings = Some(Warnings::default()),
+            Action::CloseWarnings => self.warnings = None,
+            Action::ChangeSettings(settings) => {
+                self.settings = settings;
+                return Some(Effect::SaveSettings(settings));
+            }
+            Action::TestWarning => return Some(Effect::TestWarning),
+            Action::WarningsReport(message) => {
+                if let Some(warnings) = &mut self.warnings {
+                    warnings.message = Some(message);
+                }
+            }
             Action::CheckUpdate(asked) => return self.check_update(asked),
             Action::UpdateChecked(asked, result) => {
                 let by_user = asked == Asked::ByUser;

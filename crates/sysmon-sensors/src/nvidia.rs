@@ -14,7 +14,6 @@ use crate::parse;
 use crate::power::{Power, SPARING_INTERVAL, power};
 use crate::snapshot::{Gpu, GpuId};
 
-const INTERVAL: Duration = Duration::from_secs(2);
 const TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
 
@@ -25,15 +24,18 @@ pub struct NvidiaWatcher {
 }
 
 impl NvidiaWatcher {
-    /// Starts to watch. Without NVIDIA's driver there are simply no cards.
-    pub fn start() -> Self {
+    /// Starts to watch, with this time between two questions, or more if a card must be left alone.
+    /// Without NVIDIA's driver there are simply no cards.
+    pub fn start(interval: Duration) -> Self {
         let latest = Arc::default();
         let stopped = Arc::default();
         let watcher = Self {
             latest: Arc::clone(&latest),
             stopped: Arc::clone(&stopped),
         };
-        thread::spawn(move || watch(&latest, &stopped, Path::new("/sys"), "nvidia-smi"));
+        thread::spawn(move || {
+            watch(&latest, &stopped, interval, Path::new("/sys"), "nvidia-smi");
+        });
         watcher
     }
 
@@ -50,7 +52,13 @@ impl Drop for NvidiaWatcher {
     }
 }
 
-fn watch(latest: &Mutex<Vec<Gpu>>, stopped: &AtomicBool, sys: &Path, program: &str) {
+fn watch(
+    latest: &Mutex<Vec<Gpu>>,
+    stopped: &AtomicBool,
+    interval: Duration,
+    sys: &Path,
+    program: &str,
+) {
     while !stopped.load(Relaxed) {
         let mut gpus = Vec::new();
         let rest = rest(sys);
@@ -89,8 +97,8 @@ fn watch(latest: &Mutex<Vec<Gpu>>, stopped: &AtomicBool, sys: &Path, program: &s
         }
         *latest.lock().unwrap_or_else(PoisonError::into_inner) = gpus;
         thread::sleep(match rest {
-            Rest::Sparing => SPARING_INTERVAL,
-            Rest::Normal | Rest::Asleep(_) => INTERVAL,
+            Rest::Sparing => SPARING_INTERVAL.max(interval),
+            Rest::Normal | Rest::Asleep(_) => interval,
         });
     }
 }
@@ -239,7 +247,13 @@ mod tests {
             ..Gpu::default()
         }]);
         let stopped = AtomicBool::new(false);
-        watch(&latest, &stopped, dir.path(), "sysmon-no-such-program");
+        watch(
+            &latest,
+            &stopped,
+            Duration::ZERO,
+            dir.path(),
+            "sysmon-no-such-program",
+        );
         assert!(latest.into_inner().unwrap().is_empty());
     }
 

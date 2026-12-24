@@ -39,6 +39,10 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
 | `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |
 | `processes` | Groups and sorts processes, says which are protected, and ends them. The only place that ends programs |
+| `background` | The process without a window that warns (`--background`). One per user, ends after logging out |
+| `warnings` | Pure decisions about what is wrong and when to tell it; sends messages with `gdbus` |
+| `settings` | What is switched on, in `~/.config/sysmon-desktop/settings.json` |
+| `heat` | Names the parts that are too hot |
 | `files` | Shows files in the file manager |
 | `history` | The last 60 seconds for the graphs. A missing value breaks the line |
 | `monitor` | Thread that reads the sensors once per second |
@@ -64,3 +68,4 @@ Click or news from a thread → `Action` → `State::apply` → maybe an `Effect
 9. Loads and speeds need two samples. The first sample has none (`None`, shown as "–").
 10. A process is ended through a handle (pidfd) that is opened first and then compared with the start
     time. So a new process with the same number is never hit.
+11. Only the background process warns, never the window. Both share nothing but the settings file.

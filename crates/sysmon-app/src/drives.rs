@@ -137,6 +137,7 @@ mod tests {
             total: 10,
             used: 4,
             available: 6,
+            read_only: false,
         };
         let (release, released) = channel::<()>();
         let released = Arc::new(Mutex::new(released));
