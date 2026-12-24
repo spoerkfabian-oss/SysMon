@@ -8,7 +8,8 @@ use egui::{
     Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 use sysmon_scan::{
-    Area, Category, Cell, Filter, Hint, Kind, NodeId, Reason, Shown, Special, Tree, cells,
+    Area, Category, Cell, Filter, Hint, Kind, NodeId, Reason, SMALLEST_DUPLICATE, Shown, Special,
+    Tree, cells,
 };
 use trace_client::zone;
 
@@ -17,7 +18,7 @@ use super::triangle;
 
 use crate::drives::DriveInfo;
 use crate::format;
-use crate::state::{Action, Generation, State, Trash, TrashStep, View};
+use crate::state::{Action, Generation, Listing, Search, State, Trash, TrashStep, View};
 use crate::trash::Checked;
 
 /// Height of the line with the name of a folder in the treemap.
@@ -26,6 +27,8 @@ const BORDER: f32 = 1.0;
 const ROW: f32 = 24.0;
 /// Width of the arrow that opens a folder in the list, and of one level.
 const ARROW: f32 = 16.0;
+/// So many of the largest files are listed.
+const LARGEST: usize = 500;
 const UNREADABLE: &str = "Not everything here could be read. This folder may really be bigger.";
 
 /// Pictures that are slow to make. They stay until something else is shown.
@@ -44,14 +47,24 @@ struct Rows {
     generation: Generation,
     folder: NodeId,
     changes: (u64, u64),
+    listing: Listing,
     rows: Vec<Row>,
 }
 
 #[derive(Clone, Copy)]
 struct Row {
     node: NodeId,
-    /// 0 for the content of the shown folder.
-    depth: u32,
+    kind: RowKind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RowKind {
+    /// So deep in the shown folder; 0 for its own content.
+    Inside(u32),
+    /// A file from anywhere, with its place behind the name.
+    Anywhere,
+    /// The line above so many files with the same content; `node` is the first of them.
+    Copies { count: usize, wasted: u64 },
 }
 
 struct Treemap {
@@ -90,6 +103,7 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
         .frame(look::area())
         .show(ui, |ui| {
             location(view, ui, actions);
+            listings(view, ui, actions);
             ui.separator();
             list(state, view, cache, ui, actions);
         });
@@ -351,27 +365,69 @@ fn location(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 impl Rows {
     fn new(view: &View) -> Self {
+        Self {
+            generation: view.generation,
+            folder: view.folder,
+            changes: (view.changes, view.open_changes),
+            listing: view.listing,
+            rows: match view.listing {
+                Listing::Folders => Self::folders(view),
+                Listing::Largest => Self::largest(view),
+                Listing::Duplicates => Self::duplicates(view),
+            },
+        }
+    }
+
+    fn largest(view: &View) -> Vec<Row> {
+        let files = view.shown().largest(view.folder, LARGEST).into_iter();
+        let kind = RowKind::Anywhere;
+        files.map(|node| Row { node, kind }).collect()
+    }
+
+    fn duplicates(view: &View) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let Search::Done(found) = &view.duplicates else {
+            return rows;
+        };
+        for group in &found.groups {
+            let Some(first) = group.files.first() else {
+                continue;
+            };
+            let kind = RowKind::Copies {
+                count: group.files.len(),
+                wasted: group.wasted(&view.scan.tree),
+            };
+            rows.push(Row { node: *first, kind });
+            rows.extend(group.files.iter().map(|node| Row {
+                node: *node,
+                kind: RowKind::Anywhere,
+            }));
+        }
+        rows
+    }
+
+    fn folders(view: &View) -> Vec<Row> {
         let shown = view.shown();
         let mut rows = Vec::new();
         // The next line is always at the end.
         let mut next: Vec<Row> = Vec::new();
         let content = |next: &mut Vec<Row>, folder, depth| {
             let children = shown.children(folder);
-            next.extend(children.iter().rev().map(|node| Row { node: *node, depth }));
+            next.extend(children.iter().rev().map(|node| Row {
+                node: *node,
+                kind: RowKind::Inside(depth),
+            }));
         };
         content(&mut next, view.folder, 0);
         while let Some(row) = next.pop() {
             rows.push(row);
-            if view.open.contains(&row.node) {
-                content(&mut next, row.node, row.depth + 1);
+            if let RowKind::Inside(depth) = row.kind
+                && view.open.contains(&row.node)
+            {
+                content(&mut next, row.node, depth + 1);
             }
         }
-        Self {
-            generation: view.generation,
-            folder: view.folder,
-            changes: (view.changes, view.open_changes),
-            rows,
-        }
+        rows
     }
 }
 
@@ -379,39 +435,60 @@ fn list(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: &mu
     zone!("List of files");
     let shown = view.shown();
     let fits = |old: &Rows| {
-        (old.generation, old.folder, old.changes)
+        (old.generation, old.folder, old.changes, old.listing)
             == (
                 view.generation,
                 view.folder,
                 (view.changes, view.open_changes),
+                view.listing,
             )
     };
+    if view.listing == Listing::Duplicates && !duplicates(view, ui, actions) {
+        return;
+    }
     let rows = match &mut cache.rows {
         Some(old) if fits(old) => &old.rows,
         old => &old.insert(Rows::new(view)).rows,
     };
     if rows.is_empty() {
-        ui.weak(if view.filter.is_some() {
-            "Nothing here matches the filter."
-        } else {
-            "This folder is empty or cannot be read."
+        ui.weak(match view.listing {
+            Listing::Duplicates => "No two files here have the same content.",
+            _ if view.filter.is_some() => "Nothing here matches the filter.",
+            Listing::Folders => "This folder is empty or cannot be read.",
+            Listing::Largest => "There are no files here, or they cannot be read.",
         });
         return;
     }
-    let all = shown.size(view.folder).max(1) as f32;
+    let all = match view.listing {
+        Listing::Folders => shown.size(view.folder),
+        // The first one gets a full bar.
+        Listing::Largest | Listing::Duplicates => {
+            let sizes = rows.iter().map(|row| shown.tree().size(row.node));
+            sizes.max().unwrap_or(0)
+        }
+    };
+    let all = all.max(1) as f32;
     ui.spacing_mut().item_spacing.y = 0.0;
     // A new folder starts at its top.
     let mut area = ScrollArea::vertical()
-        .id_salt((view.generation, view.folder))
+        .id_salt((view.generation, view.folder, view.listing as u8))
         .auto_shrink(false);
     let wanted = cache.scroll_to.take();
-    if let Some(index) = wanted.and_then(|node| rows.iter().position(|row| row.node == node)) {
+    if let Some(index) = wanted.and_then(|node| {
+        rows.iter()
+            .position(|row| row.node == node && !matches!(row.kind, RowKind::Copies { .. }))
+    }) {
         let middle = (ui.available_height() - ROW) / 2.0;
         area = area.vertical_scroll_offset((index as f32 * ROW - middle).max(0.0));
     }
     area.show_rows(ui, ROW, rows.len(), |ui, range| {
         for line in rows.get(range).unwrap_or_default() {
-            row(state, view, *line, all, ui, actions);
+            match line.kind {
+                RowKind::Copies { count, wasted } => copies(count, wasted, ui),
+                RowKind::Inside(_) | RowKind::Anywhere => {
+                    row(state, view, *line, all, ui, actions);
+                }
+            }
         }
     });
 }
@@ -430,7 +507,11 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
         name
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    let size = view.shown().size(node);
+    let size = match view.listing {
+        // The filter does not hide any of them.
+        Listing::Duplicates => tree.size(node),
+        Listing::Folders | Listing::Largest => view.shown().size(node),
+    };
     let part = size as f32 / all;
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     if view.selected == Some(node) {
@@ -444,6 +525,8 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
     let color = ui.visuals().text_color();
     let size = if foreign {
         "other drive".into()
+    } else if row.kind == RowKind::Anywhere {
+        format::bytes(size)
     } else {
         let note = if tree.unreadable(node) {
             "not readable   "
@@ -459,7 +542,11 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
     let right = pos2(rect.right() - 12.0, rect.center().y);
     let size = painter.text(right, Align2::RIGHT_CENTER, size, font.clone(), color);
     // Very deep folders keep some room for the name.
-    let indent = (row.depth as f32 * ARROW).min(rect.width() * 0.4);
+    let indent = match row.kind {
+        RowKind::Inside(depth) => (depth as f32 * ARROW).min(rect.width() * 0.4),
+        // There is no arrow.
+        RowKind::Anywhere | RowKind::Copies { .. } => -ARROW,
+    };
     let start = rect.left_center() + vec2(indent, 0.0);
     let mark = Rect::from_center_size(start + vec2(ARROW + 8.0, 0.0), vec2(8.0, 8.0));
     painter.rect_filled(mark, 0.0, node_color(tree, node, 0));
@@ -472,9 +559,20 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
     };
     let left = start + vec2(ARROW + 18.0, 0.0);
     let painter = painter.with_clip_rect(clip);
-    painter.text(left, Align2::LEFT_CENTER, &label, font, color);
+    let text = painter.text(left, Align2::LEFT_CENTER, &label, font, color);
+    if row.kind == RowKind::Anywhere {
+        painter.text(
+            text.right_center() + vec2(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            place(tree, node),
+            FontId::proportional(look::SMALL),
+            ui.visuals().weak_text_color(),
+        );
+    }
     let hint = if foreign {
         format!("{label}\nNot counted here. Click “Drives” above to scan it.")
+    } else if row.kind == RowKind::Anywhere {
+        format::name(tree.path(node).as_os_str())
     } else if tree.unreadable(node) {
         format!("{label}\n{UNREADABLE}")
     } else {
@@ -494,6 +592,104 @@ fn row(state: &State, view: &View, row: Row, all: f32, ui: &mut Ui, actions: &mu
         } else {
             Action::Select(node)
         });
+    }
+}
+
+/// The folder around a file, seen from the scanned folder.
+fn place(tree: &Tree, node: NodeId) -> String {
+    let folder = tree.parent(node).unwrap_or(Tree::ROOT);
+    let path = tree.path(folder);
+    let inside = path.strip_prefix(tree.path(Tree::ROOT));
+    match inside {
+        Ok(inside) if !inside.as_os_str().is_empty() => format::name(inside.as_os_str()),
+        _ => "directly in the scanned folder".into(),
+    }
+}
+
+/// The line above files with the same content.
+fn copies(count: usize, wasted: u64, ui: &mut Ui) {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.rect_filled(rect, 0.0, look::RAISED);
+    let font = FontId::proportional(look::BODY);
+    let color = ui.visuals().strong_text_color();
+    let text = format!(
+        "{count} times the same, {} could be free",
+        format::bytes(wasted)
+    );
+    let response = ui.interact(rect, ui.next_auto_id(), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    let left = rect.left_center() + vec2(8.0, 0.0);
+    painter.text(left, Align2::LEFT_CENTER, text, font, color);
+}
+
+/// Switches between the lists.
+fn listings(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        for (listing, text) in [
+            (Listing::Folders, "Folders"),
+            (Listing::Largest, "Largest files"),
+            (Listing::Duplicates, "Duplicates"),
+        ] {
+            if ui.selectable_label(view.listing == listing, text).clicked() {
+                actions.push(Action::ShowList(listing));
+            }
+        }
+    });
+}
+
+/// What stands above the list of duplicates. Returns whether there is a list.
+fn duplicates(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) -> bool {
+    match &view.duplicates {
+        Search::NotStarted => {
+            ui.label(format!(
+                "Finds files with the same content in the whole scanned folder, from {} on. \
+                 SysMon reads the files for this, which can take a while.",
+                format::bytes(SMALLEST_DUPLICATE)
+            ));
+            ui.add_space(6.0);
+            if look::main_button(ui, "Look for duplicates").clicked() {
+                actions.push(Action::FindDuplicates);
+            }
+            false
+        }
+        Search::Running(progress) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(match progress.total {
+                    0 => "Looking at the files …".into(),
+                    total => format!(
+                        "Compared {} of {}",
+                        format::bytes(progress.read),
+                        format::bytes(total)
+                    ),
+                });
+            });
+            if ui.button("Stop").clicked() {
+                actions.push(Action::CancelDuplicates);
+            }
+            false
+        }
+        Search::Done(found) => {
+            let tree = &view.scan.tree;
+            let wasted = found.groups.iter().map(|group| group.wasted(tree)).sum();
+            if wasted > 0 {
+                ui.label(format!("Up to {} could be free.", format::bytes(wasted)));
+                ui.weak(
+                    "Right-click a file to move it to the trash. Programs may need their own \
+                     copy, so only do this with files that you know.",
+                );
+            }
+            if found.skipped > 0 {
+                let files = format::files(found.skipped);
+                ui.colored_label(
+                    WARM,
+                    format!("{files} could not be read or changed meanwhile."),
+                );
+            }
+            ui.add_space(4.0);
+            true
+        }
     }
 }
 

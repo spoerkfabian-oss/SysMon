@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use egui::{Color32, Event, Key, vec2};
-use sysmon_scan::{Drive, Hint, Kind, Reason, Tree};
+use sysmon_scan::{Drive, Found, Hint, Kind, Reason, Tree};
 use sysmon_sensors::{
     Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Process, ProcessId, Reader, Roots, Snapshot,
 };
@@ -14,7 +14,7 @@ use crate::drives::DriveInfo;
 use crate::headless::Headless;
 use crate::processes::Ended;
 use crate::settings::Settings;
-use crate::state::{Action, Asked, Effect, Page, Tab, Update};
+use crate::state::{Action, Asked, Effect, Listing, Page, Search, Tab, Update};
 use crate::update::{Origin, Package, Release, UpdateError};
 
 fn program() -> Headless {
@@ -1081,4 +1081,77 @@ fn settings_that_cannot_be_saved_are_not_shown_as_changed() {
     assert_eq!(program.app.state.settings, Settings::default());
     program.wait();
     assert!(shows(&program, "could not be changed"));
+}
+
+#[test]
+fn the_largest_files_are_listed_from_everywhere() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    assert!(program.button("a.mkv").is_none());
+    click(&mut program, "Largest files");
+    let height = |program: &Headless, name: &str| program.button(name).unwrap().y;
+    assert!(height(&program, "a.mkv") < height(&program, "notes.txt"));
+    assert!(program.button("films/").is_none());
+    click(&mut program, "a.mkv");
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.scan.tree.name(view.selected.unwrap()), "a.mkv");
+    // The filter counts here, too.
+    click(&mut program, "Documents");
+    assert!(program.button("a.mkv").is_none());
+    assert!(program.button("notes.txt").is_some());
+}
+
+#[test]
+fn duplicates_are_found_and_the_last_copy_leaves_the_list() {
+    let dir = folder();
+    let copy = dir.path().join("copy.mkv");
+    fs::copy(dir.path().join("films/old/a.mkv"), &copy).unwrap();
+    let mut program = scanned(&dir);
+    click(&mut program, "Duplicates");
+    assert!(program.button("a.mkv").is_none(), "only after a click");
+    click(&mut program, "Look for duplicates");
+    program.app.finish_duplicates();
+    program.wait();
+    assert!(shows(&program, "2 times the same"));
+    assert!(program.button("a.mkv").is_some());
+
+    // One of them goes to the trash.
+    let home = tempfile::tempdir().unwrap();
+    set_trash(
+        &mut program,
+        &home,
+        &format!("mv \"$1\" {}", home.path().display()),
+    );
+    let place = program.button("copy.mkv").unwrap();
+    program.right_click(place);
+    click(&mut program, "Move to trash …");
+    program.app.finish_jobs();
+    program.wait();
+    click(&mut program, "Move to trash");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(!copy.exists());
+    assert!(program.button("a.mkv").is_none(), "no longer a duplicate");
+    assert!(shows(&program, "No two files here"));
+}
+
+#[test]
+fn a_new_scan_ends_the_search_for_duplicates() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    program.app.act(Action::ShowList(Listing::Duplicates));
+    program.app.act(Action::FindDuplicates);
+    let old = program.app.state.view.as_ref().unwrap().generation;
+    program.app.act(Action::ScanFolder(dir.path().into()));
+    program.wait();
+    let late = Found::default();
+    program.app.act(Action::DuplicatesFound(old, late));
+    program.wait();
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.duplicates, Search::NotStarted);
+    click(&mut program, "Duplicates");
+    click(&mut program, "Look for duplicates");
+    program.app.act(Action::CancelDuplicates);
+    program.wait();
+    assert!(program.button("Look for duplicates").is_some());
 }

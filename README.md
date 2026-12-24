@@ -41,6 +41,10 @@ update itself.
   single processes of a program.
 - To end a program, click it, then "End program …", and confirm. Programs of the system and those
   your desktop needs cannot be ended here.
+- "Largest files" above the list shows the 500 biggest files of the open folder, wherever they are in it.
+- "Duplicates" finds files of 1 MB and more with the same content. SysMon only reads them. You decide what
+  goes to the trash, one file at a time. On drives with btrfs, copies may share their space already, so
+  less may become free.
 - SysMon warns with a message of your desktop when a part is too hot, a drive has less than 10% free
   or 90% of the memory is used. This also works while its window is closed: a small part of SysMon
   starts with your desktop. "Settings …" at the top right switches each kind or everything off, and

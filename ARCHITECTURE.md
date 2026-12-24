@@ -16,6 +16,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `treemap` | `layout`: sizes to rectangles. `cells`: the nested picture of a folder |
 | `category` | File type from the extension; special folders like caches |
 | `filter` | `Selection`: the sizes when only some files count. `Shown`: a tree through a filter |
+| `duplicates` | Finds files with the same content in the background; only reads |
 | `hints` | Folders that take up unusually much space |
 
 ## sysmon-sensors

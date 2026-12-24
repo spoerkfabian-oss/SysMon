@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use sysmon_scan::ScanHandle;
+use sysmon_scan::{DuplicateSearch, ScanHandle};
 use sysmon_sensors::Snapshot;
 use trace_client::zone;
 
@@ -28,6 +28,7 @@ pub(crate) struct App {
     pub(crate) state: State,
     cache: Cache,
     scan: Option<(Generation, ScanHandle)>,
+    duplicates: Option<(Generation, DuplicateSearch)>,
     samples: Option<Receiver<Snapshot>>,
     drives: Option<Receiver<Vec<DriveInfo>>>,
     /// The open window for choosing a folder.
@@ -57,6 +58,7 @@ impl App {
             state: State::new(home.filter(|home| home.is_absolute())),
             cache: Cache::default(),
             scan: None,
+            duplicates: None,
             samples: None,
             drives: None,
             picker: None,
@@ -114,7 +116,7 @@ impl App {
             self.act(action);
             ui.ctx().request_repaint();
         }
-        if self.scan.is_some() {
+        if self.scan.is_some() || self.duplicates.is_some() {
             ui.ctx().request_repaint_after(PROGRESS_INTERVAL);
         }
     }
@@ -149,6 +151,10 @@ impl App {
                 self.scan = Some((generation, sysmon_scan::start(path)));
             }
             Effect::CancelScan => self.scan = None,
+            Effect::FindDuplicates(generation, files) => {
+                self.duplicates = Some((generation, sysmon_scan::find_duplicates(files)));
+            }
+            Effect::CancelDuplicates => self.duplicates = None,
             Effect::PickFolder => {
                 // Only one window at a time.
                 if self.picker.is_none() {
@@ -272,6 +278,7 @@ impl App {
                 }
             }
         }
+        self.news_of_duplicates();
         let Some((generation, scan)) = &self.scan else {
             return;
         };
@@ -281,6 +288,32 @@ impl App {
             self.act(Action::ScanFinished(generation, result));
         } else {
             self.act(Action::ScanProgress(progress));
+        }
+    }
+
+    fn news_of_duplicates(&mut self) {
+        let Some((generation, search)) = &self.duplicates else {
+            return;
+        };
+        let generation = *generation;
+        let shown = self.state.view.as_ref().map(|view| view.generation);
+        if shown != Some(generation) {
+            // Another folder is shown now. Dropping the search cancels it.
+            self.duplicates = None;
+        } else if let Some(found) = search.try_result() {
+            self.duplicates = None;
+            self.act(Action::DuplicatesFound(generation, found));
+        } else {
+            let progress = search.progress();
+            self.act(Action::DuplicatesProgress(generation, progress));
+        }
+    }
+
+    /// Waits for the running search for duplicates.
+    #[cfg(test)]
+    pub(crate) fn finish_duplicates(&mut self) {
+        if let Some((generation, search)) = self.duplicates.take() {
+            self.act(Action::DuplicatesFound(generation, search.wait()));
         }
     }
 
