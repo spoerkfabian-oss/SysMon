@@ -262,6 +262,23 @@ pub fn statm(text: &str) -> Option<u64> {
     Some(resident.saturating_sub(shared))
 }
 
+/// The file name of the script that a runner like Python runs, from `/proc/<number>/cmdline`. Only
+/// if it is clear which word that is: the first one, or the one after `-jar`.
+pub fn script(command: &str) -> Option<String> {
+    let mut words = command.split('\0').skip(1);
+    let first = words.next()?;
+    let path = if first.starts_with('-') {
+        std::iter::once(first)
+            .chain(words.by_ref())
+            .find(|word| *word == "-jar")?;
+        words.next()?
+    } else {
+        first
+    };
+    let name = path.rsplit('/').next()?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +461,25 @@ NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.
         }
         assert_eq!(statm("715 411 381 5 0 126 0\n"), Some(30));
         assert_eq!(statm("715"), None);
+    }
+
+    #[test]
+    fn the_script_of_a_runner() {
+        let name = |text: &str| script(&text.replace(' ', "\0"));
+        assert_eq!(name("python3 /opt/a.py --x "), Some("a.py".into()));
+        assert_eq!(
+            name("java -Xmx1g -jar /opt/game.jar "),
+            Some("game.jar".into())
+        );
+        for unclear in [
+            "",
+            "bash",
+            "bash ",
+            "python3 -c x ",
+            "java -cp a.jar Main ",
+            "java -jar",
+        ] {
+            assert_eq!(name(unclear), None, "{unclear}");
+        }
     }
 }

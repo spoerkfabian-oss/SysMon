@@ -49,6 +49,9 @@ pub struct Process {
     pub memory: Option<u64>,
     /// Whether it belongs to the user who runs SysMon.
     pub own: bool,
+    /// Whether the name is only that of a runner like `python3` or `bash`. Then another process with
+    /// the same name can be something completely different.
+    pub runner: bool,
 }
 
 /// Reads processes and remembers how much processor time each one had used.
@@ -98,9 +101,15 @@ impl Processes {
             let pages = fs::read_to_string(folder.join("statm")).ok();
             let program = fs::read_link(folder.join("exe")).ok();
             let program = program.map(|path| file_name(&path));
+            let script = || {
+                let command = fs::read(folder.join("cmdline")).ok()?;
+                parse::script(&String::from_utf8_lossy(&command))
+            };
+            let (name, runner) = name(&stat.name, program.as_deref(), script);
             processes.push(Process {
                 id,
-                name: name(&stat.name, program.as_deref()),
+                name,
+                runner,
                 load,
                 memory: pages.and_then(|text| Some(parse::statm(&text)? * page)),
                 own: fs::metadata(&folder).is_ok_and(|folder| folder.uid() == user),
@@ -117,11 +126,27 @@ fn stat(folder: &Path) -> Option<parse::ProcessStat> {
     parse::process_stat(&String::from_utf8_lossy(&text))
 }
 
-/// The name for people. Linux cuts `short` after 15 letters, and programs can change it: browsers
-/// call their parts "Web Content" and so on. The file name of the program is better, unless it is
-/// one that runs many different programs.
-fn name(short: &str, program: Option<&str>) -> String {
-    const RUNNERS: [&str; 15] = [
+/// The name for people, and whether it is only that of a runner. Linux cuts `short` after 15
+/// letters, and programs can change it: browsers call their parts "Web Content" and so on. The file
+/// name of the program is better, unless it is a runner. Then its script says more, which is only
+/// asked for if needed.
+fn name(
+    short: &str,
+    program: Option<&str>,
+    script: impl FnOnce() -> Option<String>,
+) -> (String, bool) {
+    // After an update, the file of a running program is gone.
+    let program = program.map(|program| program.strip_suffix(" (deleted)").unwrap_or(program));
+    match program.filter(|program| !program.is_empty()) {
+        Some(program) if !is_runner(program) => (program.to_owned(), false),
+        _ if !is_runner(short) => (short.to_owned(), false),
+        _ => script().map_or_else(|| (short.to_owned(), true), |script| (script, false)),
+    }
+}
+
+/// Whether this program runs many different ones.
+fn is_runner(program: &str) -> bool {
+    const NAMES: [&str; 15] = [
         "sh",
         "bash",
         "dash",
@@ -138,13 +163,8 @@ fn name(short: &str, program: Option<&str>) -> String {
         "flatpak",
         "bwrap",
     ];
-    const RUNNER_STARTS: [&str; 5] = ["python", "perl", "ruby", "wine", "ld-linux"];
-    let good = program
-        // After an update, the file of a running program is gone.
-        .map(|program| program.strip_suffix(" (deleted)").unwrap_or(program))
-        .filter(|program| !program.is_empty() && !RUNNERS.contains(program))
-        .filter(|program| !RUNNER_STARTS.iter().any(|start| program.starts_with(start)));
-    good.unwrap_or(short).to_owned()
+    const STARTS: [&str; 5] = ["python", "perl", "ruby", "wine", "ld-linux"];
+    NAMES.contains(&program) || STARTS.iter().any(|start| program.starts_with(start))
 }
 
 #[cfg(test)]
@@ -232,11 +252,33 @@ mod tests {
     }
 
     #[test]
-    fn a_script_keeps_its_own_name() {
-        assert_eq!(name("update-manager", Some("python3.12")), "update-manager");
-        assert_eq!(name("build.sh", Some("bash")), "build.sh");
-        assert_eq!(name("shotwell", Some("shotwell")), "shotwell");
-        assert_eq!(name("firefox", Some("firefox (deleted)")), "firefox");
-        assert_eq!(name("systemd", None), "systemd");
+    fn a_runner_goes_by_its_script() {
+        let name = |short, program, script: Option<&str>| {
+            name(short, program, || script.map(str::to_owned))
+        };
+        let clear = |name: &str| (name.to_owned(), false);
+        let python = Some("python3.12");
+        assert_eq!(
+            name("update-manager", python, None),
+            clear("update-manager")
+        );
+        assert_eq!(name("python3", python, Some("a.py")), clear("a.py"));
+        assert_eq!(name("python3", python, None), ("python3".into(), true));
+        assert_eq!(name("bash", None, None), ("bash".into(), true));
+        let firefox = Some("firefox (deleted)");
+        assert_eq!(name("Web Content", firefox, Some("x")), clear("firefox"));
+        assert_eq!(name("systemd", None, None), clear("systemd"));
+    }
+
+    #[test]
+    fn the_script_is_read_from_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), 7, "python3", 0, 0, 1);
+        fs::write(dir.path().join("7/cmdline"), "python3\0/opt/a.py\0secret\0").unwrap();
+        let processes = Processes::default().read(dir.path(), Duration::ZERO, 1);
+        assert_eq!(
+            (processes[0].name.as_str(), processes[0].runner),
+            ("a.py", false)
+        );
     }
 }

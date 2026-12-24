@@ -495,10 +495,16 @@ impl State {
             }
             Action::Drives(drives) => self.drives = drives,
             Action::SortProcesses(sorting) => self.processes.sorting = sorting,
-            Action::SearchProcesses(text) => self.processes.search = text,
+            Action::SearchProcesses(text) => {
+                self.processes.search = text;
+                // It may be hidden now, and nobody should end what they do not see.
+                self.processes.selected = None;
+            }
             Action::ToggleProgram(key) => {
                 if !self.processes.open.remove(&key) {
                     self.processes.open.insert(key);
+                } else if matches!(self.processes.selected, Some(Choice::One(_))) {
+                    self.processes.selected = None;
                 }
             }
             Action::SelectProcess(choice) => self.processes.selected = Some(choice),
@@ -604,7 +610,10 @@ impl State {
         }
         list.message = None;
         list.ending = Some(Ending {
-            name: first.name.clone(),
+            name: match choice {
+                Choice::Program(_) => first.name.clone(),
+                Choice::One(id) => format!("Process {} of {}", id.pid, first.name),
+            },
             ids: processes.iter().map(|process| process.id).collect(),
             force: false,
             running: false,

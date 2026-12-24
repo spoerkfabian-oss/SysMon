@@ -24,6 +24,18 @@ pub(crate) enum Sorting {
 pub(crate) struct ProgramKey {
     pub(crate) name: String,
     pub(crate) own: bool,
+    /// Set if the name does not tell which program it is. Then every process is its own line.
+    pub(crate) only: Option<ProcessId>,
+}
+
+impl ProgramKey {
+    fn of(process: &Process) -> Self {
+        Self {
+            name: process.name.clone(),
+            own: process.own,
+            only: process.runner.then_some(process.id),
+        }
+    }
 }
 
 /// A line in the list.
@@ -37,7 +49,7 @@ impl Choice {
     /// The processes that are meant.
     pub(crate) fn of<'a>(&self, processes: &'a [Process]) -> Vec<&'a Process> {
         let meant = |process: &&Process| match self {
-            Self::Program(key) => process.own == key.own && process.name == key.name,
+            Self::Program(key) => ProgramKey::of(process) == *key,
             Self::One(id) => process.id == *id,
         };
         processes.iter().filter(meant).collect()
@@ -64,17 +76,15 @@ pub(crate) fn programs<'a>(
         .filter(|process| process.name.to_lowercase().contains(&search))
         .collect();
     sorted.sort_by(|a, b| (&a.name, a.own, a.id).cmp(&(&b.name, b.own, b.id)));
-    let same = |a: &&Process, b: &&Process| a.name == b.name && a.own == b.own;
+    let same =
+        |a: &&Process, b: &&Process| a.name == b.name && a.own == b.own && !a.runner && !b.runner;
     let mut programs: Vec<_> = sorted
         .chunk_by(same)
         .map(|group| {
             let mut processes = group.to_vec();
             processes.sort_by(|a, b| order(sorting, (a.load, a.memory), (b.load, b.memory)));
             Program {
-                key: ProgramKey {
-                    name: group[0].name.clone(),
-                    own: group[0].own,
-                },
+                key: ProgramKey::of(group[0]),
                 load: group.iter().filter_map(|p| p.load).reduce(|a, b| a + b),
                 memory: group.iter().filter_map(|p| p.memory).reduce(|a, b| a + b),
                 processes,
@@ -103,34 +113,48 @@ fn order(sorting: Sorting, a: Use, b: Use) -> std::cmp::Ordering {
 
 /// Why these processes cannot be ended here, if so.
 pub(crate) fn protection(processes: &[&Process]) -> Option<&'static str> {
-    /// Without these the whole session ends, and unsaved work in all programs is lost.
-    const SESSION: [&str; 16] = [
-        "systemd",
-        "(sd-pam)",
-        "gnome-shell",
-        "gnome-session-binary",
-        "gnome-session-service",
-        "gnome-session-ctl",
-        "gdm-x-session",
-        "gdm-wayland-session",
-        "Xorg",
-        "Xwayland",
-        "dbus-daemon",
-        "dbus-broker",
-        "dbus-broker-launch",
-        "kwin_wayland",
-        "kwin_x11",
-        "xfwm4",
-    ];
     if processes.iter().any(|process| !process.own) {
         Some("It belongs to the system or to another user.")
-    } else if processes.iter().any(|p| SESSION.contains(&p.name.as_str())) {
+    } else if processes.iter().any(|p| carries_session(&p.name)) {
         Some("Your desktop needs it. Ending it would close all your programs.")
     } else if processes.iter().any(|p| p.id.pid == std::process::id()) {
         Some("This is SysMon itself. Just close the window.")
     } else {
         None
     }
+}
+
+/// Whether the whole session ends without this program, and with it unsaved work everywhere.
+fn carries_session(name: &str) -> bool {
+    const NAMES: [&str; 23] = [
+        "systemd",
+        "(sd-pam)",
+        "Xorg",
+        "Xwayland",
+        "dbus-daemon",
+        "dbus-broker",
+        "dbus-broker-launch",
+        "gnome-shell",
+        "kwin_wayland",
+        "kwin_wayland_wrapper",
+        "kwin_x11",
+        "ksmserver",
+        "plasma_session",
+        "startplasma-x11",
+        "startplasma-wayland",
+        "xfce4-session",
+        "xfwm4",
+        "cinnamon",
+        "mate-session",
+        "lxqt-session",
+        "lxsession",
+        "sway",
+        "Hyprland",
+    ];
+    const STARTS: [&str; 3] = ["gnome-session", "gdm-", "cinnamon-sessio"];
+    // Linux cuts names after 15 letters if the program file cannot be read.
+    let same = |known: &&str| *known == name || (name.len() == 15 && known.starts_with(name));
+    NAMES.iter().any(same) || STARTS.iter().any(|start| name.starts_with(start))
 }
 
 /// How an attempt to end programs went.
@@ -253,6 +277,7 @@ mod tests {
             load,
             memory: Some(memory),
             own,
+            runner: false,
         }
     }
 
@@ -280,11 +305,24 @@ mod tests {
     }
 
     #[test]
+    fn unknown_scripts_are_not_put_together() {
+        let mut all = [1, 2].map(|pid| process("python3", pid, None, 1, true));
+        all.iter_mut().for_each(|process| process.runner = true);
+        let programs = programs(&all, "", Sorting::Load);
+        assert_eq!(programs.len(), 2);
+        let choice = Choice::Program(programs[1].key.clone());
+        assert_eq!(choice.of(&all), [programs[1].processes[0]]);
+    }
+
+    #[test]
     fn the_desktop_the_system_and_sysmon_are_protected() {
         let reason = |process: &Process| protection(&[process]);
         assert!(reason(&process("web", 1, None, 0, true)).is_none());
         assert!(reason(&process("web", 1, None, 0, false)).is_some());
         assert!(reason(&process("gnome-shell", 1, None, 0, true)).is_some());
+        for name in ["xfce4-session", "kwin_wayland_wr", "gnome-session-b"] {
+            assert!(reason(&process(name, 1, None, 0, true)).is_some(), "{name}");
+        }
         let own = std::process::id();
         assert!(reason(&process("sysmon", own, None, 0, true)).is_some());
     }

@@ -864,6 +864,7 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
         load: Some(load),
         memory: Some(3 << 20),
         own,
+        runner: false,
     };
     let processes = vec![
         process("web", 901, 4.0, true),
@@ -933,4 +934,23 @@ fn a_program_is_ended_only_after_a_question() {
     state.apply(Action::ProcessesEnded(Ended::default()));
     program.wait();
     assert!(shows(&program, "“web” was ended."));
+}
+
+#[test]
+fn only_what_is_visible_can_be_ended() {
+    let (mut program, ids) = process_list();
+    click(&mut program, "Expand: web");
+    click(&mut program, "Process 902");
+    click(&mut program, "End program …");
+    assert!(shows(&program, "End “Process 902 of web”?"));
+    let ending = program.app.state.processes.ending.clone().unwrap();
+    assert_eq!(ending.ids, [ids[1]]);
+    click(&mut program, "Cancel");
+    click(&mut program, "Collapse: web");
+    assert_eq!(program.app.state.processes.selected, None);
+    click(&mut program, "game");
+    program.app.act(Action::SearchProcesses("web".into()));
+    program.wait();
+    click(&mut program, "End program …");
+    assert!(!shows(&program, "End “"));
 }
