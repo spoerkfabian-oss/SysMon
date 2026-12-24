@@ -252,22 +252,6 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.label("Moving to trash …");
         });
     }
-    if let Some(notice) = &state.notice {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(notice);
-            if ui.button("OK").clicked() {
-                actions.push(Action::CloseMessage);
-            }
-        });
-    }
-    if let Some(message) = &state.message {
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(ui.visuals().error_fg_color, message);
-            if ui.button("Close message").clicked() {
-                actions.push(Action::CloseMessage);
-            }
-        });
-    }
 }
 
 fn summary(view: &View, ui: &mut Ui, actions: &mut Vec<Action>) {

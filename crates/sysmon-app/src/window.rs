@@ -17,7 +17,7 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab) -> Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         // Must be the name of the desktop file, so that the system finds the icon.
-        .with_app_id("sysmon")
+        .with_app_id("sysmon-desktop")
         .with_inner_size(vec2(1280.0, 800.0))
         .with_min_inner_size(vec2(640.0, 400.0));
     let options = eframe::NativeOptions {
@@ -35,6 +35,7 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab) -> Result<()> {
             if let Some(folder) = folder {
                 app.scan(&folder);
             }
+            app.start_updates();
             Ok(Box::new(Window(app)))
         }),
     );

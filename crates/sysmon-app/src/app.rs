@@ -11,8 +11,9 @@ use sysmon_sensors::Snapshot;
 
 use crate::drives::DriveInfo;
 use crate::picker;
-use crate::state::{Action, Effect, Generation, State};
+use crate::state::{Action, Effect, Generation, Installed, State};
 use crate::ui::{self, Cache};
+use crate::update::{self, Source};
 use crate::{files, trash};
 
 /// How often the numbers of a running scan change on the screen.
@@ -32,6 +33,7 @@ pub(crate) struct App {
     /// How many of them are running.
     jobs: usize,
     pub(crate) trash_command: Vec<OsString>,
+    pub(crate) updates: Source,
 }
 
 impl App {
@@ -49,7 +51,22 @@ impl App {
             results: channel(),
             jobs: 0,
             trash_command: trash::command(),
+            updates: Source::github(),
         }
+    }
+
+    /// Looks for a new version, unless this program was built by hand.
+    pub(crate) fn start_updates(&mut self) {
+        let Some(build) = update::own_build() else {
+            return;
+        };
+        if self.updates.clean_up(build) {
+            let message = "The last update was not installed. You can try it again.";
+            self.act(Action::Problem(message.into()));
+        }
+        let program = std::env::current_exe().unwrap_or_default();
+        let package = update::is_package(&program, Path::new("/"));
+        self.act(Action::Installed(Installed { build, package }));
     }
 
     /// Shows the samples that arrive here.
@@ -107,6 +124,35 @@ impl App {
                     let result = trash::check(&path, folder, home.as_deref());
                     Some(Action::TrashChecked(target, result))
                 });
+            }
+            Effect::CheckUpdate(build) => {
+                let source = self.updates.clone();
+                self.start_job(move || {
+                    let result = source.newer(build);
+                    Some(Action::UpdateChecked(result.map_err(|e| format!("{e:#}"))))
+                });
+            }
+            Effect::DownloadUpdate(release) => {
+                let source = self.updates.clone();
+                self.start_job(move || {
+                    let program = std::env::current_exe().map_err(anyhow::Error::from);
+                    let result = program.and_then(|program| {
+                        let package = source.download(&release)?;
+                        update::install(&package, &program)
+                    });
+                    Some(match result {
+                        Ok(()) => Action::UpdateReady,
+                        Err(error) => Action::UpdateFailed(format!("{error:#}")),
+                    })
+                });
+            }
+            Effect::OpenDownloadPage => {
+                self.start_job(|| files::open_page(update::PAGE).err().map(Action::Problem));
+            }
+            Effect::Close => {
+                let window = egui::ViewportId::ROOT;
+                self.ctx
+                    .send_viewport_cmd_to(window, egui::ViewportCommand::Close);
             }
             Effect::MoveToTrash(target, checked) => {
                 let command = self.trash_command.clone();
