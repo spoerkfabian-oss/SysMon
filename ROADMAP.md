@@ -9,6 +9,8 @@
 | 4 | Packages and automatic updates | done, first release `build-1` |
 | 5 | List of running programs | done |
 | 6 | Warnings | done |
+| 7 | Timesaver built in | done |
+| 8 | More for the disk, recording, overlay | in work |
 
 A phase starts only when every box of the phase before it is ticked.
 
@@ -62,3 +64,15 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 - [x] Also while the window is closed; every kind and everything can be switched off
 - [x] Each problem is told once, short peaks never
 - [x] Played through with a real message service, an update of the program and logging out
+
+## Phase 7 – Timesaver built in
+- [x] Timesaver sees each frame, the list, the treemap and each reading of the sensors
+- [x] Costs nothing while Timesaver is closed; can be switched off
+- [x] Played through with the real Timesaver
+
+## Phase 8 – More for the disk, recording, overlay
+- [x] The largest files of a folder as a list
+- [x] Files with the same content, with progress and a way to stop
+- [ ] Record values with a button and save them as a table
+- [ ] The last days in the background, can be switched off
+- [ ] A small display over other windows and games

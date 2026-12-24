@@ -16,6 +16,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `treemap` | `layout`: sizes to rectangles. `cells`: the nested picture of a folder |
 | `category` | File type from the extension; special folders like caches |
 | `filter` | `Selection`: the sizes when only some files count. `Shown`: a tree through a filter |
+| `duplicates` | Finds files with the same content in the background; only reads |
 | `hints` | Folders that take up unusually much space |
 
 ## sysmon-sensors
@@ -42,6 +43,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `background` | The process without a window that warns (`--background`). One per user, ends after logging out |
 | `warnings` | Pure decisions about what is wrong and when to tell it; sends messages with `gdbus` |
 | `settings` | What is switched on, in `~/.config/sysmon-desktop/settings.json` |
+| `trace` | Lets Timesaver measure the window and the sensor thread, only while it is open |
 | `heat` | Names the parts that are too hot |
 | `files` | Shows files in the file manager |
 | `history` | The last 60 seconds for the graphs. A missing value breaks the line |

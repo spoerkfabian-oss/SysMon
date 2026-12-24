@@ -1,6 +1,8 @@
 //! Shows only a part of a scan, for example only the videos.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use crate::category::{Category, Special};
 use crate::tree::{Kind, NodeId, Tree};
@@ -96,8 +98,30 @@ impl<'a> Shown<'a> {
         let matches = |id: &NodeId| self.size(*id) > 0 || self.files(*id) > 0;
         let mut some: Vec<_> = all.iter().copied().filter(matches).collect();
         // Stable, so equal sizes stay in the order of the tree.
-        some.sort_by_key(|id| std::cmp::Reverse(self.size(*id)));
+        some.sort_by_key(|id| Reverse(self.size(*id)));
         Cow::Owned(some)
+    }
+
+    /// The biggest files somewhere in a folder that match, at most `count`, the biggest first.
+    pub fn largest(self, folder: NodeId, count: usize) -> Vec<NodeId> {
+        let mut files = Vec::new();
+        // No file is bigger than the folders around it. So whatever comes first here is bigger
+        // than everything in all folders that were not opened yet.
+        let mut next = BinaryHeap::from([(self.size(folder), Reverse(folder))]);
+        while let Some((size, Reverse(node))) = next.pop() {
+            if size == 0 || files.len() == count {
+                break;
+            }
+            match self.tree.kind(node) {
+                Kind::File => files.push(node),
+                Kind::Folder => {
+                    let children = self.children(node);
+                    next.extend(children.iter().map(|id| (self.size(*id), Reverse(*id))));
+                }
+                Kind::Other | Kind::Foreign => {}
+            }
+        }
+        files
     }
 }
 
@@ -191,5 +215,24 @@ mod tests {
         let shown = Shown::new(&tree, None);
         assert_eq!(shown.size(Tree::ROOT), 196);
         assert_eq!(*shown.children(Tree::ROOT), *tree.children(Tree::ROOT));
+    }
+
+    #[test]
+    fn the_largest_files_come_from_all_folders() {
+        let tree = tree();
+        let names = |shown: Shown, folder, count| -> Vec<_> {
+            let files = shown.largest(folder, count).into_iter();
+            files.map(|id| tree.name(id).to_owned()).collect()
+        };
+        let all = Shown::new(&tree, None);
+        let largest = names(all, Tree::ROOT, 3);
+        assert_eq!(largest[1..], ["lib.rlib", "clip.mkv"]);
+        assert_eq!(tree.size(all.largest(Tree::ROOT, 1)[0]), 100);
+        let mut inside = tree.children(Tree::ROOT).iter();
+        let folder = *inside.find(|id| tree.kind(**id) == Kind::Folder).unwrap();
+        assert_eq!(names(all, folder, 1), ["lib.rlib"]);
+        let videos = Selection::new(&tree, Filter::Category(Category::Video));
+        let videos = Shown::new(&tree, Some(&videos));
+        assert_eq!(names(videos, folder, 9), ["clip.mkv", "clip.mkv"]);
     }
 }

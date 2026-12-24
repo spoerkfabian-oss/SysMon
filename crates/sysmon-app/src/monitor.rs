@@ -8,13 +8,20 @@ use std::time::Duration;
 
 use rustix::time::{ClockId, clock_gettime};
 use sysmon_sensors::{NvidiaWatcher, Reader, Roots, Snapshot};
+use trace_client::{frame_mark, zone};
+
+use crate::trace::Traced;
 
 const INTERVAL: Duration = Duration::from_secs(1);
 const NVIDIA: Duration = Duration::from_secs(2);
 
 /// Starts reading. Ends when the receiver is dropped. Reads the processes only while
 /// `processes` is set.
-pub(crate) fn start(ctx: egui::Context, processes: Arc<AtomicBool>) -> Receiver<Snapshot> {
+pub(crate) fn start(
+    ctx: egui::Context,
+    processes: Arc<AtomicBool>,
+    mut traced: Traced,
+) -> Receiver<Snapshot> {
     let (sender, receiver) = channel();
     thread::spawn(move || {
         let mut source = Source::new(NVIDIA);
@@ -22,7 +29,13 @@ pub(crate) fn start(ctx: egui::Context, processes: Arc<AtomicBool>) -> Receiver<
             source
                 .reader
                 .watch_processes(processes.load(Ordering::Relaxed));
-            if sender.send(source.sample()).is_err() {
+            traced.follow();
+            let sample = {
+                zone!("Read the sensors");
+                source.sample()
+            };
+            frame_mark!("Sensors");
+            if sender.send(sample).is_err() {
                 break;
             }
             ctx.request_repaint();

@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
-/// Which warnings the user wants. Everything is on until it is switched off.
+/// Everything is on until it is switched off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// All warnings together.
@@ -15,6 +15,8 @@ pub(crate) struct Settings {
     pub(crate) heat: bool,
     pub(crate) drives: bool,
     pub(crate) memory: bool,
+    /// Whether Timesaver may measure SysMon.
+    pub(crate) timesaver: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             heat: true,
             drives: true,
             memory: true,
+            timesaver: true,
         }
     }
 }
@@ -46,18 +49,20 @@ impl Settings {
     pub(crate) fn load(file: &Path) -> Self {
         let text = fs::read_to_string(file).unwrap_or_default();
         let json: Value = serde_json::from_str(&text).unwrap_or_default();
-        let on = |name: &str| json["warnings"][name].as_bool().unwrap_or(true);
+        let is_on = |value: &Value| value.as_bool().unwrap_or(true);
+        let on = |name: &str| is_on(&json["warnings"][name]);
         Self {
             warn: on("on"),
             heat: on("heat"),
             drives: on("drives"),
             memory: on("memory"),
+            timesaver: is_on(&json["timesaver"]),
         }
     }
 
     /// Replaces the file in one step, so that nobody ever reads half of it.
     fn save(self, file: &Path) -> io::Result<()> {
-        let json = json!({ "warnings": {
+        let json = json!({ "timesaver": self.timesaver, "warnings": {
             "on": self.warn,
             "heat": self.heat,
             "drives": self.drives,
@@ -137,6 +142,10 @@ mod tests {
             },
             Settings {
                 memory: false,
+                ..Settings::default()
+            },
+            Settings {
+                timesaver: false,
                 ..Settings::default()
             },
         ] {

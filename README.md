@@ -41,10 +41,17 @@ update itself.
   single processes of a program.
 - To end a program, click it, then "End program …", and confirm. Programs of the system and those
   your desktop needs cannot be ended here.
+- "Largest files" above the list shows the 500 biggest files of the open folder, wherever they are in it.
+- "Duplicates" finds files of 1 MB and more with the same content. SysMon only reads them. You decide what
+  goes to the trash, one file at a time. On drives with btrfs, copies may share their space already, so
+  less may become free.
 - SysMon warns with a message of your desktop when a part is too hot, a drive has less than 10% free
   or 90% of the memory is used. This also works while its window is closed: a small part of SysMon
-  starts with your desktop. "Warnings …" at the top right switches each kind or everything off, and
+  starts with your desktop. "Settings …" at the top right switches each kind or everything off, and
   shows a test message. The `.tar.gz` starts this part only when you open SysMon.
+- While our tool [Timesaver](https://github.com/spoerkfabian-oss/Timesaver) is open on the same computer
+  and shows "Live", SysMon tells it how long its own work takes. This helps to find slow places. It never
+  sends names of files or programs, and nothing leaves the computer. "Settings …" switches it off.
 
 ## Build
 Needs Rust (<https://rustup.rs>) and a C compiler (`sudo apt install build-essential`).

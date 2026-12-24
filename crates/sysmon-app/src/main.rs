@@ -15,6 +15,7 @@ mod processes;
 mod raster;
 mod settings;
 mod state;
+mod trace;
 mod trash;
 mod ui;
 mod update;

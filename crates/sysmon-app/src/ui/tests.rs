@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use egui::{Color32, Event, Key, vec2};
-use sysmon_scan::{Drive, Hint, Kind, Reason, Tree};
+use sysmon_scan::{Drive, Found, Hint, Kind, Reason, Tree};
 use sysmon_sensors::{
     Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Process, ProcessId, Reader, Roots, Snapshot,
 };
@@ -14,7 +14,7 @@ use crate::drives::DriveInfo;
 use crate::headless::Headless;
 use crate::processes::Ended;
 use crate::settings::Settings;
-use crate::state::{Action, Asked, Effect, Page, Tab, Update};
+use crate::state::{Action, Asked, Effect, Listing, Page, Search, Tab, Update};
 use crate::update::{Origin, Package, Release, UpdateError};
 
 fn program() -> Headless {
@@ -990,7 +990,7 @@ fn only_what_is_visible_can_be_ended() {
 #[test]
 fn warnings_can_be_switched_off() {
     let mut program = program();
-    click(&mut program, "Warnings …");
+    click(&mut program, "Settings …");
     assert!(program.app.state.settings.any());
     let kind = |program: &mut Headless, label| {
         let place = program.text(label).unwrap();
@@ -1007,12 +1007,16 @@ fn warnings_can_be_switched_off() {
     );
     kind(&mut program, "Warn me, also when SysMon is closed");
     assert!(!program.app.state.settings.any());
-    let report = Action::WarningsReport(Err("no room".into()));
+    let report = Action::SettingsReport(Err("no room".into()));
     program.app.act(report);
     program.wait();
     assert!(shows(&program, "no room"));
     click(&mut program, "Close");
-    assert!(program.app.state.warnings.is_none());
+    assert!(program.app.state.settings_window.is_none());
+
+    click(&mut program, "Settings …");
+    kind(&mut program, "Let Timesaver measure SysMon");
+    assert!(!program.app.state.settings.timesaver);
 
     let state = &mut program.app.state;
     let effect = state.apply(Action::ChangeSettings(Settings::default()));
@@ -1030,7 +1034,7 @@ fn settings_are_kept_and_shared_between_windows() {
         program.app.finish_jobs();
         program
     };
-    let message = |program: &Headless| match &program.app.state.warnings.as_ref()?.message {
+    let message = |program: &Headless| match &program.app.state.settings_window.as_ref()?.message {
         Some(Err(text)) => Some(text.clone()),
         _ => None,
     };
@@ -1039,7 +1043,7 @@ fn settings_are_kept_and_shared_between_windows() {
         warn: false,
         ..Settings::default()
     };
-    first.app.act(Action::OpenWarnings);
+    first.app.act(Action::OpenSettings);
     first.app.act(Action::ChangeSettings(off));
     first.app.finish_jobs();
     assert_eq!(Settings::load(&file), off);
@@ -1047,7 +1051,7 @@ fn settings_are_kept_and_shared_between_windows() {
 
     // The other window learns of it before anything can be changed there.
     assert!(second.app.state.settings.any());
-    second.app.act(Action::OpenWarnings);
+    second.app.act(Action::OpenSettings);
     second.app.finish_jobs();
     assert_eq!(second.app.state.settings, off);
     assert_eq!(window().app.state.settings, off);
@@ -1067,7 +1071,7 @@ fn settings_that_cannot_be_saved_are_not_shown_as_changed() {
     program
         .app
         .use_settings(Some(dir.path().join("config/settings.json")));
-    program.app.act(Action::OpenWarnings);
+    program.app.act(Action::OpenSettings);
     let off = Settings {
         warn: false,
         ..Settings::default()
@@ -1077,4 +1081,77 @@ fn settings_that_cannot_be_saved_are_not_shown_as_changed() {
     assert_eq!(program.app.state.settings, Settings::default());
     program.wait();
     assert!(shows(&program, "could not be changed"));
+}
+
+#[test]
+fn the_largest_files_are_listed_from_everywhere() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    assert!(program.button("a.mkv").is_none());
+    click(&mut program, "Largest files");
+    let height = |program: &Headless, name: &str| program.button(name).unwrap().y;
+    assert!(height(&program, "a.mkv") < height(&program, "notes.txt"));
+    assert!(program.button("films/").is_none());
+    click(&mut program, "a.mkv");
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.scan.tree.name(view.selected.unwrap()), "a.mkv");
+    // The filter counts here, too.
+    click(&mut program, "Documents");
+    assert!(program.button("a.mkv").is_none());
+    assert!(program.button("notes.txt").is_some());
+}
+
+#[test]
+fn duplicates_are_found_and_the_last_copy_leaves_the_list() {
+    let dir = folder();
+    let copy = dir.path().join("copy.mkv");
+    fs::copy(dir.path().join("films/old/a.mkv"), &copy).unwrap();
+    let mut program = scanned(&dir);
+    click(&mut program, "Duplicates");
+    assert!(program.button("a.mkv").is_none(), "only after a click");
+    click(&mut program, "Look for duplicates");
+    program.app.finish_duplicates();
+    program.wait();
+    assert!(shows(&program, "2 times the same"));
+    assert!(program.button("a.mkv").is_some());
+
+    // One of them goes to the trash.
+    let home = tempfile::tempdir().unwrap();
+    set_trash(
+        &mut program,
+        &home,
+        &format!("mv \"$1\" {}", home.path().display()),
+    );
+    let place = program.button("copy.mkv").unwrap();
+    program.right_click(place);
+    click(&mut program, "Move to trash …");
+    program.app.finish_jobs();
+    program.wait();
+    click(&mut program, "Move to trash");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(!copy.exists());
+    assert!(program.button("a.mkv").is_none(), "no longer a duplicate");
+    assert!(shows(&program, "No two files here"));
+}
+
+#[test]
+fn a_new_scan_ends_the_search_for_duplicates() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    program.app.act(Action::ShowList(Listing::Duplicates));
+    program.app.act(Action::FindDuplicates);
+    let old = program.app.state.view.as_ref().unwrap().generation;
+    program.app.act(Action::ScanFolder(dir.path().into()));
+    program.wait();
+    let late = Found::default();
+    program.app.act(Action::DuplicatesFound(old, late));
+    program.wait();
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.duplicates, Search::NotStarted);
+    click(&mut program, "Duplicates");
+    click(&mut program, "Look for duplicates");
+    program.app.act(Action::CancelDuplicates);
+    program.wait();
+    assert!(program.button("Look for duplicates").is_some());
 }

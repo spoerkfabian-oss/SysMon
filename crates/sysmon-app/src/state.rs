@@ -3,7 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use sysmon_scan::{Filter, Kind, NodeId, Progress, ScanError, ScanResult, Selection, Shown, Tree};
+use sysmon_scan::{
+    Compared, Filter, Found, Kind, NodeId, Progress, ScanError, ScanResult, Selection, Shown, Tree,
+    candidates,
+};
 use sysmon_sensors::{Gpu, GpuId, ProcessId, Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::drives::DriveInfo;
@@ -92,15 +95,20 @@ pub(crate) enum Action {
     CancelEnd,
     ProcessesEnded(Ended),
     CloseProcessMessage,
-    OpenWarnings,
-    CloseWarnings,
+    ShowList(Listing),
+    FindDuplicates,
+    CancelDuplicates,
+    DuplicatesProgress(Generation, Compared),
+    DuplicatesFound(Generation, Found),
+    OpenSettings,
+    CloseSettings,
     /// The user has switched something on or off.
     ChangeSettings(Settings),
     TestWarning,
     /// What is really in the settings file, and what went wrong.
     SettingsLoaded(Settings, Option<String>),
-    /// Good news, or else a problem, for the window about warnings.
-    WarningsReport(Result<String, String>),
+    /// Good news, or else a problem, for the settings window.
+    SettingsReport(Result<String, String>),
     CheckUpdate(Asked),
     UpdateChecked(Asked, Result<Option<Release>, UpdateError>),
     /// Asks the user whether to install the update.
@@ -140,9 +148,9 @@ pub(crate) struct Ending {
     pub(crate) running: bool,
 }
 
-/// The window for switching warnings on and off.
+/// The settings window.
 #[derive(Default)]
-pub(crate) struct Warnings {
+pub(crate) struct SettingsWindow {
     /// Good news, or else a problem.
     pub(crate) message: Option<Result<String, String>>,
 }
@@ -176,6 +184,9 @@ pub(crate) enum Effect {
     StartScan(Generation, PathBuf),
     CancelScan,
     PickFolder,
+    /// Compares these files of a scan.
+    FindDuplicates(Generation, Vec<(NodeId, PathBuf)>),
+    CancelDuplicates,
     ShowInFileManager(PathBuf),
     CopyText(String),
     /// A path, and whether it is a folder.
@@ -218,12 +229,33 @@ pub(crate) enum TrashStep {
     Moving,
 }
 
+/// What the list beside the treemap shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Listing {
+    /// The content of the folder.
+    Folders,
+    /// The biggest files anywhere in the folder.
+    Largest,
+    /// Files of the whole scan with the same content.
+    Duplicates,
+}
+
+/// How far the search for duplicates is.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Search {
+    NotStarted,
+    Running(Compared),
+    Done(Found),
+}
+
 /// A finished scan and which part of it is shown.
 pub(crate) struct View {
     pub(crate) generation: Generation,
     pub(crate) scan: ScanResult,
     pub(crate) folder: NodeId,
     pub(crate) selected: Option<NodeId>,
+    pub(crate) listing: Listing,
+    pub(crate) duplicates: Search,
     /// The folders whose content is shown in the list.
     pub(crate) open: HashSet<NodeId>,
     /// Grows with every change of `open`, so that finished rows are recognised as old.
@@ -261,8 +293,19 @@ impl View {
         }
         self.selected = self.selected.filter(|id| !tree.contains(node, *id));
         self.open.retain(|id| !tree.contains(node, *id));
+        if let Search::Done(found) = &mut self.duplicates {
+            clean(found, tree);
+        }
         self.set_filter(self.filter);
     }
+}
+
+/// Takes out files that are gone, and then files that are the only ones left.
+fn clean(found: &mut Found, tree: &Tree) {
+    for group in &mut found.groups {
+        group.files.retain(|file| !tree.removed(*file));
+    }
+    found.groups.retain(|group| group.files.len() > 1);
 }
 
 /// The lowest and the highest value since the start or the last reset.
@@ -289,8 +332,8 @@ pub(crate) struct State {
     pub(crate) trash: Option<Trash>,
     pub(crate) processes: ProcessList,
     pub(crate) settings: Settings,
-    /// The window about warnings, if it is open.
-    pub(crate) warnings: Option<Warnings>,
+    /// The settings window, if it is open.
+    pub(crate) settings_window: Option<SettingsWindow>,
     pub(crate) update: Update,
     /// News about updates: good news, or else a problem.
     pub(crate) update_message: Option<Result<String, String>>,
@@ -318,7 +361,7 @@ impl State {
             trash: None,
             processes: ProcessList::default(),
             settings: Settings::default(),
-            warnings: None,
+            settings_window: None,
             update: Update::None,
             update_message: None,
             origin: Origin::Local,
@@ -407,6 +450,8 @@ impl State {
                             scan,
                             folder: Tree::ROOT,
                             selected: None,
+                            listing: Listing::Folders,
+                            duplicates: Search::NotStarted,
                             open: HashSet::new(),
                             open_changes: 0,
                             changes: 0,
@@ -546,25 +591,60 @@ impl State {
             }
             Action::ProcessesEnded(ended) => self.processes_ended(ended),
             Action::CloseProcessMessage => self.processes.message = None,
-            Action::OpenWarnings => {
-                self.warnings = Some(Warnings::default());
+            Action::ShowList(listing) => {
+                if let Some(view) = &mut self.view {
+                    view.listing = listing;
+                }
+            }
+            Action::FindDuplicates => {
+                let view = self.view.as_mut()?;
+                if matches!(view.duplicates, Search::Running(_)) {
+                    return None;
+                }
+                view.duplicates = Search::Running(Compared::default());
+                let files = candidates(&view.scan.tree);
+                return Some(Effect::FindDuplicates(view.generation, files));
+            }
+            Action::CancelDuplicates => {
+                if let Some(view) = &mut self.view {
+                    view.duplicates = Search::NotStarted;
+                }
+                return Some(Effect::CancelDuplicates);
+            }
+            Action::DuplicatesProgress(generation, progress) => {
+                if let Some(view) = self.view.as_mut().filter(|v| v.generation == generation)
+                    && let Search::Running(old) = &mut view.duplicates
+                {
+                    *old = progress;
+                }
+            }
+            Action::DuplicatesFound(generation, mut found) => {
+                if let Some(view) = self.view.as_mut().filter(|v| v.generation == generation) {
+                    // Something may have been moved to the trash in the meantime.
+                    clean(&mut found, &view.scan.tree);
+                    view.duplicates = Search::Done(found);
+                    view.changes += 1;
+                }
+            }
+            Action::OpenSettings => {
+                self.settings_window = Some(SettingsWindow::default());
                 return Some(Effect::LoadSettings);
             }
             Action::SettingsLoaded(settings, problem) => {
                 self.settings = settings;
-                if let (Some(warnings), Some(problem)) = (&mut self.warnings, problem) {
-                    warnings.message = Some(Err(problem));
+                if let (Some(window), Some(problem)) = (&mut self.settings_window, problem) {
+                    window.message = Some(Err(problem));
                 }
             }
-            Action::CloseWarnings => self.warnings = None,
+            Action::CloseSettings => self.settings_window = None,
             Action::ChangeSettings(settings) => {
                 self.settings = settings;
                 return Some(Effect::SaveSettings(settings));
             }
             Action::TestWarning => return Some(Effect::TestWarning),
-            Action::WarningsReport(message) => {
-                if let Some(warnings) = &mut self.warnings {
-                    warnings.message = Some(message);
+            Action::SettingsReport(message) => {
+                if let Some(window) = &mut self.settings_window {
+                    window.message = Some(message);
                 }
             }
             Action::CheckUpdate(asked) => return self.check_update(asked),

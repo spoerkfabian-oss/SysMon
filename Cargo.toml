@@ -24,6 +24,8 @@ serde_json = "1.0"
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2.0"
+# A fixed commit, so that a change there never gets into a release by surprise.
+trace-client = { git = "https://github.com/spoerkfabian-oss/Timesaver", rev = "dda23d2e8819e92fb97a9c59f67a395a7c04d35c" }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [workspace.lints.rust]

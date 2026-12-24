@@ -9,13 +9,15 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use sysmon_scan::ScanHandle;
+use sysmon_scan::{DuplicateSearch, ScanHandle};
 use sysmon_sensors::Snapshot;
+use trace_client::zone;
 
 use crate::drives::DriveInfo;
 use crate::picker;
 use crate::settings::{Settings, Store};
 use crate::state::{Action, Effect, Generation, State};
+use crate::trace::Tracer;
 use crate::ui::{self, Cache};
 use crate::{background, files, processes, trash, update, warnings};
 
@@ -26,6 +28,7 @@ pub(crate) struct App {
     pub(crate) state: State,
     cache: Cache,
     scan: Option<(Generation, ScanHandle)>,
+    duplicates: Option<(Generation, DuplicateSearch)>,
     samples: Option<Receiver<Snapshot>>,
     drives: Option<Receiver<Vec<DriveInfo>>>,
     /// The open window for choosing a folder.
@@ -40,6 +43,7 @@ pub(crate) struct App {
     waiting: Option<update::Waiting>,
     /// Whether the samples need the running processes.
     wants_processes: Arc<AtomicBool>,
+    tracer: Arc<Tracer>,
     /// Where the settings are kept. `None` in tests and pictures.
     store: Option<Arc<Store>>,
     /// Starts the program that warns.
@@ -54,6 +58,7 @@ impl App {
             state: State::new(home.filter(|home| home.is_absolute())),
             cache: Cache::default(),
             scan: None,
+            duplicates: None,
             samples: None,
             drives: None,
             picker: None,
@@ -63,6 +68,7 @@ impl App {
             trash_command: trash::command(),
             waiting: None,
             wants_processes: Arc::default(),
+            tracer: Arc::default(),
             store: None,
             start_background: background::start,
         }
@@ -88,11 +94,18 @@ impl App {
         if self.state.settings.any() {
             let start = self.start_background;
             self.start_job(move || {
-                // Nobody has asked for it, so a problem is no news. The window about warnings
+                // Nobody has asked for it, so a problem is no news. The settings window
                 // tells it when something is changed there.
                 let _ = start();
                 None
             });
+        }
+    }
+
+    /// Lets Timesaver measure this window, as far as the settings allow it.
+    pub(crate) fn start_tracer(&self) {
+        if let Some(store) = &self.store {
+            self.tracer.start(Arc::clone(store));
         }
     }
 
@@ -103,7 +116,7 @@ impl App {
             self.act(action);
             ui.ctx().request_repaint();
         }
-        if self.scan.is_some() {
+        if self.scan.is_some() || self.duplicates.is_some() {
             ui.ctx().request_repaint_after(PROGRESS_INTERVAL);
         }
     }
@@ -111,6 +124,11 @@ impl App {
     /// Tells the monitor whether the processes are on the screen.
     pub(crate) fn wants_processes(&self) -> Arc<AtomicBool> {
         self.wants_processes.clone()
+    }
+
+    /// Measures the work for Timesaver.
+    pub(crate) fn tracer(&self) -> Arc<Tracer> {
+        Arc::clone(&self.tracer)
     }
 
     pub(crate) fn act(&mut self, action: Action) {
@@ -133,6 +151,10 @@ impl App {
                 self.scan = Some((generation, sysmon_scan::start(path)));
             }
             Effect::CancelScan => self.scan = None,
+            Effect::FindDuplicates(generation, files) => {
+                self.duplicates = Some((generation, sysmon_scan::find_duplicates(files)));
+            }
+            Effect::CancelDuplicates => self.duplicates = None,
             Effect::PickFolder => {
                 // Only one window at a time.
                 if self.picker.is_none() {
@@ -184,7 +206,7 @@ impl App {
                 }
             }
             Effect::TestWarning => self.start_job(|| {
-                Some(Action::WarningsReport(match warnings::test() {
+                Some(Action::SettingsReport(match warnings::test() {
                     true => Ok("Sent. You should see it at the edge of the screen.".into()),
                     false => Err("Your desktop did not accept the message.".into()),
                 }))
@@ -237,6 +259,7 @@ impl App {
 
     /// Takes over what the background threads have found out.
     pub(crate) fn news(&mut self) {
+        zone!("Take over news");
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
             self.act(Action::Sample(sample));
         }
@@ -255,6 +278,7 @@ impl App {
                 }
             }
         }
+        self.news_of_duplicates();
         let Some((generation, scan)) = &self.scan else {
             return;
         };
@@ -264,6 +288,32 @@ impl App {
             self.act(Action::ScanFinished(generation, result));
         } else {
             self.act(Action::ScanProgress(progress));
+        }
+    }
+
+    fn news_of_duplicates(&mut self) {
+        let Some((generation, search)) = &self.duplicates else {
+            return;
+        };
+        let generation = *generation;
+        let shown = self.state.view.as_ref().map(|view| view.generation);
+        if shown != Some(generation) {
+            // Another folder is shown now. Dropping the search cancels it.
+            self.duplicates = None;
+        } else if let Some(found) = search.try_result() {
+            self.duplicates = None;
+            self.act(Action::DuplicatesFound(generation, found));
+        } else {
+            let progress = search.progress();
+            self.act(Action::DuplicatesProgress(generation, progress));
+        }
+    }
+
+    /// Waits for the running search for duplicates.
+    #[cfg(test)]
+    pub(crate) fn finish_duplicates(&mut self) {
+        if let Some((generation, search)) = self.duplicates.take() {
+            self.act(Action::DuplicatesFound(generation, search.wait()));
         }
     }
 
