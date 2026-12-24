@@ -4,11 +4,14 @@ use std::time::Duration;
 
 use egui::{Key, vec2};
 use sysmon_scan::{Drive, Hint, Kind, Reason, Tree};
-use sysmon_sensors::{Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Reader, Roots, Snapshot};
+use sysmon_sensors::{
+    Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Process, ProcessId, Reader, Roots, Snapshot,
+};
 use tempfile::TempDir;
 
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
+use crate::processes::Ended;
 use crate::state::{Action, Asked, Effect, Page, Tab, Update};
 use crate::update::{Origin, Package, Release, UpdateError};
 
@@ -849,4 +852,85 @@ fn the_result_of_an_update_is_shown() {
     program.app.act(Action::UpdateEnded(126));
     program.wait();
     assert!(shows(&program, "the password was not entered"));
+}
+
+/// The list with a browser of two processes, a system service and a game.
+fn process_list() -> (Headless, Vec<ProcessId>) {
+    let mut program = program();
+    let id = ProcessId::current(std::process::id()).unwrap();
+    let process = |name: &str, pid, load, own| Process {
+        id: id.with_pid(pid),
+        name: name.into(),
+        load: Some(load),
+        memory: Some(3 << 20),
+        own,
+    };
+    let processes = vec![
+        process("web", 901, 4.0, true),
+        process("web", 902, 3.0, true),
+        process("service", 903, 1.0, false),
+        process("game", 904, 50.0, true),
+    ];
+    let ids = processes.iter().map(|process| process.id).collect();
+    program.app.act(Action::Sample(Snapshot {
+        processes,
+        ..Snapshot::default()
+    }));
+    click(&mut program, "Hardware");
+    assert!(!program.app.state.shows_processes());
+    click(&mut program, "Processes");
+    assert!(program.app.state.shows_processes());
+    (program, ids)
+}
+
+#[test]
+fn programs_are_sorted_and_searched() {
+    let (mut program, _) = process_list();
+    let height = |program: &Headless, name| program.button(name).unwrap().y;
+    assert!(height(&program, "game") < height(&program, "web (2)"));
+    click(&mut program, "Sort by Name");
+    assert!(height(&program, "service") < height(&program, "web (2)"));
+    click(&mut program, "Expand: web");
+    assert!(program.button("Process 902").is_some());
+    program.app.act(Action::SearchProcesses("GA".into()));
+    program.wait();
+    assert!(program.button("game").is_some() && program.button("web (2)").is_none());
+}
+
+#[test]
+fn a_program_is_ended_only_after_a_question() {
+    let (mut program, ids) = process_list();
+    click(&mut program, "End program …");
+    assert!(!shows(&program, "End “"), "nothing is selected");
+    click(&mut program, "service");
+    assert!(shows(&program, "service: It belongs to the system"));
+    click(&mut program, "End program …");
+    assert!(!shows(&program, "End “"));
+
+    click(&mut program, "web (2)");
+    click(&mut program, "End program …");
+    assert!(shows(&program, "End “web”?") && shows(&program, "2 processes: 901, 902"));
+    program.key(Key::Enter);
+    assert!(!shows(&program, "End “"), "the Enter key ends nothing");
+    assert!(program.app.state.processes.ending.is_none());
+
+    // From here on without the window, so that the test ends nothing real.
+    let state = &mut program.app.state;
+    state.apply(Action::AskEnd);
+    let effect = state.apply(Action::ConfirmEnd);
+    let [web, other, ..] = ids[..] else { panic!() };
+    assert_eq!(effect, Some(Effect::EndProcesses(vec![web, other], false)));
+    assert_eq!(state.apply(Action::ConfirmEnd), None, "only once");
+    state.apply(Action::ProcessesEnded(Ended {
+        remaining: vec![other],
+        refused: false,
+    }));
+    program.wait();
+    assert!(shows(&program, "“web” does not react"));
+    let state = &mut program.app.state;
+    let effect = state.apply(Action::ConfirmEnd);
+    assert_eq!(effect, Some(Effect::EndProcesses(vec![other], true)));
+    state.apply(Action::ProcessesEnded(Ended::default()));
+    program.wait();
+    assert!(shows(&program, "“web” was ended."));
 }

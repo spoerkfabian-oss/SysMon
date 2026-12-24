@@ -2,6 +2,8 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
@@ -13,7 +15,7 @@ use crate::drives::DriveInfo;
 use crate::picker;
 use crate::state::{Action, Effect, Generation, State};
 use crate::ui::{self, Cache};
-use crate::{files, trash, update};
+use crate::{files, processes, trash, update};
 
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -34,6 +36,8 @@ pub(crate) struct App {
     pub(crate) trash_command: Vec<OsString>,
     /// An update that is installed as soon as the program ends.
     waiting: Option<update::Waiting>,
+    /// Whether the samples need the running processes.
+    wants_processes: Arc<AtomicBool>,
 }
 
 impl App {
@@ -52,6 +56,7 @@ impl App {
             jobs: 0,
             trash_command: trash::command(),
             waiting: None,
+            wants_processes: Arc::default(),
         }
     }
 
@@ -77,8 +82,16 @@ impl App {
         }
     }
 
+    /// Tells the monitor whether the processes are on the screen.
+    pub(crate) fn wants_processes(&self) -> Arc<AtomicBool> {
+        self.wants_processes.clone()
+    }
+
     pub(crate) fn act(&mut self, action: Action) {
-        if let Some(effect) = self.state.apply(action) {
+        let effect = self.state.apply(action);
+        let shown = self.state.shows_processes();
+        self.wants_processes.store(shown, Ordering::Relaxed);
+        if let Some(effect) = effect {
             self.run(effect);
         }
     }
@@ -117,6 +130,9 @@ impl App {
                     let outcome = trash::move_there(&checked, &command);
                     Some(Action::TrashDone(target, outcome))
                 });
+            }
+            Effect::EndProcesses(ids, force) => {
+                self.start_job(move || Some(Action::ProcessesEnded(processes::end(&ids, force))));
             }
             Effect::CheckUpdate(asked, build) => {
                 self.start_job(move || Some(Action::UpdateChecked(asked, update::check(build))));

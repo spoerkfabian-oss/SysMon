@@ -8,13 +8,17 @@ use egui::vec2;
 use crate::app::App;
 use crate::drives;
 use crate::monitor;
-use crate::state::{Action, Asked, Tab};
+use crate::state::{Action, Asked, Page, Tab};
 use crate::update;
 
 const TITLE: &str = "SysMon";
 
 /// Opens the window and returns when it is closed.
-pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>) -> Result<()> {
+pub(crate) fn run(
+    folder: Option<PathBuf>,
+    (tab, page): (Tab, Page),
+    update_result: Option<i32>,
+) -> Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         // Must be the name of the desktop file, so that the system finds the icon.
@@ -30,9 +34,13 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>)
         options,
         Box::new(move |creation| {
             let mut app = App::new(&creation.egui_ctx);
-            app.watch(monitor::start(creation.egui_ctx.clone()));
+            app.watch(monitor::start(
+                creation.egui_ctx.clone(),
+                app.wants_processes(),
+            ));
             app.watch_drives(drives::start(creation.egui_ctx.clone()));
             app.act(Action::SelectTab(tab));
+            app.act(Action::SelectPage(page));
             app.state.origin = update::origin();
             app.act(Action::CheckUpdate(Asked::Automatically));
             if let Some(code) = update_result {

@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::process::Process;
+
 /// Everything that was measured at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -22,6 +24,8 @@ pub struct Snapshot {
     pub gpus: Vec<Gpu>,
     /// Batteries of the computer itself, not of mice or headsets.
     pub batteries: Vec<Battery>,
+    /// Running programs. Empty unless they are watched.
+    pub processes: Vec<Process>,
 }
 
 /// The processor.

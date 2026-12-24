@@ -5,10 +5,10 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with two tabs:
 - **Disk space**: scans a folder or the whole system and shows what fills it up, as
   a list and as a treemap (coloured rectangles, the bigger the file, the bigger the rectangle).
 - **Hardware**: live load and clock of every processor core, memory, disks, temperatures with
-  minimum and maximum, network, graphs of the last minute, fans, power, graphics cards of NVIDIA, AMD and Intel, and battery.
+  minimum and maximum, network, graphs of the last minute, fans, power, graphics cards of NVIDIA, AMD and Intel, and battery. Also a list of the running programs.
 
 SysMon needs no root rights. It never deletes anything. It changes files only if you move them to the
-trash yourself, and it asks before that.
+trash yourself, and it asks before that. It also asks before it ends a program.
 The user interface is in English.
 
 ## Install
@@ -36,6 +36,11 @@ update itself.
 - Click "Hardware" for the live values. Click a part on the left to see its graphs; "All sensors"
   lists every value with minimum and maximum. Yellow means warm, red means hot.
   "Reset min/max" starts the lowest and highest values anew.
+- "Processes" on the left lists the running programs with their share of the processor and their
+  memory. Click "CPU", "Memory" or "Name" to sort, or type into "Search". The arrow shows the
+  single processes of a program.
+- To end a program, click it, then "End program …", and confirm. Programs of the system and those
+  your desktop needs cannot be ended here.
 
 ## Build
 Needs Rust (<https://rustup.rs>) and a C compiler (`sudo apt install build-essential`).
@@ -47,7 +52,7 @@ cargo run --release
 ## For developers
 - All checks: `scripts/check.sh`
 - Screenshot without a screen: `cargo run -- --screenshot a.png --tab disk /usr`
-  (or `--tab hardware`; `--help` shows all options). It never overwrites a file.
+  (or `--tab hardware`, `--tab processes`; `--help` shows all options). It never overwrites a file.
 - Speed and memory: `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
 - Packages: `packaging/README.md`. Every push to `main` that changes more than documentation
   publishes a release.

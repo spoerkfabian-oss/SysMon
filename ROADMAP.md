@@ -7,6 +7,7 @@
 | 2 | Disk space tab complete | done |
 | 3 | Hardware tab complete | done |
 | 4 | Packages and automatic updates | done, first release `build-1` |
+| 5 | List of running programs | done |
 
 A phase starts only when every box of the phase before it is ticked.
 
@@ -48,3 +49,9 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 - [x] Self-updater with SHA-256 check and a download that no other user can reach
 - [x] Failed updates are reported once at the next start
 - [x] Update played through once in a container with a fake `pkexec`
+
+## Phase 5 – Running programs
+- [x] List with name, processor and memory, one line per program, sortable and searchable
+- [x] End a program only after a question; by force only after a second one
+- [x] Programs of others, of the desktop and SysMon itself are protected
+- [x] Read only while the list is on the screen; speed measured

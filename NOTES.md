@@ -65,6 +65,12 @@
 - 2026-12-23: Instead of a marker file, SysMon is started again with the result of the installation.
 - 2026-12-23: `ureq` with its own encryption and certificates, so that `curl` is not needed.
 - 2026-12-23: The workflow "Test build" is gone, because every release now has a package.
+- 2026-12-24: The process list is a part of the hardware tab. The processor share is of all cores
+  together, as in the Windows task manager. Memory is what a process does not share with others.
+- 2026-12-24: Processes with the same program file and kind of owner are one line. Programs that run
+  others (`python`, `bash`, `java` …) go by the name the process gives itself.
+- 2026-12-24: Ending first asks the program (SIGTERM). Only if it is still there after 4 seconds,
+  the window offers force (SIGKILL). No password and so no programs of the system.
 
 ## Open questions for the owner
 - None.
@@ -84,8 +90,12 @@
   parts on the left like in the task manager, tables of sensors like in HWMonitor.
 - 2026-12-23, phase 4: packages, release workflow, updater. Played through with the real window, a
   stand-in for GitHub and a fake password window: found, downloaded, installed, started again.
+- 2026-12-24, phase 5: list of running programs. Reading 419 processes takes 6 ms per second. Played
+  through in the real window with two test programs, one of which ignored the polite request.
 
 ## Known issues
+- The list of names that the desktop needs (`processes::protection`) is made for GNOME, KDE and Xfce.
+  It is not checked on Zorin OS yet.
 - If `/home` is a second view (bind mount) of a folder on a scanned drive, the home folder is not
   recognised there. The system's own rights should still prevent moving it to the trash.
 - Moving a folder out of a scan with 100,000 files that have a second name elsewhere takes 20 ms.

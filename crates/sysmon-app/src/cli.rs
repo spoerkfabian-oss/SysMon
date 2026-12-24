@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail};
 use egui::{ColorImage, Vec2, vec2};
 
 use crate::headless::Headless;
-use crate::state::{Action, Tab};
+use crate::state::{Action, Page, Tab};
 use crate::{drives, monitor, update, window};
 
 const HELP: &str = "\
@@ -16,7 +16,8 @@ SysMon shows what takes up disk space and how the hardware is doing.
 
   sysmon [FOLDER]             open the window and scan the folder
   sysmon --screenshot FILE    save a picture (PNG) without a screen
-      --tab disk|hardware     which tab the picture shows
+      --tab disk|hardware|processes
+                              what the window or the picture shows first
       --size WIDTHxHEIGHT     size of the picture, for example 1280x800
   sysmon --version            show the version";
 
@@ -25,6 +26,7 @@ struct Arguments {
     folder: Option<PathBuf>,
     screenshot: Option<PathBuf>,
     tab: Tab,
+    page: Page,
     size: Vec2,
     /// How the installation of an update ended; given by `packaging/run-update`.
     update_result: Option<i32>,
@@ -43,7 +45,11 @@ pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> Result<()> {
     let arguments = parse(arguments)?;
     match &arguments.screenshot {
         Some(path) => screenshot(&arguments, path),
-        None => window::run(arguments.folder, arguments.tab, arguments.update_result),
+        None => window::run(
+            arguments.folder,
+            (arguments.tab, arguments.page),
+            arguments.update_result,
+        ),
     }
 }
 
@@ -61,6 +67,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
         folder: None,
         screenshot: None,
         tab: Tab::Disk,
+        page: Page::Cpu,
         size: vec2(1280.0, 800.0),
         update_result: None,
     };
@@ -78,7 +85,11 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
                 result.tab = match value()?.to_str() {
                     Some("disk") => Tab::Disk,
                     Some("hardware") => Tab::Hardware,
-                    _ => bail!("--tab knows only disk and hardware"),
+                    Some("processes") => {
+                        result.page = Page::Processes;
+                        Tab::Hardware
+                    }
+                    _ => bail!("--tab knows only disk, hardware and processes"),
                 }
             }
             Some("--size") => {
@@ -110,6 +121,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
 fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
     let mut program = Headless::new(arguments.size, 1.0);
     program.app.act(Action::SelectTab(arguments.tab));
+    program.app.act(Action::SelectPage(arguments.page.clone()));
     if arguments.tab == Tab::Hardware {
         for snapshot in monitor::two_samples() {
             program.app.act(Action::Sample(snapshot));

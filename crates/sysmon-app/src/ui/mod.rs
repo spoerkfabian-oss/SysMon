@@ -3,12 +3,13 @@
 mod disk;
 mod graph;
 mod hardware;
+mod processes;
 mod sensors;
 #[cfg(test)]
 mod tests;
 mod update;
 
-use egui::{Align, Color32, Layout, Panel, RichText, Ui};
+use egui::{Align, Color32, Layout, Panel, RichText, Ui, vec2};
 
 use crate::state::{Action, Heat, State, Tab};
 
@@ -68,4 +69,15 @@ fn heat_color(heat: Heat, ui: &Ui) -> Color32 {
         Heat::Warm => WARM,
         Heat::Hot => HOT,
     }
+}
+
+/// The arrow of something that can be opened. Drawn, because the font has no such sign.
+fn triangle(center: egui::Pos2, open: bool, color: Color32) -> egui::Shape {
+    let corners = if open {
+        [vec2(-4.0, -2.0), vec2(4.0, -2.0), vec2(0.0, 3.0)]
+    } else {
+        [vec2(-2.0, -4.0), vec2(3.0, 0.0), vec2(-2.0, 4.0)]
+    };
+    let points = corners.map(|corner| center + corner).to_vec();
+    egui::Shape::convex_polygon(points, color, egui::Stroke::NONE)
 }

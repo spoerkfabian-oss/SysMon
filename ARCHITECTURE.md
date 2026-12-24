@@ -25,6 +25,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `reader` | `Reader::sample(now)`: finds and reads everything below `Roots` (`/proc`, `/sys`) |
 | `gpu` | AMD and Intel cards below `/sys/class/drm` |
 | `power` | Decides once per sample and device whether it may be asked, so that laptop cards can sleep |
+| `process` | Running programs, read only while somebody looks at them. `ProcessId` is number and start time |
 | `nvidia` | `NvidiaWatcher`: runs `nvidia-smi` on its own thread with a timeout |
 | `snapshot` | The data types |
 
@@ -37,6 +38,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `picker` | The system's window for choosing a folder, on its own thread |
 | `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
 | `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |
+| `processes` | Groups and sorts processes, says which are protected, and ends them. The only place that ends programs |
 | `files` | Shows files in the file manager |
 | `history` | The last 60 seconds for the graphs. A missing value breaks the line |
 | `monitor` | Thread that reads the sensors once per second |
@@ -60,3 +62,5 @@ Click or news from a thread → `Action` → `State::apply` → maybe an `Effect
 7. Taking something out of a `Tree` keeps all other ids valid. The result is the same as a new scan.
 8. Slow single tasks run with `App::start_job`; their result comes back as an `Action`.
 9. Loads and speeds need two samples. The first sample has none (`None`, shown as "–").
+10. A process is ended through a handle (pidfd) that is opened first and then compared with the start
+    time. So a new process with the same number is never hit.

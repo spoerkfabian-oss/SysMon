@@ -11,7 +11,7 @@ use sysmon_scan::{
     Area, Category, Cell, Filter, Hint, Kind, NodeId, Reason, Shown, Special, Tree, cells,
 };
 
-use super::{ACCENT, HOT, WARM};
+use super::{ACCENT, HOT, WARM, triangle};
 use crate::drives::DriveInfo;
 use crate::format;
 use crate::state::{Action, Generation, State, Trash, TrashStep, View};
@@ -507,19 +507,12 @@ fn arrow(view: &View, row: Row, start: Pos2, ui: &Ui) -> bool {
         let name = format::name(view.scan.tree.name(row.node));
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what}: {name}"))
     });
-    let corners = if open {
-        [vec2(-4.0, -2.0), vec2(4.0, -2.0), vec2(0.0, 3.0)]
-    } else {
-        [vec2(-2.0, -4.0), vec2(3.0, 0.0), vec2(-2.0, 4.0)]
-    };
     let color = if response.hovered() {
         Color32::WHITE
     } else {
         ui.visuals().text_color()
     };
-    let points = corners.map(|corner| rect.center() + corner).to_vec();
-    ui.painter()
-        .add(Shape::convex_polygon(points, color, Stroke::NONE));
+    ui.painter().add(triangle(rect.center(), open, color));
     response.clicked()
 }
 

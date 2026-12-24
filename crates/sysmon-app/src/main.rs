@@ -9,6 +9,7 @@ mod headless;
 mod history;
 mod monitor;
 mod picker;
+mod processes;
 mod raster;
 mod state;
 mod trash;

@@ -9,7 +9,7 @@ use egui::{
 use sysmon_sensors::{Battery, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, Snapshot};
 
 use super::graph::{Graph, Scale};
-use super::{ACCENT, HOT, WARM, heat_color, sensors};
+use super::{ACCENT, HOT, WARM, heat_color, processes, sensors};
 use crate::format;
 use crate::history::{Series, cpu_clock, cpu_temperature};
 use crate::state::{Action, Heat, Page, State, gpu_heat, sensor_heat};
@@ -59,6 +59,10 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             let text = format!("Hot: {}", hot.join(", "));
             ui.colored_label(HOT, RichText::new(text).strong())
                 .on_hover_text("Check that the fans are running and free of dust.");
+        }
+        if *page == Page::Processes {
+            processes::show(&state.processes, &snapshot.processes, ui, actions);
+            return;
         }
         ScrollArea::vertical()
             .id_salt(page)
@@ -145,6 +149,14 @@ fn entries(snapshot: &Snapshot) -> Vec<Entry> {
             graph: Some((Series::Memory, Scale::Fixed(100.0))),
         });
     }
+    entries.push(Entry {
+        page: Page::Processes,
+        title: "Processes".into(),
+        lines: ["Which programs are busy".into(), String::new()],
+        hot: false,
+        color: Color32::GRAY,
+        graph: None,
+    });
     for disk in &snapshot.disks {
         entries.push(Entry {
             page: Page::Disk(disk.name.clone()),
@@ -326,6 +338,8 @@ impl View<'_> {
                     self.battery(battery, ui);
                 }
             }
+            // Has its own place, because it scrolls by itself.
+            Page::Processes => {}
             Page::Sensors => {
                 title(ui, "All sensors", None);
                 sensors::all(self.state, &snapshot.sensors, ui, actions);
@@ -612,7 +626,7 @@ fn stats(ui: &mut Ui, values: &[(&str, String, Option<Color32>)]) {
     ui.add_space(8.0);
 }
 
-fn title(ui: &mut Ui, name: &str, product: Option<&str>) {
+pub(super) fn title(ui: &mut Ui, name: &str, product: Option<&str>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(name).size(22.0).strong());
         if let Some(product) = product {

@@ -7,10 +7,12 @@ mod gpu;
 mod nvidia;
 pub mod parse;
 mod power;
+mod process;
 mod reader;
 mod snapshot;
 
 pub use nvidia::NvidiaWatcher;
+pub use process::{Process, ProcessId};
 pub use reader::{Reader, Roots};
 pub use snapshot::{
     Battery, Core, Cpu, Disk, Gpu, GpuId, GpuMaker, Memory, Network, Sensor, SensorId, SensorKind,

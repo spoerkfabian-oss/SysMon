@@ -1,5 +1,7 @@
 //! Reads the hardware once per second in the background.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
@@ -9,12 +11,19 @@ use sysmon_sensors::{NvidiaWatcher, Reader, Roots, Snapshot};
 
 const INTERVAL: Duration = Duration::from_secs(1);
 
-/// Starts reading. Ends when the receiver is dropped.
-pub(crate) fn start(ctx: egui::Context) -> Receiver<Snapshot> {
+/// Starts reading. Ends when the receiver is dropped. Reads the processes only while
+/// `processes` is set.
+pub(crate) fn start(ctx: egui::Context, processes: Arc<AtomicBool>) -> Receiver<Snapshot> {
     let (sender, receiver) = channel();
     thread::spawn(move || {
         let mut source = Source::new();
-        while sender.send(source.sample()).is_ok() {
+        loop {
+            source
+                .reader
+                .watch_processes(processes.load(Ordering::Relaxed));
+            if sender.send(source.sample()).is_err() {
+                break;
+            }
             ctx.request_repaint();
             thread::sleep(INTERVAL);
         }
@@ -25,6 +34,7 @@ pub(crate) fn start(ctx: egui::Context) -> Receiver<Snapshot> {
 /// Two samples for a picture. Loads and speeds need the time between them.
 pub(crate) fn two_samples() -> [Snapshot; 2] {
     let mut source = Source::new();
+    source.reader.watch_processes(true);
     let first = source.sample();
     thread::sleep(INTERVAL);
     [first, source.sample()]

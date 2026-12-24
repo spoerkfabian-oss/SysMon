@@ -4,10 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sysmon_scan::{Filter, Kind, NodeId, Progress, ScanError, ScanResult, Selection, Shown, Tree};
-use sysmon_sensors::{Gpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
+use sysmon_sensors::{Gpu, GpuId, ProcessId, Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::drives::DriveInfo;
 use crate::history::History;
+use crate::processes::{Choice, Ended, ProgramKey, Sorting, protection};
 use crate::trash::{Checked, Outcome, Refusal};
 use crate::update::{Origin, Package, Release, UpdateError, explain_result};
 
@@ -28,6 +29,8 @@ pub(crate) enum Page {
     Network(String),
     Gpu(GpuId),
     Battery(String),
+    /// The running programs.
+    Processes,
     /// All sensors in one list.
     Sensors,
 }
@@ -76,6 +79,18 @@ pub(crate) enum Action {
     ResetRanges,
     Sample(Snapshot),
     Drives(Vec<DriveInfo>),
+    SortProcesses(Sorting),
+    SearchProcesses(String),
+    /// Shows or hides the single processes of a program.
+    ToggleProgram(ProgramKey),
+    SelectProcess(Choice),
+    /// Asks the user whether to end what is selected.
+    AskEnd,
+    /// The user said yes.
+    ConfirmEnd,
+    CancelEnd,
+    ProcessesEnded(Ended),
+    CloseProcessMessage,
     CheckUpdate(Asked),
     UpdateChecked(Asked, Result<Option<Release>, UpdateError>),
     /// Asks the user whether to install the update.
@@ -89,6 +104,30 @@ pub(crate) enum Action {
     /// The program was started again after an attempt to install, which ended with this code.
     UpdateEnded(i32),
     CloseUpdateMessage,
+}
+
+/// The list of running programs.
+#[derive(Default)]
+pub(crate) struct ProcessList {
+    pub(crate) sorting: Sorting,
+    pub(crate) search: String,
+    /// The programs whose single processes are shown.
+    pub(crate) open: HashSet<ProgramKey>,
+    pub(crate) selected: Option<Choice>,
+    pub(crate) ending: Option<Ending>,
+    /// How the last attempt went: good news, or else a problem.
+    pub(crate) message: Option<Result<String, String>>,
+}
+
+/// A program that is to be ended.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ending {
+    pub(crate) name: String,
+    pub(crate) ids: Vec<ProcessId>,
+    /// It did not react, so now it gets no chance to save anything.
+    pub(crate) force: bool,
+    /// The user has agreed.
+    pub(crate) running: bool,
 }
 
 /// Who wants to know whether there is an update.
@@ -125,6 +164,8 @@ pub(crate) enum Effect {
     /// A path, and whether it is a folder.
     CheckTrash(Target, PathBuf, bool),
     MoveToTrash(Target, Checked),
+    /// Ends processes, by force or not.
+    EndProcesses(Vec<ProcessId>, bool),
     /// Looks for something newer than this build.
     CheckUpdate(Asked, u32),
     DownloadUpdate(Release),
@@ -224,6 +265,7 @@ pub(crate) struct State {
     /// Good news.
     pub(crate) notice: Option<String>,
     pub(crate) trash: Option<Trash>,
+    pub(crate) processes: ProcessList,
     pub(crate) update: Update,
     /// News about updates: good news, or else a problem.
     pub(crate) update_message: Option<Result<String, String>>,
@@ -249,6 +291,7 @@ impl State {
             message: None,
             notice: None,
             trash: None,
+            processes: ProcessList::default(),
             update: Update::None,
             update_message: None,
             origin: Origin::Local,
@@ -451,6 +494,25 @@ impl State {
                 }
             }
             Action::Drives(drives) => self.drives = drives,
+            Action::SortProcesses(sorting) => self.processes.sorting = sorting,
+            Action::SearchProcesses(text) => self.processes.search = text,
+            Action::ToggleProgram(key) => {
+                if !self.processes.open.remove(&key) {
+                    self.processes.open.insert(key);
+                }
+            }
+            Action::SelectProcess(choice) => self.processes.selected = Some(choice),
+            Action::AskEnd => self.ask_end(),
+            Action::ConfirmEnd => {
+                let ending = self.processes.ending.as_mut().filter(|e| !e.running)?;
+                ending.running = true;
+                return Some(Effect::EndProcesses(ending.ids.clone(), ending.force));
+            }
+            Action::CancelEnd => {
+                self.processes.ending.take_if(|ending| !ending.running);
+            }
+            Action::ProcessesEnded(ended) => self.processes_ended(ended),
+            Action::CloseProcessMessage => self.processes.message = None,
             Action::CheckUpdate(asked) => return self.check_update(asked),
             Action::UpdateChecked(asked, result) => {
                 let by_user = asked == Asked::ByUser;
@@ -520,6 +582,58 @@ impl State {
             }
         }
         None
+    }
+
+    /// Whether the running programs are on the screen.
+    pub(crate) fn shows_processes(&self) -> bool {
+        self.tab == Tab::Hardware && self.page == Page::Processes
+    }
+
+    fn ask_end(&mut self) {
+        let list = &mut self.processes;
+        let (Some(choice), Some(snapshot), None) = (&list.selected, &self.snapshot, &list.ending)
+        else {
+            return;
+        };
+        let processes = choice.of(&snapshot.processes);
+        let Some(first) = processes.first() else {
+            return;
+        };
+        if protection(&processes).is_some() {
+            return;
+        }
+        list.message = None;
+        list.ending = Some(Ending {
+            name: first.name.clone(),
+            ids: processes.iter().map(|process| process.id).collect(),
+            force: false,
+            running: false,
+        });
+    }
+
+    fn processes_ended(&mut self, ended: Ended) {
+        let Some(ending) = self.processes.ending.take_if(|ending| ending.running) else {
+            return;
+        };
+        let name = &ending.name;
+        self.processes.message = Some(if ended.remaining.is_empty() && !ended.refused {
+            Ok(format!("“{name}” was ended."))
+        } else if ended.refused {
+            Err(format!("Linux did not allow ending all of “{name}”."))
+        } else if ending.force {
+            Err(format!(
+                "“{name}” is still there. It probably waits for a drive or another device. \
+                 Restarting the computer helps."
+            ))
+        } else {
+            self.processes.ending = Some(Ending {
+                ids: ended.remaining,
+                force: true,
+                running: false,
+                ..ending
+            });
+            return;
+        });
     }
 
     fn ask_trash(&mut self, node: NodeId) -> Option<Effect> {

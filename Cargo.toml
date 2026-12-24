@@ -19,7 +19,7 @@ egui = { version = "0.38.1", default-features = false, features = ["default_font
 png = "0.18"
 rayon = "1.11"
 rfd = "0.18"
-rustix = { version = "1.1", features = ["fs", "time"] }
+rustix = { version = "1.1", features = ["event", "fs", "param", "process", "time"] }
 serde_json = "1.0"
 sha2 = "0.10"
 tempfile = "3"
