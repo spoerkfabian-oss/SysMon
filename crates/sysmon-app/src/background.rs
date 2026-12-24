@@ -31,8 +31,15 @@ const NVIDIA: Duration = Duration::from_secs(15);
 
 /// Starts the process that warns and keeps values. It ends at once if there is one already.
 pub(crate) fn start() -> io::Result<()> {
-    let mut child = Command::new(program(&std::env::current_exe()?).0)
-        .arg(OPTION)
+    spawn(OPTION, |_| {})
+}
+
+/// Starts a part of SysMon that goes on without this process.
+pub(crate) fn spawn(option: &str, change: impl FnOnce(&mut Command)) -> io::Result<()> {
+    let mut command = Command::new(program(&std::env::current_exe()?).0);
+    change(&mut command);
+    let mut child = command
+        .arg(option)
         // Else a drive that the window was started from could not be ejected.
         .current_dir("/")
         .stdin(Stdio::null())
@@ -69,14 +76,10 @@ pub(crate) fn run() -> Result<()> {
         if !settings.needs_background() {
             break;
         }
-        let (program, replaced) = program(&std::env::current_exe()?);
-        if replaced {
+        if was_replaced() {
             // After an update the new version takes over, after a removal nobody.
-            if !program.exists() {
-                break;
-            }
             finish(&mut archive);
-            return Err(Command::new(program).arg(OPTION).exec().into());
+            return replace(OPTION);
         }
         if let Some(newest) = news.try_iter().last() {
             drives = newest;
@@ -110,6 +113,20 @@ fn finish(archive: &mut Option<Option<Archive>>) {
     }
 }
 
+/// Whether an update has replaced or removed the program since it was started.
+pub(crate) fn was_replaced() -> bool {
+    std::env::current_exe().is_ok_and(|running| program(&running).1)
+}
+
+/// Goes on as the new version, if there is one.
+pub(crate) fn replace(option: &str) -> Result<()> {
+    let (program, replaced) = program(&std::env::current_exe()?);
+    if replaced && program.exists() {
+        return Err(Command::new(program).arg(option).exec().into());
+    }
+    Ok(())
+}
+
 /// Where the program is, and whether its file was replaced or removed since it was started.
 fn program(running: &Path) -> (PathBuf, bool) {
     match running.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
@@ -119,7 +136,7 @@ fn program(running: &Path) -> (PathBuf, bool) {
 }
 
 /// `None` if another process has the lock.
-fn lock(path: &Path) -> io::Result<Option<File>> {
+pub(crate) fn lock(path: &Path) -> io::Result<Option<File>> {
     let mut options = File::options();
     let file = options
         .write(true)

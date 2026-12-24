@@ -1,15 +1,15 @@
-//! The list of running programs in the hardware tab.
+//! The tab with the running programs.
 
 use egui::{
-    Align2, Button, FontId, Rect, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    Align2, Button, CentralPanel, FontId, Rect, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo,
+    pos2, vec2,
 };
 use sysmon_sensors::Process;
 
-use super::hardware::title;
 use super::{look, triangle};
 use crate::format;
 use crate::processes::{Choice, Program, Sorting, programs, protection};
-use crate::state::{Action, Ending, ProcessList};
+use crate::state::{Action, Ending, ProcessList, State};
 
 const ROW: f32 = 24.0;
 /// Width of a column with numbers.
@@ -18,13 +18,15 @@ const ARROW: f32 = 20.0;
 /// Very wide lines are hard to follow.
 const WIDTH: f32 = 760.0;
 
-pub(super) fn show(
-    list: &ProcessList,
-    processes: &[Process],
-    ui: &mut Ui,
-    actions: &mut Vec<Action>,
-) {
-    title(ui, "Processes", None);
+pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let snapshot = state.snapshot.as_ref();
+    let processes = snapshot.map_or(&[][..], |snapshot| &snapshot.processes);
+    CentralPanel::default().frame(look::area()).show(ui, |ui| {
+        page(&state.processes, processes, ui, actions);
+    });
+}
+
+fn page(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut Vec<Action>) {
     toolbar(list, processes, ui, actions);
     if let Some(message) = &list.message {
         ui.horizontal_wrapped(|ui| {

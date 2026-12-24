@@ -7,7 +7,35 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
-/// Everything is on until it is switched off.
+/// Where the small display is on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    /// For the user and for the file.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::TopLeft => "Top left",
+            Self::TopRight => "Top right",
+            Self::BottomLeft => "Bottom left",
+            Self::BottomRight => "Bottom right",
+        }
+    }
+}
+
+/// Everything except the small display is on until it is switched off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// All warnings together.
@@ -17,6 +45,8 @@ pub(crate) struct Settings {
     pub(crate) memory: bool,
     /// Whether the values of the last days are kept.
     pub(crate) history: bool,
+    /// The small display over other windows, if it is on.
+    pub(crate) overlay: Option<Corner>,
     /// Whether Timesaver may measure SysMon.
     pub(crate) timesaver: bool,
 }
@@ -29,6 +59,7 @@ impl Default for Settings {
             drives: true,
             memory: true,
             history: true,
+            overlay: None,
             timesaver: true,
         }
     }
@@ -65,13 +96,16 @@ impl Settings {
             drives: on("drives"),
             memory: on("memory"),
             history: is_on(&json["history"]),
+            overlay: Corner::ALL
+                .into_iter()
+                .find(|c| json["overlay"] == c.name()),
             timesaver: is_on(&json["timesaver"]),
         }
     }
 
     /// Replaces the file in one step, so that nobody ever reads half of it.
     fn save(self, file: &Path) -> io::Result<()> {
-        let json = json!({ "history": self.history, "timesaver": self.timesaver, "warnings": {
+        let json = json!({ "history": self.history, "overlay": self.overlay.map(Corner::name), "timesaver": self.timesaver, "warnings": {
             "on": self.warn,
             "heat": self.heat,
             "drives": self.drives,

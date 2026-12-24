@@ -11,6 +11,7 @@ mod headless;
 mod heat;
 mod history;
 mod monitor;
+mod overlay;
 mod picker;
 mod processes;
 mod raster;

@@ -8,8 +8,8 @@ use anyhow::{Context as _, Result, bail};
 use egui::{ColorImage, Vec2, vec2};
 
 use crate::headless::Headless;
-use crate::state::{Action, Page, Tab};
-use crate::{background, drives, monitor, update, window};
+use crate::state::{Action, Tab};
+use crate::{background, drives, monitor, overlay, update, window};
 
 const HELP: &str = "\
 SysMon shows what takes up disk space and how the hardware is doing.
@@ -19,7 +19,8 @@ SysMon shows what takes up disk space and how the hardware is doing.
       --tab disk|hardware|processes
                               what the window or the picture shows first
       --size WIDTHxHEIGHT     size of the picture, for example 1280x800
-  sysmon --background         only warn, without a window, until you log out
+  sysmon --background         only warn and keep values, without a window, until you log out
+  sysmon --overlay            the small display over other windows, as chosen in the settings
   sysmon --version            show the version";
 
 #[derive(Debug, PartialEq)]
@@ -27,7 +28,6 @@ struct Arguments {
     folder: Option<PathBuf>,
     screenshot: Option<PathBuf>,
     tab: Tab,
-    page: Page,
     size: Vec2,
     /// How the installation of an update ended; given by `packaging/run-update`.
     update_result: Option<i32>,
@@ -46,14 +46,13 @@ pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> Result<()> {
     if arguments.iter().any(|a| a == "--background") {
         return background::run();
     }
+    if arguments.iter().any(|a| a == overlay::OPTION) {
+        return overlay::run();
+    }
     let arguments = parse(arguments)?;
     match &arguments.screenshot {
         Some(path) => screenshot(&arguments, path),
-        None => window::run(
-            arguments.folder,
-            (arguments.tab, arguments.page),
-            arguments.update_result,
-        ),
+        None => window::run(arguments.folder, arguments.tab, arguments.update_result),
     }
 }
 
@@ -71,7 +70,6 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
         folder: None,
         screenshot: None,
         tab: Tab::Disk,
-        page: Page::Cpu,
         size: vec2(1280.0, 800.0),
         update_result: None,
     };
@@ -89,10 +87,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
                 result.tab = match value()?.to_str() {
                     Some("disk") => Tab::Disk,
                     Some("hardware") => Tab::Hardware,
-                    Some("processes") => {
-                        result.page = Page::Processes;
-                        Tab::Hardware
-                    }
+                    Some("processes") => Tab::Processes,
                     _ => bail!("--tab knows only disk, hardware and processes"),
                 }
             }
@@ -125,8 +120,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
 fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
     let mut program = Headless::new(arguments.size, 1.0);
     program.app.act(Action::SelectTab(arguments.tab));
-    program.app.act(Action::SelectPage(arguments.page.clone()));
-    if arguments.tab == Tab::Hardware {
+    if arguments.tab != Tab::Disk {
         for snapshot in monitor::two_samples() {
             program.app.act(Action::Sample(snapshot));
         }

@@ -20,7 +20,7 @@ use crate::state::{Action, Effect, Generation, State};
 use crate::table::{self, Saved, Table};
 use crate::trace::Tracer;
 use crate::ui::{self, Cache};
-use crate::{archive, background, files, monitor, processes, trash, update, warnings};
+use crate::{archive, background, files, monitor, overlay, processes, trash, update, warnings};
 
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -49,6 +49,8 @@ pub(crate) struct App {
     store: Option<Arc<Store>>,
     /// Starts the program that warns.
     pub(crate) start_background: fn() -> io::Result<()>,
+    /// Starts the small display over other windows.
+    pub(crate) start_overlay: fn() -> io::Result<()>,
     /// Asks for a place and saves a table there.
     pub(crate) save_table: fn(Table) -> Saved,
     /// Where the background program keeps its values.
@@ -76,6 +78,7 @@ impl App {
             tracer: Arc::default(),
             store: None,
             start_background: background::start,
+            start_overlay: overlay::start,
             save_table: table::save,
             archive: archive::folder(),
         }
@@ -103,6 +106,13 @@ impl App {
             self.start_job(move || {
                 // Nobody has asked for it, so a problem is no news. The settings window
                 // tells it when something is changed there.
+                let _ = start();
+                None
+            });
+        }
+        if self.state.settings.overlay.is_some() {
+            let start = self.start_overlay;
+            self.start_job(move || {
                 let _ = start();
                 None
             });
@@ -194,15 +204,16 @@ impl App {
                     return;
                 };
                 store.set(settings);
-                let start = self.start_background;
+                let (start, start_overlay) = (self.start_background, self.start_overlay);
                 self.start_job(move || {
-                    let done = store
-                        .save()
-                        .and_then(|()| match store.load().needs_background() {
-                            true => start(),
-                            // It reads the settings and ends itself.
-                            false => Ok(()),
-                        });
+                    let done = store.save().and_then(|()| {
+                        let settings = store.load();
+                        // What is switched off reads the settings and ends itself.
+                        if settings.needs_background() {
+                            start()?;
+                        }
+                        settings.overlay.map_or(Ok(()), |_| start_overlay())
+                    });
                     let problem = done.err();
                     let problem =
                         problem.map(|error| format!("This could not be changed ({error})."));

@@ -40,13 +40,14 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
 | `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |
 | `processes` | Groups and sorts processes, says which are protected, and ends them. The only place that ends programs |
-| `background` | The process without a window that warns (`--background`). One per user, ends after logging out |
+| `background` | The process without a window that warns and keeps values (`--background`). One per user, ends after logging out |
 | `warnings` | Pure decisions about what is wrong and when to tell it; sends messages with `gdbus` |
 | `settings` | What is switched on, in `~/.config/sysmon-desktop/settings.json` |
 | `trace` | Lets Timesaver measure the window and the sensor thread, only while it is open |
 | `heat` | Names the parts that are too hot |
 | `files` | Shows files in the file manager |
 | `history` | The last 60 seconds for the graphs. A missing value breaks the line |
+| `overlay` | The small display over other windows (`--overlay`), a process of its own |
 | `table` | Measured values as a table with changing columns, saved as CSV |
 | `archive` | The values of the last 30 days, written by the background process |
 | `monitor` | Thread that reads the sensors once per second |

@@ -17,11 +17,13 @@ use crate::table::{self, Saved, Table};
 use crate::trash::{Checked, Outcome, Refusal};
 use crate::update::{Origin, Package, Release, UpdateError, explain_result};
 
-/// The two pages.
+/// The three pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
     Disk,
     Hardware,
+    /// The running programs.
+    Processes,
 }
 
 /// What the hardware tab shows.
@@ -34,8 +36,6 @@ pub(crate) enum Page {
     Network(String),
     Gpu(GpuId),
     Battery(String),
-    /// The running programs.
-    Processes,
     /// All sensors in one list.
     Sensors,
 }
@@ -822,7 +822,7 @@ impl State {
 
     /// Whether the running programs are on the screen.
     pub(crate) fn shows_processes(&self) -> bool {
-        self.tab == Tab::Hardware && self.page == Page::Processes
+        self.tab == Tab::Processes
     }
 
     fn ask_end(&mut self) {

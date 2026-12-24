@@ -3,6 +3,7 @@
 use egui::Ui;
 
 use crate::archive;
+use crate::settings::Corner;
 use crate::state::{Action, State};
 
 pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -37,6 +38,18 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         if ui.button("Delete the kept values").clicked() {
             actions.push(Action::DeleteHistory);
         }
+        ui.add_space(10.0);
+        ui.label("Small display over other windows and games:");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut settings.overlay, None, "Off");
+            for corner in Corner::ALL {
+                ui.selectable_value(&mut settings.overlay, Some(corner), corner.name());
+            }
+        });
+        ui.weak(
+            "Shows load and temperature. It takes no clicks and stays when SysMon is closed. A few \
+             games in full screen cover it; then choose “borderless window” in the game.",
+        );
         ui.add_space(10.0);
         ui.checkbox(&mut settings.timesaver, "Let Timesaver measure SysMon");
         ui.weak(

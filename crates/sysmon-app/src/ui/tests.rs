@@ -14,7 +14,7 @@ use crate::archive::Archive;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
 use crate::processes::Ended;
-use crate::settings::Settings;
+use crate::settings::{Corner, Settings};
 use crate::state::{Action, Asked, Effect, Listing, Page, Search, Tab, Update};
 use crate::table::Saved;
 use crate::update::{Origin, Package, Release, UpdateError};
@@ -913,6 +913,7 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
     }));
     click(&mut program, "Hardware");
     assert!(!program.app.state.shows_processes());
+    assert!(!shows(&program, "End program"));
     click(&mut program, "Processes");
     assert!(program.app.state.shows_processes());
     (program, ids)
@@ -1019,6 +1020,11 @@ fn warnings_can_be_switched_off() {
     click(&mut program, "Settings …");
     kind(&mut program, "Let Timesaver measure SysMon");
     assert!(!program.app.state.settings.timesaver);
+
+    click(&mut program, "Top right");
+    assert_eq!(program.app.state.settings.overlay, Some(Corner::TopRight));
+    click(&mut program, "Off");
+    assert_eq!(program.app.state.settings.overlay, None);
 
     let state = &mut program.app.state;
     let effect = state.apply(Action::ChangeSettings(Settings::default()));
@@ -1262,4 +1268,29 @@ fn the_values_of_the_last_days_can_be_saved_and_deleted() {
     click(&mut program, "Delete the kept values");
     program.app.finish_jobs();
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn the_small_display_starts_when_it_is_switched_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let mut program = program();
+    program.app.start_background = || Ok(());
+    program.app.start_overlay = || Err(std::io::Error::other("no X11"));
+    program.app.use_settings(Some(file.clone()));
+    program.app.act(Action::OpenSettings);
+    let mut settings = Settings {
+        memory: false,
+        ..Settings::default()
+    };
+    program.app.act(Action::ChangeSettings(settings));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(!shows(&program, "no X11"));
+    settings.overlay = Some(Corner::BottomLeft);
+    program.app.act(Action::ChangeSettings(settings));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "no X11"));
+    assert_eq!(Settings::load(&file), settings);
 }
