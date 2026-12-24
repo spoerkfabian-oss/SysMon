@@ -29,7 +29,7 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.add_space(10.0);
         ui.checkbox(&mut settings.timesaver, "Let Timesaver measure SysMon");
         ui.weak(
-            "Timesaver is our tool for finding slow places. While it is open on this computer, \
+            "Timesaver is our tool for finding slow places. While it shows “Live” on this computer, \
              SysMon tells it how long its own work takes, and nothing else.",
         );
         if settings != state.settings {

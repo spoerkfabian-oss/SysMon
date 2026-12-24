@@ -56,8 +56,7 @@ pub(crate) fn run(
             if let Some(folder) = folder {
                 app.scan(&folder);
             }
-            // Only now, because the settings may forbid it.
-            tracer.start();
+            app.start_tracer();
             let traced = Traced::new(tracer, "Window");
             Ok(Box::new(Window(app, traced)))
         }),

@@ -88,7 +88,6 @@ impl App {
             return;
         };
         self.state.settings = Settings::load(&file);
-        self.tracer.allow(self.state.settings.timesaver);
         self.store = Some(Arc::new(Store::new(file)));
         if self.state.settings.any() {
             let start = self.start_background;
@@ -98,6 +97,13 @@ impl App {
                 let _ = start();
                 None
             });
+        }
+    }
+
+    /// Lets Timesaver measure this window, as far as the settings allow it.
+    pub(crate) fn start_tracer(&self) {
+        if let Some(store) = &self.store {
+            self.tracer.start(Arc::clone(store));
         }
     }
 
@@ -127,7 +133,6 @@ impl App {
         let effect = self.state.apply(action);
         let shown = self.state.shows_processes();
         self.wants_processes.store(shown, Ordering::Relaxed);
-        self.tracer.allow(self.state.settings.timesaver);
         if let Some(effect) = effect {
             self.run(effect);
         }

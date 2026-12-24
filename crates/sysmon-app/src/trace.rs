@@ -5,12 +5,14 @@
 
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use trace_client::{Config, DEFAULT_PORT, Handle, Session};
+
+use crate::settings::Store;
 
 const INTERVAL: Duration = Duration::from_secs(2);
 /// SysMon measures little, so a small buffer for each thread is enough.
@@ -21,37 +23,32 @@ const CONFIG: Config = Config {
 /// Decides whether there is a session with Timesaver.
 #[derive(Default)]
 pub(crate) struct Tracer {
-    wanted: AtomicBool,
     /// Grows with every session.
     number: AtomicU64,
     handle: Mutex<Option<Handle>>,
 }
 
 impl Tracer {
-    /// Whether the user allows it.
-    pub(crate) fn allow(&self, wanted: bool) {
-        self.wanted.store(wanted, Relaxed);
-    }
-
-    /// Looks for Timesaver until the program ends.
-    pub(crate) fn start(self: &Arc<Self>) {
+    /// Looks for Timesaver until the program ends, as far as the settings allow it.
+    pub(crate) fn start(self: &Arc<Self>, settings: Arc<Store>) {
         let tracer = Arc::clone(self);
         thread::spawn(move || {
             let mut session = None;
             loop {
-                tracer.check(&mut session, DEFAULT_PORT);
+                tracer.check(&mut session, DEFAULT_PORT, &settings);
                 thread::sleep(INTERVAL);
             }
         });
     }
 
     /// Starts or ends the session if something has changed.
-    fn check(&self, session: &mut Option<Session>, port: u16) {
+    fn check(&self, session: &mut Option<Session>, port: u16, settings: &Store) {
         let listens = || {
             let table = fs::read_to_string("/proc/net/tcp").unwrap_or_default();
             listens(&table, port)
         };
-        let wanted = self.wanted.load(Relaxed) && listens();
+        // Another window may have changed the settings, so ask the file.
+        let wanted = listens() && settings.load().timesaver;
         if wanted == session.is_some() {
             return;
         }
@@ -121,6 +118,7 @@ mod tests {
     use trace_client::{frame_mark, zone};
 
     use super::*;
+    use crate::settings::Settings;
 
     #[test]
     fn a_waiting_viewer_is_recognised() {
@@ -134,18 +132,13 @@ mod tests {
         assert!(!listens("", 47800));
     }
 
-    #[test]
-    fn measures_only_while_somebody_watches_and_the_user_allows_it() {
-        let viewer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = viewer.local_addr().unwrap().port();
-        let tracer = Arc::new(Tracer::default());
-        let mut thread = Traced::new(Arc::clone(&tracer), "Test thread");
-        let mut session = None;
-
-        tracer.check(&mut session, port);
-        assert!(session.is_none(), "not allowed");
-        tracer.allow(true);
-        tracer.check(&mut session, port);
+    /// What a viewer gets from one session with some work in it.
+    fn watch(
+        viewer: TcpListener,
+        session: &mut Option<Session>,
+        thread: &mut Traced,
+        end: impl FnOnce(&mut Option<Session>, TcpListener),
+    ) -> Vec<u8> {
         let (mut stream, _) = viewer.accept().unwrap();
         while !session.as_ref().unwrap().handle().is_connected() {
             thread::yield_now();
@@ -155,21 +148,64 @@ mod tests {
             zone!("Test work");
         }
         frame_mark!();
-        tracer.allow(false);
-        tracer.check(&mut session, port);
+        end(session, viewer);
         assert!(session.is_none());
         let mut trace = Vec::new();
         stream.read_to_end(&mut trace).unwrap();
-        for name in ["Test thread", "Test work"] {
-            let found = trace
-                .windows(name.len())
-                .any(|part| part == name.as_bytes());
-            assert!(found, "{name}");
-        }
+        trace
+    }
 
-        tracer.allow(true);
-        drop((viewer, stream));
-        tracer.check(&mut session, port);
-        assert!(session.is_none(), "nobody watches");
+    #[test]
+    fn measures_only_while_somebody_watches_and_the_user_allows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let settings = Store::new(file.clone());
+        // Another window changes the file.
+        let allow = |timesaver| {
+            let other = Store::new(file.clone());
+            other.set(Settings {
+                timesaver,
+                ..Settings::default()
+            });
+            other.save().unwrap();
+        };
+        let viewer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = viewer.local_addr().unwrap().port();
+        let tracer = Arc::new(Tracer::default());
+        let mut thread = Traced::new(Arc::clone(&tracer), "Test thread");
+        let mut session = None;
+        let complete = |trace: &[u8]| {
+            let has = |name: &str| {
+                trace
+                    .windows(name.len())
+                    .any(|part| part == name.as_bytes())
+            };
+            has("Test thread") && has("Test work")
+        };
+
+        allow(false);
+        tracer.check(&mut session, port, &settings);
+        assert!(session.is_none(), "not allowed");
+        allow(true);
+        tracer.check(&mut session, port, &settings);
+        let trace = watch(
+            viewer.try_clone().unwrap(),
+            &mut session,
+            &mut thread,
+            |session, _| {
+                allow(false);
+                tracer.check(session, port, &settings);
+            },
+        );
+        assert!(complete(&trace));
+
+        // The same thread joins the next session. This one ends because the viewer is closed.
+        allow(true);
+        tracer.check(&mut session, port, &settings);
+        let trace = watch(viewer, &mut session, &mut thread, |session, viewer| {
+            drop(viewer);
+            tracer.check(session, port, &settings);
+        });
+        assert!(complete(&trace));
     }
 }
