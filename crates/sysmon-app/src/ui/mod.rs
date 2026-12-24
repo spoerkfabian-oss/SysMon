@@ -61,6 +61,7 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
     }
     update::dialog(state, ui, &mut actions);
     settings::dialog(state, ui, &mut actions);
+    recording::dialog(state, ui, &mut actions);
     actions
 }
 

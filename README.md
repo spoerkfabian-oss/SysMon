@@ -9,7 +9,7 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with three tabs:
   and Intel, and battery.
 - **Processes**: the running programs with their load and memory, and a way to end them.
 
-SysMon needs no root rights. It never deletes anything. It changes files only if you move them to the
+SysMon needs no root rights. It never deletes your files. It changes them only if you move them to the
 trash yourself, and it asks before that. It also asks before it ends a program.
 The user interface is in English.
 

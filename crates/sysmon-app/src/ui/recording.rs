@@ -65,6 +65,36 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     });
 }
 
+/// Asks before the window is closed without the recording.
+pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    if !state.closing {
+        return;
+    }
+    let modal = egui::Modal::new(egui::Id::unique("closing")).show(ui.ctx(), |ui| {
+        ui.set_width(400.0);
+        ui.heading("Close without saving the recording?");
+        ui.add_space(6.0);
+        ui.label("The recorded values would be lost.");
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let keep = ui.button("Keep SysMon open");
+            // So that the Enter key never loses anything by accident.
+            if ui.memory(|memory| memory.focused().is_none()) {
+                keep.request_focus();
+            }
+            if keep.clicked() {
+                actions.push(Action::KeepOpen);
+            }
+            if look::danger_button(ui, "Close anyway").clicked() {
+                actions.push(Action::CloseAnyway);
+            }
+        });
+    });
+    if modal.should_close() {
+        actions.push(Action::KeepOpen);
+    }
+}
+
 /// Like `1:02:03`.
 fn duration(seconds: usize) -> String {
     let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);

@@ -9,16 +9,17 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use sysmon_scan::{DuplicateSearch, ScanHandle};
+use sysmon_scan::{DuplicateFile, DuplicateSearch, ScanHandle};
 use sysmon_sensors::Snapshot;
 use trace_client::zone;
 
 use crate::drives::DriveInfo;
 use crate::picker;
 use crate::settings::{Settings, Store};
-use crate::state::{Action, Effect, Generation, State};
+use crate::state::{Action, Effect, Generation, Recording, State};
 use crate::table::{self, Saved, Table};
 use crate::trace::Tracer;
+use crate::trash::Refusal;
 use crate::ui::{self, Cache};
 use crate::{archive, background, files, monitor, overlay, processes, trash, update, warnings};
 
@@ -99,6 +100,13 @@ impl App {
         let Some(file) = file else {
             return;
         };
+        if let Some(folder) = self.archive.clone() {
+            self.start_job(move || {
+                // Also when no new values are kept. What fails is tried again at the next start.
+                let _ = archive::delete_old(&folder, table::now());
+                None
+            });
+        }
         self.state.settings = Settings::load(&file);
         self.store = Some(Arc::new(Store::new(file)));
         if self.state.settings.needs_background() {
@@ -135,6 +143,17 @@ impl App {
         }
         if self.scan.is_some() || self.duplicates.is_some() {
             ui.ctx().request_repaint_after(PROGRESS_INTERVAL);
+        }
+    }
+
+    /// The window is about to be closed. That must not lose a recording.
+    pub(crate) fn close_requested(&mut self) {
+        if self.state.recording != Recording::Off {
+            use egui::ViewportCommand::{CancelClose, Focus, Minimized};
+            for command in [CancelClose, Minimized(false), Focus] {
+                self.ctx.send_viewport_cmd(command);
+            }
+            self.act(Action::AskClose);
         }
     }
 
@@ -182,10 +201,13 @@ impl App {
             Effect::ShowInFileManager(path) => {
                 self.start_job(move || files::show(&path).err().map(Action::Problem));
             }
-            Effect::CheckTrash(target, path, folder) => {
+            Effect::CheckTrash(target, path, folder, copies) => {
                 let home = self.state.home().map(Path::to_path_buf);
                 self.start_job(move || {
-                    let result = trash::check(&path, folder, home.as_deref());
+                    let mut result = trash::check(&path, folder, home.as_deref());
+                    if result.is_ok() && copies.is_some_and(|copies| !has_copy(&copies, &path)) {
+                        result = Err(Refusal::LastCopy);
+                    }
                     Some(Action::TrashChecked(target, result))
                 });
             }
@@ -206,18 +228,23 @@ impl App {
                 store.set(settings);
                 let (start, start_overlay) = (self.start_background, self.start_overlay);
                 self.start_job(move || {
-                    let done = store.save().and_then(|()| {
-                        let settings = store.load();
-                        // What is switched off reads the settings and ends itself.
+                    let saved = store.save();
+                    let settings = store.load();
+                    // What is switched off reads the settings and ends itself.
+                    let start_all = || {
                         if settings.needs_background() {
-                            start()?;
+                            start().map_err(|error| ("the part without a window", error))?;
                         }
-                        settings.overlay.map_or(Ok(()), |_| start_overlay())
-                    });
-                    let problem = done.err();
-                    let problem =
-                        problem.map(|error| format!("This could not be changed ({error})."));
-                    Some(Action::SettingsLoaded(store.load(), problem))
+                        let overlay = settings.overlay.map_or(Ok(()), |_| start_overlay());
+                        overlay.map_err(|error| ("the small display", error))
+                    };
+                    let problem = match saved {
+                        Err(error) => Some(format!("This could not be changed ({error}).")),
+                        Ok(()) => start_all().err().map(|(part, error)| {
+                            format!("Saved, but {part} could not be started ({error}).")
+                        }),
+                    };
+                    Some(Action::SettingsLoaded(settings, problem))
                 });
             }
             Effect::LoadSettings => {
@@ -244,6 +271,7 @@ impl App {
                     }))
                 });
             }
+            Effect::CloseWindow => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Effect::DeleteHistory => {
                 let folder = self.archive.clone();
                 self.start_job(move || {
@@ -372,6 +400,13 @@ impl App {
             self.act(Action::ScanFinished(generation, scan.wait()));
         }
     }
+}
+
+/// Whether the file and another one of its group are still as they were when compared.
+fn has_copy(copies: &[(DuplicateFile, PathBuf)], path: &Path) -> bool {
+    let unchanged = copies.iter().filter(|(file, path)| file.is_unchanged(path));
+    let (itself, others): (Vec<_>, Vec<_>) = unchanged.partition(|(_, found)| found == path);
+    !itself.is_empty() && !others.is_empty()
 }
 
 #[cfg(test)]

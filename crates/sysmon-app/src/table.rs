@@ -246,7 +246,10 @@ impl Style {
             "hu", "id", "is", "it", "lt", "lv", "nb", "nl", "nn", "pl", "pt", "ro", "ru", "sk",
             "sl", "sv", "tr", "uk",
         ];
-        const POINT: [&str; 5] = ["de_CH", "de_LI", "it_CH", "es_MX", "es_US"];
+        const POINT: [&str; 13] = [
+            "de_CH", "de_LI", "it_CH", "es_DO", "es_GT", "es_HN", "es_MX", "es_NI", "es_PA",
+            "es_PE", "es_PR", "es_SV", "es_US",
+        ];
         let name = locale.split(['.', '@']).next().unwrap_or_default();
         let language = name.split('_').next().unwrap_or_default();
         if COMMA.contains(&language) && !POINT.contains(&name) {
@@ -394,6 +397,8 @@ pub(crate) mod tests {
             ("de_AT.UTF-8", Style::Comma),
             ("de_DE@euro", Style::Comma),
             ("de_CH.UTF-8", Style::Point),
+            ("es_PE.UTF-8", Style::Point),
+            ("es_ES.UTF-8", Style::Comma),
             ("en_US.UTF-8", Style::Point),
             ("C.UTF-8", Style::Point),
             ("", Style::Point),

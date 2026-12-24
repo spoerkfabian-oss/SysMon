@@ -30,13 +30,29 @@ const BUFFER: usize = 256 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Duplicates {
     /// In the order of their paths.
-    pub files: Vec<NodeId>,
+    pub files: Vec<DuplicateFile>,
+}
+
+/// One of several files with the same content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateFile {
+    /// The file in the scan.
+    pub node: NodeId,
+    state: FileState,
+}
+
+impl DuplicateFile {
+    /// Whether the file at this path is still the one that was compared, without any change.
+    pub fn is_unchanged(&self, path: &Path) -> bool {
+        let data = path.symlink_metadata();
+        data.is_ok_and(|data| data.is_file() && FileState::of(&data) == self.state)
+    }
 }
 
 impl Duplicates {
     /// How much space would become free if only the biggest file stayed.
     pub fn wasted(&self, tree: &Tree) -> u64 {
-        let sizes = self.files.iter().map(|file| tree.size(*file));
+        let sizes = self.files.iter().map(|file| tree.size(file.node));
         let biggest = sizes.clone().max().unwrap_or(0);
         sizes.sum::<u64>() - biggest
     }
@@ -142,7 +158,7 @@ struct Candidate {
     state: FileState,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FileState {
     device: u64,
     inode: u64,
@@ -197,8 +213,10 @@ fn run(files: Vec<(NodeId, PathBuf)>, shared: &Shared) -> Option<Found> {
     let group = |mut group: Vec<Candidate>| {
         group.sort_by(|a, b| a.path.cmp(&b.path));
         let wasted = group[0].state.length * (group.len() as u64 - 1);
-        let files = group.iter().map(|candidate| candidate.node).collect();
-        (wasted, group[0].path.clone(), Duplicates { files })
+        let first = group[0].path.clone();
+        let file = |Candidate { node, state, .. }| DuplicateFile { node, state };
+        let files = group.into_iter().map(file).collect();
+        (wasted, first, Duplicates { files })
     };
     let mut found: Vec<_> = found.into_iter().map(group).collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -287,7 +305,7 @@ mod tests {
     }
 
     fn names(tree: &Tree, found: &Found) -> Vec<Vec<String>> {
-        let name = |id: &NodeId| tree.name(*id).to_string_lossy().into_owned();
+        let name = |file: &DuplicateFile| tree.name(file.node).to_string_lossy().into_owned();
         let groups = found.groups.iter();
         groups.map(|g| g.files.iter().map(name).collect()).collect()
     }
@@ -319,6 +337,14 @@ mod tests {
         assert_eq!(names(&tree, &found), [["c", "d"], ["a", "b"]]);
         assert_eq!(found.skipped, 0);
         assert_eq!(found.groups[0].wasted(&tree), 3 * SMALLEST_DUPLICATE);
+
+        let file = &found.groups[0].files[0];
+        let path = tree.path(file.node);
+        assert!(file.is_unchanged(&path));
+        fs::write(&path, "something else").unwrap();
+        assert!(!file.is_unchanged(&path));
+        fs::remove_file(&path).unwrap();
+        assert!(!file.is_unchanged(&path));
     }
 
     #[test]

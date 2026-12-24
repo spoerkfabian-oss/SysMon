@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sysmon_scan::{
-    Compared, Filter, Found, Kind, NodeId, Progress, ScanError, ScanResult, Selection, Shown, Tree,
-    candidates,
+    Compared, DuplicateFile, Filter, Found, Kind, NodeId, Progress, ScanError, ScanResult,
+    Selection, Shown, Tree, candidates,
 };
 use sysmon_sensors::{Gpu, GpuId, ProcessId, Sensor, SensorId, SensorKind, Snapshot};
 
@@ -111,8 +111,17 @@ pub(crate) enum Action {
     /// Saves the values that were kept in the background.
     ExportHistory,
     HistoryExported(Saved),
+    /// Asks the user whether to delete the kept values.
+    AskDeleteHistory,
+    KeepHistory,
+    /// The user said yes.
     DeleteHistory,
     CloseTableMessage,
+    /// The window is to be closed, but there is a recording.
+    AskClose,
+    KeepOpen,
+    /// Closes the window without the recording.
+    CloseAnyway,
     OpenSettings,
     CloseSettings,
     /// The user has switched something on or off.
@@ -166,6 +175,8 @@ pub(crate) struct Ending {
 pub(crate) struct SettingsWindow {
     /// Good news, or else a problem.
     pub(crate) message: Option<Result<String, String>>,
+    /// Whether the user was asked if the kept values may be deleted.
+    pub(crate) asks_delete: bool,
 }
 
 /// Who wants to know whether there is an update.
@@ -204,10 +215,12 @@ pub(crate) enum Effect {
     SaveRecording(Table),
     ExportHistory,
     DeleteHistory,
+    CloseWindow,
     ShowInFileManager(PathBuf),
     CopyText(String),
     /// A path, and whether it is a folder.
-    CheckTrash(Target, PathBuf, bool),
+    /// If it is to go as a duplicate, with all files of its group.
+    CheckTrash(Target, PathBuf, bool, Option<Vec<(DuplicateFile, PathBuf)>>),
     MoveToTrash(Target, Checked),
     /// Ends processes, by force or not.
     EndProcesses(Vec<ProcessId>, bool),
@@ -347,7 +360,7 @@ fn table_news(saved: Saved) -> (Option<Table>, Option<Result<String, String>>) {
 /// Takes out files that are gone, and then files that are the only ones left.
 fn clean(found: &mut Found, tree: &Tree) {
     for group in &mut found.groups {
-        group.files.retain(|file| !tree.removed(*file));
+        group.files.retain(|file| !tree.removed(file.node));
     }
     found.groups.retain(|group| group.files.len() > 1);
 }
@@ -387,6 +400,8 @@ pub(crate) struct State {
     ranges: HashMap<SensorId, Range>,
     pub(crate) history: History,
     pub(crate) recording: Recording,
+    /// Whether the user is asked if the window may be closed without saving the recording.
+    pub(crate) closing: bool,
     /// Whether the kept values are being saved.
     pub(crate) exporting: bool,
     /// News about saved values: good news, or else a problem.
@@ -419,6 +434,7 @@ impl State {
             ranges: HashMap::new(),
             history: History::default(),
             recording: Recording::Off,
+            closing: false,
             exporting: false,
             table_message: None,
             generation: Generation::default(),
@@ -705,6 +721,7 @@ impl State {
             Action::RecordingSaved(saved) => {
                 let (table, message) = table_news(saved);
                 self.recording = table.map_or(Recording::Off, Recording::Unsaved);
+                self.closing &= self.recording != Recording::Off;
                 self.table_message = message;
             }
             Action::ExportHistory => {
@@ -718,7 +735,24 @@ impl State {
                 self.exporting = false;
                 self.table_message = table_news(saved).1;
             }
-            Action::DeleteHistory => return Some(Effect::DeleteHistory),
+            Action::AskDeleteHistory | Action::KeepHistory => {
+                if let Some(window) = &mut self.settings_window {
+                    window.asks_delete = matches!(action, Action::AskDeleteHistory);
+                    window.message = None;
+                }
+            }
+            Action::DeleteHistory => {
+                let window = self.settings_window.as_mut().filter(|w| w.asks_delete)?;
+                window.asks_delete = false;
+                return Some(Effect::DeleteHistory);
+            }
+            Action::AskClose => self.closing = self.recording != Recording::Off,
+            Action::KeepOpen => self.closing = false,
+            Action::CloseAnyway => {
+                self.closing = false;
+                self.recording = Recording::Off;
+                return Some(Effect::CloseWindow);
+            }
             Action::CloseTableMessage => self.table_message = None,
             Action::OpenSettings => {
                 self.settings_window = Some(SettingsWindow::default());
@@ -885,7 +919,19 @@ impl State {
             generation: view.generation,
             node,
         };
-        let effect = Effect::CheckTrash(target, tree.path(node), tree.kind(node) == Kind::Folder);
+        let copies = match &view.duplicates {
+            Search::Done(found) if view.listing == Listing::Duplicates => {
+                let mut groups = found.groups.iter();
+                groups.find(|group| group.files.iter().any(|file| file.node == node))
+            }
+            _ => None,
+        };
+        let copies = copies.map(|group| {
+            let file = |file: &DuplicateFile| (file.clone(), tree.path(file.node));
+            group.files.iter().map(file).collect()
+        });
+        let folder = tree.kind(node) == Kind::Folder;
+        let effect = Effect::CheckTrash(target, tree.path(node), folder, copies);
         self.message = None;
         self.notice = None;
         self.trash = Some(Trash {
@@ -920,6 +966,10 @@ impl State {
             Refusal::Drive => "Another drive is mounted in it.",
             Refusal::Trash => "This belongs to the trash.",
             Refusal::Unknown => "Could not check whether this is safe.",
+            Refusal::LastCopy => {
+                "It or its other copies have changed since the search, so this may be the only one \
+                 left. Look for duplicates again."
+            }
         };
         self.message = Some(format!("“{name}” was not moved. {reason}"));
     }

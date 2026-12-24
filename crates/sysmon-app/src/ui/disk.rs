@@ -397,9 +397,12 @@ impl Rows {
                 count: group.files.len(),
                 wasted: group.wasted(&view.scan.tree),
             };
-            rows.push(Row { node: *first, kind });
-            rows.extend(group.files.iter().map(|node| Row {
-                node: *node,
+            rows.push(Row {
+                node: first.node,
+                kind,
+            });
+            rows.extend(group.files.iter().map(|file| Row {
+                node: file.node,
                 kind: RowKind::Anywhere,
             }));
         }

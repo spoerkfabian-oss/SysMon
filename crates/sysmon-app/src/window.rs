@@ -66,9 +66,12 @@ struct Window(App, Traced);
 
 impl eframe::App for Window {
     /// Also runs while the window is hidden, so that the samples do not pile up.
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.1.follow();
         self.0.news();
+        if ctx.input(|input| input.viewport().close_requested()) {
+            self.0.close_requested();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

@@ -50,6 +50,18 @@ pub(crate) fn delete(folder: &Path) -> io::Result<()> {
         .try_for_each(|(_, path)| fs::remove_file(path))
 }
 
+/// Deletes the files that are older than `DAYS`.
+pub(crate) fn delete_old(folder: &Path, now: i64) -> io::Result<()> {
+    let last = now.div_euclid(DAY) - DAYS;
+    let old = files(folder).into_iter().filter(|(day, _)| *day <= last);
+    old.into_iter()
+        .try_for_each(|(_, path)| match fs::remove_file(path) {
+            // The window and the program in the background may do this at the same time.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        })
+}
+
 /// The values since this time.
 pub(crate) fn load(folder: &Path, since: i64) -> Table {
     let mut table = Table::default();
@@ -152,9 +164,7 @@ impl Archive {
         let path = file(&self.folder, day);
         if self.written.as_ref().is_none_or(|(old, _)| *old != path) {
             fs::create_dir_all(&self.folder)?;
-            for (_, old) in files(&self.folder).iter().filter(|(d, _)| *d <= day - DAYS) {
-                fs::remove_file(old)?;
-            }
+            delete_old(&self.folder, time)?;
         }
         let mut output = File::options().append(true).create(true).open(&path)?;
         let known = self
@@ -228,6 +238,8 @@ mod tests {
         let mut days: Vec<_> = files(dir.path()).iter().map(|(day, _)| *day).collect();
         days.sort_unstable();
         assert_eq!(days, [20_001, 20_000 + DAYS]);
+        delete_old(dir.path(), START + (DAYS + 1) * DAY).unwrap();
+        assert_eq!(files(dir.path()).len(), 1);
         delete(dir.path()).unwrap();
         assert!(files(dir.path()).is_empty());
         assert!(dir.path().join("my notes.txt").exists());

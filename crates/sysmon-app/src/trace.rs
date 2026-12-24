@@ -204,7 +204,11 @@ mod tests {
         tracer.check(&mut session, port, &settings);
         let trace = watch(viewer, &mut session, &mut thread, |session, viewer| {
             drop(viewer);
-            tracer.check(session, port, &settings);
+            // A program that another test is starting just now holds a copy for a moment.
+            while session.is_some() {
+                tracer.check(session, port, &settings);
+                thread::yield_now();
+            }
         });
         assert!(complete(&trace));
     }

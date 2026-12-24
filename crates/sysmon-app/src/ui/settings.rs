@@ -2,6 +2,7 @@
 
 use egui::Ui;
 
+use super::look;
 use crate::archive;
 use crate::settings::Corner;
 use crate::state::{Action, State};
@@ -35,8 +36,18 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             "Temperatures, loads and so on, one average for each minute, only on this computer. \
              “Save the last days …” in the tab “Hardware” makes a table of them.",
         );
-        if ui.button("Delete the kept values").clicked() {
-            actions.push(Action::DeleteHistory);
+        if window.asks_delete {
+            ui.horizontal(|ui| {
+                ui.label("Delete all kept values for good?");
+                if ui.button("Keep them").clicked() {
+                    actions.push(Action::KeepHistory);
+                }
+                if look::danger_button(ui, "Delete").clicked() {
+                    actions.push(Action::DeleteHistory);
+                }
+            });
+        } else if ui.button("Delete the kept values …").clicked() {
+            actions.push(Action::AskDeleteHistory);
         }
         ui.add_space(10.0);
         ui.label("Small display over other windows and games:");

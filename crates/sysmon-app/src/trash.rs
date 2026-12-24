@@ -61,6 +61,8 @@ pub(crate) enum Refusal {
     Trash,
     /// Not everything could be checked.
     Unknown,
+    /// It was to go as a duplicate, but there is no other unchanged copy any more.
+    LastCopy,
 }
 
 /// What came out of moving something.
