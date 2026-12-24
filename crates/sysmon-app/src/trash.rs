@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
-use sysmon_scan::mount_points;
+use sysmon_scan::{DuplicateFile, mount_points};
 
 /// The program and its first arguments; the path is added as the last one.
 pub(crate) fn command() -> Vec<OsString> {
@@ -24,6 +24,8 @@ pub(crate) struct Checked {
     path: PathBuf,
     home: PathBuf,
     identity: Identity,
+    /// If it goes as a duplicate, all files of its group with their paths.
+    copies: Option<Vec<(DuplicateFile, PathBuf)>>,
 }
 
 /// Tells whether there is still the same thing at a path.
@@ -38,10 +40,29 @@ struct Identity {
 }
 
 impl Checked {
+    /// It goes only because there is another file with the same content.
+    pub(crate) fn only_with_copy(
+        mut self,
+        copies: Vec<(DuplicateFile, PathBuf)>,
+    ) -> Result<Self, Refusal> {
+        if !has_copy(&copies, &self.path) {
+            return Err(Refusal::LastCopy);
+        }
+        self.copies = Some(copies);
+        Ok(self)
+    }
+
     /// Bytes on the disk for a file, `None` for a folder.
     pub(crate) fn file_size(&self) -> Option<u64> {
         self.identity.content.map(|(size, ..)| size)
     }
+}
+
+/// Whether the file and another one of its group are still as they were when compared.
+fn has_copy(copies: &[(DuplicateFile, PathBuf)], path: &Path) -> bool {
+    let unchanged = copies.iter().filter(|(file, path)| file.is_unchanged(path));
+    let (itself, others): (Vec<_>, Vec<_>) = unchanged.partition(|(_, found)| found == path);
+    !itself.is_empty() && !others.is_empty()
 }
 
 /// Why something is not moved to the trash.
@@ -100,6 +121,7 @@ pub(crate) fn check(path: &Path, folder: bool, home: Option<&Path>) -> Result<Ch
         path: path.to_path_buf(),
         home,
         identity,
+        copies: None,
     })
 }
 
@@ -157,9 +179,13 @@ fn identity(path: &Path) -> Result<Identity, Refusal> {
 pub(crate) fn move_there(checked: &Checked, command: &[OsString]) -> Outcome {
     let path = &checked.path;
     match check(path, checked.identity.folder, Some(&checked.home)) {
-        Ok(now) if now == *checked => {}
+        Ok(now) if now.identity == checked.identity && now.home == checked.home => {}
         Ok(_) => return Outcome::Refused(Refusal::Changed),
         Err(refusal) => return Outcome::Refused(refusal),
+    }
+    let copies = checked.copies.as_ref();
+    if copies.is_some_and(|copies| !has_copy(copies, path)) {
+        return Outcome::Refused(Refusal::LastCopy);
     }
     let Some((program, arguments)) = command.split_first() else {
         return Outcome::Failed(String::new());

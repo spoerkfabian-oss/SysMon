@@ -1353,4 +1353,22 @@ fn the_last_copy_is_not_trashed_as_a_duplicate() {
     assert!(shows(&program, "may be the only one"));
     assert!(program.app.state.trash.is_none());
     assert!(copy.exists());
+
+    // The same if it happens while the question is open.
+    fs::copy(&copy, &original).unwrap();
+    program.app.act(Action::FindDuplicates);
+    program.app.finish_duplicates();
+    program.wait();
+    let place = program.button("copy.mkv").unwrap();
+    program.right_click(place);
+    click(&mut program, "Move to trash …");
+    program.app.finish_jobs();
+    program.wait();
+    fs::remove_file(&original).unwrap();
+    set_trash(&mut program, &home, "rm -- \"$1\"");
+    click(&mut program, "Move to trash");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "may be the only one"));
+    assert!(copy.exists());
 }

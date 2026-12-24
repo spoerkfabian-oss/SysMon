@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use sysmon_scan::{DuplicateFile, DuplicateSearch, ScanHandle};
+use sysmon_scan::{DuplicateSearch, ScanHandle};
 use sysmon_sensors::Snapshot;
 use trace_client::zone;
 
@@ -19,7 +19,6 @@ use crate::settings::{Settings, Store};
 use crate::state::{Action, Effect, Generation, Recording, State};
 use crate::table::{self, Saved, Table};
 use crate::trace::Tracer;
-use crate::trash::Refusal;
 use crate::ui::{self, Cache};
 use crate::{archive, background, files, monitor, overlay, processes, trash, update, warnings};
 
@@ -81,7 +80,8 @@ impl App {
             start_background: background::start,
             start_overlay: overlay::start,
             save_table: table::save,
-            archive: archive::folder(),
+            // Tests must never touch the values of the user.
+            archive: if cfg!(test) { None } else { archive::folder() },
         }
     }
 
@@ -204,10 +204,11 @@ impl App {
             Effect::CheckTrash(target, path, folder, copies) => {
                 let home = self.state.home().map(Path::to_path_buf);
                 self.start_job(move || {
-                    let mut result = trash::check(&path, folder, home.as_deref());
-                    if result.is_ok() && copies.is_some_and(|copies| !has_copy(&copies, &path)) {
-                        result = Err(Refusal::LastCopy);
-                    }
+                    let result = trash::check(&path, folder, home.as_deref());
+                    let result = match copies {
+                        Some(copies) => result.and_then(|checked| checked.only_with_copy(copies)),
+                        None => result,
+                    };
                     Some(Action::TrashChecked(target, result))
                 });
             }
@@ -400,13 +401,6 @@ impl App {
             self.act(Action::ScanFinished(generation, scan.wait()));
         }
     }
-}
-
-/// Whether the file and another one of its group are still as they were when compared.
-fn has_copy(copies: &[(DuplicateFile, PathBuf)], path: &Path) -> bool {
-    let unchanged = copies.iter().filter(|(file, path)| file.is_unchanged(path));
-    let (itself, others): (Vec<_>, Vec<_>) = unchanged.partition(|(_, found)| found == path);
-    !itself.is_empty() && !others.is_empty()
 }
 
 #[cfg(test)]
