@@ -9,7 +9,8 @@ use egui::{
 use sysmon_sensors::{Battery, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, Snapshot};
 
 use super::graph::{Graph, Scale};
-use super::{ACCENT, HOT, WARM, heat_color, processes, sensors};
+use super::look::{self, ACCENT, HOT, WARM};
+use super::{heat_color, processes, sensors};
 use crate::format;
 use crate::history::{Series, cpu_clock, cpu_temperature};
 use crate::state::{Action, Heat, Page, State, gpu_heat, sensor_heat};
@@ -28,7 +29,7 @@ const LEAST_SPEED: f64 = 100.0 * 1024.0;
 
 pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     let Some(snapshot) = &state.snapshot else {
-        CentralPanel::default().show(ui, |ui| {
+        CentralPanel::default().frame(look::area()).show(ui, |ui| {
             ui.centered_and_justified(|ui| ui.label("Reading the sensors …"));
         });
         return;
@@ -42,8 +43,9 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     Panel::left("parts")
         .default_size(250.0)
         .size_range(190.0..=380.0)
+        .show_separator_line(false)
+        .frame(look::area())
         .show(ui, |ui| {
-            ui.add_space(4.0);
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for entry in &entries {
@@ -53,7 +55,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 }
             });
         });
-    CentralPanel::default().show(ui, |ui| {
+    CentralPanel::default().frame(look::area()).show(ui, |ui| {
         let hot = hot_parts(snapshot);
         if !hot.is_empty() {
             let text = format!("Hot: {}", hot.join(", "));
@@ -255,9 +257,9 @@ impl Entry {
         response.widget_info(label);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         if chosen {
-            painter.rect_filled(rect, 4.0, Color32::from_white_alpha(22));
+            painter.rect_filled(rect, 0.0, look::SELECTED);
         } else if response.hovered() {
-            painter.rect_filled(rect, 4.0, Color32::from_white_alpha(10));
+            painter.rect_filled(rect, 0.0, look::HOVERED);
         }
         let left = pos2(rect.left() + 8.0, rect.center().y);
         let picture = Rect::from_min_size(left - vec2(0.0, PICTURE.y / 2.0), PICTURE);
@@ -265,7 +267,7 @@ impl Entry {
             let lines = [(series.clone(), self.color)];
             Graph::new(&state.history, now, &lines, scale).paint(&painter, picture, (1, 1));
         } else {
-            painter.rect_filled(picture, 0.0, Color32::from_gray(17));
+            painter.rect_filled(picture, 0.0, look::SUNKEN);
             // Looks like a list.
             for line in 0u8..4 {
                 let y = picture.top() + 9.0 + 8.0 * f32::from(line);
@@ -277,12 +279,12 @@ impl Entry {
         let mut place = pos2(picture.right() + 10.0, rect.top() + 5.0);
         let visuals = ui.visuals();
         let strong = visuals.strong_text_color();
-        let title = FontId::proportional(14.5);
+        let title = look::title_font(look::TITLE);
         painter.text(place, Align2::LEFT_TOP, &self.title, title, strong);
         place.y += 20.0;
         let color = if self.hot { HOT } else { visuals.text_color() };
         for line in &self.lines {
-            let font = FontId::proportional(11.5);
+            let font = FontId::proportional(look::SMALL);
             painter.text(place, Align2::LEFT_TOP, line, font, color);
             place.y += 15.5;
         }
@@ -618,7 +620,7 @@ fn stats(ui: &mut Ui, values: &[(&str, String, Option<Color32>)]) {
                     ui.set_width(WIDTH);
                     ui.weak(*name);
                     let color = color.unwrap_or(ui.visuals().strong_text_color());
-                    ui.label(RichText::new(value).size(19.0).color(color));
+                    ui.label(RichText::new(value).heading().color(color));
                 });
             }
         });
@@ -628,9 +630,9 @@ fn stats(ui: &mut Ui, values: &[(&str, String, Option<Color32>)]) {
 
 pub(super) fn title(ui: &mut Ui, name: &str, product: Option<&str>) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).size(22.0).strong());
+        ui.label(RichText::new(name).heading().strong());
         if let Some(product) = product {
-            ui.add(egui::Label::new(RichText::new(product).size(14.0).weak()).truncate());
+            ui.add(egui::Label::new(RichText::new(product).size(look::TITLE).weak()).truncate());
         }
     });
     ui.add_space(4.0);
@@ -639,9 +641,9 @@ pub(super) fn title(ui: &mut Ui, name: &str, product: Option<&str>) {
 /// Small text at both ends of a line.
 fn ends(ui: &mut Ui, left: &str, right: &str) {
     ui.horizontal(|ui| {
-        ui.weak(RichText::new(left).size(11.0));
+        ui.weak(RichText::new(left).size(look::SMALL));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(right).size(11.0).weak()).truncate());
+            ui.add(egui::Label::new(RichText::new(right).size(look::SMALL).weak()).truncate());
         });
     });
 }
@@ -657,7 +659,7 @@ fn bar(ui: &mut Ui, percent: Option<f32>, text: String, color: Color32) {
     let text = RichText::new(text).color(Color32::WHITE);
     ui.add(
         bar.fill(color.gamma_multiply(0.6))
-            .corner_radius(2.0)
+            .corner_radius(0.0)
             .text(text),
     );
 }

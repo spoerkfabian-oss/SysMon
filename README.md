@@ -59,4 +59,5 @@ cargo run --release
 - Structure: `ARCHITECTURE.md`. Plan: `ROADMAP.md`. Decisions: `NOTES.md`.
 
 ## Licence
-MIT, see `LICENSE`.
+MIT, see `LICENSE`. The font Inter in `crates/sysmon-app/assets/fonts` has its own, the SIL Open Font
+License.

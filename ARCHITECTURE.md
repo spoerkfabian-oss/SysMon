@@ -34,7 +34,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 |---|---|
 | `state` | `State` and `Action`; `State::apply` is the only place that changes the state |
 | `app` | Runs effects (start and cancel scans), takes news from the threads |
-| `ui` | Draws the state and returns actions |
+| `ui` | Draws the state and returns actions. All fonts, sizes and general colours are in `ui::look` |
 | `picker` | The system's window for choosing a folder, on its own thread |
 | `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
 | `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |

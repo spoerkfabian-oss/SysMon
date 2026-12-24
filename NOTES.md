@@ -13,6 +13,7 @@
 - 2026-12-23: Test on the owner's Lenovo V17 G2 (Zorin OS 18): "everything works".
 - 2026-12-23: The whole user interface is in English. The hardware tab is a mix of the Windows task
   manager and HWMonitor. The lines in the treemap are thinner.
+- 2026-12-24: SysMon takes over the look of the owner's app Musiton: flat, square, dark.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
@@ -72,6 +73,9 @@
   If neither is known, every process has its own line, because they may not belong together.
 - 2026-12-24: Ending first asks the program (SIGTERM). Only if it is still there after 4 seconds,
   the window offers force (SIGKILL). No password and so no programs of the system.
+- 2026-12-24: `ui/look.rs` holds a copy of Musiton's values instead of depending on that repository.
+  Only the dark version. The colours of file types, hardware parts and "hot" stay, because they mean
+  something. The font Inter makes the program 1.2 MB bigger; its licence is in both packages.
 
 ## Open questions for the owner
 - None.

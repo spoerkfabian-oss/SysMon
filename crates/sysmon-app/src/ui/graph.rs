@@ -5,6 +5,7 @@ use std::time::Duration;
 use egui::epaint::Mesh;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 
+use super::look;
 use crate::history::{History, LENGTH, Series};
 
 /// How high the graph goes.
@@ -59,7 +60,7 @@ impl Graph {
     /// `grid` gives the number of columns and rows.
     pub(super) fn paint(&self, painter: &Painter, rect: Rect, grid: (u32, u32)) {
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-        painter.rect_filled(rect, 0.0, Color32::from_gray(17));
+        painter.rect_filled(rect, 0.0, look::SUNKEN);
         let thin = Stroke::new(1.0, self.color.gamma_multiply(0.13));
         for column in 1..grid.0 {
             let x = rect.left() + rect.width() * column as f32 / grid.0 as f32;

@@ -31,6 +31,7 @@ install -Dm644 packaging/sysmon.png "$deb/usr/share/icons/hicolor/256x256/apps/$
 metainfo=io.github.spoerkfabian_oss.SysMon.metainfo.xml
 install -Dm644 "packaging/$metainfo" "$deb/usr/share/metainfo/$metainfo"
 install -Dm644 LICENSE "$deb/usr/share/doc/$name/copyright"
+install -Dm644 crates/sysmon-app/assets/fonts/OFL.txt "$deb/usr/share/doc/$name/OFL-Inter.txt"
 # Many of the libraries are only looked for when the window opens, so no tool finds them.
 cat > "$deb/DEBIAN/control" <<CONTROL
 Package: $name
@@ -53,6 +54,7 @@ folder="$work/SysMon"
 mkdir "$folder"
 install -m755 "$program" "$folder/sysmon"
 install -m644 packaging/sysmon.png LICENSE "$folder/"
+install -m644 crates/sysmon-app/assets/fonts/OFL.txt "$folder/OFL-Inter.txt"
 echo "$build" > "$folder/build.txt"
 tar -czf "$out/SysMon-linux-x86_64.tar.gz" --owner=0 --group=0 --numeric-owner -C "$work" SysMon
 ls -l "$out"

@@ -42,7 +42,7 @@ pub(crate) struct App {
 
 impl App {
     pub(crate) fn new(ctx: &egui::Context) -> Self {
-        ui::set_style(ctx);
+        ui::apply(ctx);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         Self {
             state: State::new(home.filter(|home| home.is_absolute())),
