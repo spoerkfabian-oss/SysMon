@@ -284,7 +284,7 @@ fn dialog(ending: &Ending, ui: &mut Ui, actions: &mut Vec<Action>) {
             if cancel.clicked() {
                 actions.push(Action::CancelEnd);
             }
-            if ui.add(look::danger_button(button)).clicked() {
+            if look::danger_button(ui, button).clicked() {
                 actions.push(Action::ConfirmEnd);
             }
         });

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, RichText,
-    Shadow, Stroke, Style, TextStyle, Theme, vec2,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Response,
+    RichText, Shadow, Stroke, Style, TextStyle, Theme, Ui, vec2,
 };
 
 /// Values and the filled part of bars.
@@ -42,13 +42,29 @@ pub(super) fn title_font(size: f32) -> FontId {
 }
 
 /// A button for what is most likely wanted.
-pub(super) fn main_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).color(ON_SELECTED)).fill(SELECTED)
+pub(super) fn main_button(ui: &mut Ui, text: &str) -> Response {
+    colored_button(ui, text, SELECTED, ON_SELECTED)
 }
 
 /// A button for something that cannot be taken back easily.
-pub(super) fn danger_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(HOT.gamma_multiply(0.6))
+pub(super) fn danger_button(ui: &mut Ui, text: &str) -> Response {
+    colored_button(ui, text, Color32::from_rgb(160, 50, 45), Color32::WHITE)
+}
+
+/// Gets lighter under the mouse. `Button::fill` would give all states the same colour.
+fn colored_button(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> Response {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for (state, light) in [
+            (&mut widgets.inactive, 0.0),
+            (&mut widgets.hovered, 0.15),
+            (&mut widgets.active, 0.25),
+        ] {
+            state.weak_bg_fill = fill.lerp_to_gamma(Color32::WHITE, light);
+        }
+        ui.button(RichText::new(text).color(color))
+    })
+    .inner
 }
 
 /// The frame of an area: a flat box with a thin gap to its neighbours.
@@ -131,6 +147,8 @@ fn set_style(style: &mut Style) {
         state.corner_radius = CornerRadius::ZERO;
         state.expansion = 0.0;
     }
+    // Shows what the Enter key would press. Without it, nobody sees the way of the Tab key.
+    widgets.active.bg_stroke = Stroke::new(1.0, Color32::WHITE);
     // Lines between things.
     widgets.noninteractive.bg_stroke = Stroke::new(1.0, gray(44));
     let spacing = &mut style.spacing;

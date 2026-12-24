@@ -212,7 +212,7 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 actions.push(Action::CancelScan);
             }
         } else {
-            if ui.add(look::main_button("Scan")).clicked() || enter {
+            if look::main_button(ui, "Scan").clicked() || enter {
                 actions.push(Action::StartScan);
             }
             if ui.button("Choose folder …").clicked() {
@@ -599,8 +599,10 @@ fn trash_dialog(state: &State, view: &View, ui: &mut Ui, actions: &mut Vec<Actio
             if cancel.clicked() {
                 actions.push(Action::CancelTrash);
             }
-            let button = look::danger_button("Move to trash");
-            if ui.add_enabled(checked.is_some(), button).clicked() {
+            let button = ui.add_enabled_ui(checked.is_some(), |ui| {
+                look::danger_button(ui, "Move to trash")
+            });
+            if button.inner.clicked() {
                 actions.push(Action::ConfirmTrash);
             }
             if checked.is_none() {

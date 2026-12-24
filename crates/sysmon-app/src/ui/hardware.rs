@@ -276,13 +276,22 @@ impl Entry {
                 painter.hline(picture.right() - 18.0..=picture.right() - 10.0, y, stroke);
             }
         }
+        if self.hot {
+            let mark = Rect::from_min_size(rect.min, vec2(4.0, HEIGHT));
+            painter.rect_filled(mark, 0.0, HOT);
+        }
         let mut place = pos2(picture.right() + 10.0, rect.top() + 5.0);
         let visuals = ui.visuals();
         let strong = visuals.strong_text_color();
         let title = look::title_font(look::TITLE);
         painter.text(place, Align2::LEFT_TOP, &self.title, title, strong);
         place.y += 20.0;
-        let color = if self.hot { HOT } else { visuals.text_color() };
+        let color = match (chosen, self.hot) {
+            // Red is hard to read there; the mark says it, too.
+            (true, _) => look::ON_SELECTED,
+            (false, true) => HOT,
+            (false, false) => visuals.text_color(),
+        };
         for line in &self.lines {
             let font = FontId::proportional(look::SMALL);
             painter.text(place, Align2::LEFT_TOP, line, font, color);

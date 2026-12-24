@@ -18,7 +18,7 @@ pub(super) fn button(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
         }
         Update::Available(_) | Update::Asking(_) => {
-            if ui.add(look::main_button("Update available")).clicked() {
+            if look::main_button(ui, "Update available").clicked() {
                 actions.push(Action::AskUpdate);
             }
         }
@@ -68,7 +68,7 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             if cancel.clicked() {
                 actions.push(Action::CancelUpdate);
             }
-            if ui.add(look::main_button("Install")).clicked() {
+            if look::main_button(ui, "Install").clicked() {
                 actions.push(Action::ConfirmUpdate);
             }
         });
