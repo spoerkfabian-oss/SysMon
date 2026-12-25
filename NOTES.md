@@ -19,6 +19,7 @@
 - 2026-12-24: Timesaver is a standard tool in every app, always built in, for example for finding bugs.
 - 2026-12-24: Before the next release: the largest files, duplicates, recording (with a button and always
   in the background, both can be left off) and a display over games. Then everything is released together.
+- 2026-12-24: The processes get a third tab of their own.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
@@ -94,7 +95,19 @@
 - 2026-12-24: "Warnings …" is now "Settings …", because there is more than one kind of setting.
 - 2026-12-24: Duplicates are compared with SHA-256 over the whole file. Hard links and the trash are left
   out, because moving them away frees nothing. A group with one file left disappears from the list, so
-  the last copy is never offered.
+  the last copy is never offered. Before one goes to the trash from this list, SysMon looks whether it
+  and another copy are still unchanged.
+- 2026-12-24: Kept values: `~/.local/share/sysmon-desktop/history`, one file of JSON lines per day (UTC),
+  one line per minute. A line `columns` says what the numbers mean, because parts can come and go. Files
+  older than 30 days are deleted; these are SysMon's own files. Tables use the comma and `;` in countries
+  that write 12,5, else LibreOffice would read numbers as dates. Closing the window asks if a
+  recording is not saved yet, and an update waits for it.
+- 2026-12-24: The small display is a process of its own (`--overlay`) and always an X11 window that the
+  window manager leaves alone. Wayland lets no program put itself on top, but shows X11 windows through
+  Xwayland. Tried with mutter 46 on X11, also over a window in full screen; not yet on a Wayland desktop
+  or with a real game.
+- 2026-12-24: Timesaver's client is pinned to its build-13, which can show several programs at once. SysMon
+  gives it its name and build number, nothing else.
 
 ## Open questions for the owner
 - None.
@@ -118,8 +131,12 @@
   through in the real window with two test programs, one of which ignored the polite request.
 - 2026-12-24, phase 6: warnings. The background process takes 2 MB of its own memory and about 0.02 %
   of one processor core on the build machine, which has no sensors.
+- 2026-12-24, phase 8: largest files, duplicates, recording, values of the last days, small display, tab
+  for the processes. Recording, background and display were played through in real windows.
 
 ## Known issues
+- The window for saving a table comes from the system, like the folder window. It is not tested on a real
+  desktop yet, only the saving itself.
 - How warnings look on Zorin OS, and whether the background process lets a second graphics card fall
   asleep, must still be checked on the owner's computer.
 - The list of names that the desktop needs (`processes::protection`) is written from general knowledge

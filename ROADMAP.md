@@ -10,7 +10,7 @@
 | 5 | List of running programs | done |
 | 6 | Warnings | done |
 | 7 | Timesaver built in | done |
-| 8 | More for the disk, recording, overlay | in work |
+| 8 | More for the disk, recording, overlay | done |
 
 A phase starts only when every box of the phase before it is ticked.
 
@@ -73,6 +73,7 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 ## Phase 8 – More for the disk, recording, overlay
 - [x] The largest files of a folder as a list
 - [x] Files with the same content, with progress and a way to stop
-- [ ] Record values with a button and save them as a table
-- [ ] The last days in the background, can be switched off
-- [ ] A small display over other windows and games
+- [x] Record values with a button and save them as a table
+- [x] The last days in the background, can be switched off
+- [x] A small display over other windows and games
+- [x] The processes in a tab of their own

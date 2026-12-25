@@ -10,11 +10,13 @@ use sysmon_sensors::{
 };
 use tempfile::TempDir;
 
+use crate::archive::Archive;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
 use crate::processes::Ended;
-use crate::settings::Settings;
-use crate::state::{Action, Asked, Effect, Listing, Page, Search, Tab, Update};
+use crate::settings::{Corner, Settings};
+use crate::state::{Action, Asked, Effect, Listing, Page, Recording, Search, Tab, Update};
+use crate::table::Saved;
 use crate::update::{Origin, Package, Release, UpdateError};
 
 fn program() -> Headless {
@@ -911,6 +913,7 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
     }));
     click(&mut program, "Hardware");
     assert!(!program.app.state.shows_processes());
+    assert!(!shows(&program, "End program"));
     click(&mut program, "Processes");
     assert!(program.app.state.shows_processes());
     (program, ids)
@@ -991,7 +994,7 @@ fn only_what_is_visible_can_be_ended() {
 fn warnings_can_be_switched_off() {
     let mut program = program();
     click(&mut program, "Settings …");
-    assert!(program.app.state.settings.any());
+    assert!(program.app.state.settings.warns());
     let kind = |program: &mut Headless, label| {
         let place = program.text(label).unwrap();
         program.click(place);
@@ -1006,7 +1009,7 @@ fn warnings_can_be_switched_off() {
         }
     );
     kind(&mut program, "Warn me, also when SysMon is closed");
-    assert!(!program.app.state.settings.any());
+    assert!(!program.app.state.settings.warns());
     let report = Action::SettingsReport(Err("no room".into()));
     program.app.act(report);
     program.wait();
@@ -1017,6 +1020,11 @@ fn warnings_can_be_switched_off() {
     click(&mut program, "Settings …");
     kind(&mut program, "Let Timesaver measure SysMon");
     assert!(!program.app.state.settings.timesaver);
+
+    click(&mut program, "Top right");
+    assert_eq!(program.app.state.settings.overlay, Some(Corner::TopRight));
+    click(&mut program, "Off");
+    assert_eq!(program.app.state.settings.overlay, None);
 
     let state = &mut program.app.state;
     let effect = state.apply(Action::ChangeSettings(Settings::default()));
@@ -1041,8 +1049,17 @@ fn settings_are_kept_and_shared_between_windows() {
     let (mut first, mut second) = (window(), window());
     let off = Settings {
         warn: false,
+        history: false,
         ..Settings::default()
     };
+    first.app.act(Action::OpenSettings);
+    let quiet = Settings {
+        warn: false,
+        ..Settings::default()
+    };
+    first.app.act(Action::ChangeSettings(quiet));
+    first.app.finish_jobs();
+    assert!(message(&first).is_some(), "still needed for the history");
     first.app.act(Action::OpenSettings);
     first.app.act(Action::ChangeSettings(off));
     first.app.finish_jobs();
@@ -1050,7 +1067,7 @@ fn settings_are_kept_and_shared_between_windows() {
     assert_eq!(message(&first), None, "nothing to start");
 
     // The other window learns of it before anything can be changed there.
-    assert!(second.app.state.settings.any());
+    assert!(second.app.state.settings.warns());
     second.app.act(Action::OpenSettings);
     second.app.finish_jobs();
     assert_eq!(second.app.state.settings, off);
@@ -1059,7 +1076,7 @@ fn settings_are_kept_and_shared_between_windows() {
     second.app.act(Action::ChangeSettings(Settings::default()));
     second.app.finish_jobs();
     assert!(message(&second).unwrap().contains("started"));
-    assert!(Settings::load(&file).any());
+    assert!(Settings::load(&file).warns());
 }
 
 #[test]
@@ -1154,4 +1171,204 @@ fn a_new_scan_ends_the_search_for_duplicates() {
     program.app.act(Action::CancelDuplicates);
     program.wait();
     assert!(program.button("Look for duplicates").is_some());
+}
+
+#[test]
+fn a_recording_is_only_gone_when_it_is_saved_or_discarded() {
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let sample = |program: &mut Headless, second| {
+        program.app.act(Action::Sample(busy_computer(second)));
+        program.wait();
+    };
+    sample(&mut program, 1);
+    click(&mut program, "Record");
+    for second in 2..64 {
+        sample(&mut program, second);
+    }
+    assert!(shows(&program, "0:01:02"));
+    // An update would close the window.
+    program.app.state.update = Update::Ready(Package::empty());
+    program.app.act(Action::CloseTableMessage);
+    assert!(matches!(program.app.state.update, Update::Ready(_)));
+    program.wait();
+    assert!(shows(&program, "The update waits"));
+    program.app.state.update = Update::None;
+
+    program.app.save_table = |table| {
+        assert_eq!(table.len(), 62);
+        Saved::Failed(table, "no room".into())
+    };
+    click(&mut program, "Stop and save …");
+    program.app.finish_jobs();
+    sample(&mut program, 64);
+    assert!(shows(&program, "no room"));
+    assert!(shows(&program, "(0:01:02) is not saved yet"));
+
+    program.app.save_table = Saved::Cancelled;
+    click(&mut program, "Save …");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(!shows(&program, "no room"));
+    assert!(shows(&program, "not saved yet"));
+
+    program.app.save_table = |_| Saved::Yes("/home/me/values.csv".into());
+    click(&mut program, "Save …");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "Saved as /home/me/values.csv"));
+    click(&mut program, "Record");
+    sample(&mut program, 65);
+    assert!(shows(&program, "0:00:01"), "starts from the beginning");
+}
+
+#[test]
+fn a_recording_ends_after_a_day() {
+    let mut state = crate::state::State::new(None);
+    state.apply(Action::StartRecording);
+    let sample = |second| {
+        Action::Sample(Snapshot {
+            time: Duration::from_secs(second),
+            ..Snapshot::default()
+        })
+    };
+    for second in 1..24 * 60 * 60 {
+        assert_eq!(state.apply(sample(second)), None);
+    }
+    let end = state.apply(sample(24 * 60 * 60));
+    assert!(matches!(end, Some(Effect::SaveRecording(table)) if table.len() == 24 * 60 * 60));
+}
+
+#[test]
+fn the_values_of_the_last_days_can_be_saved_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = program();
+    program.app.archive = Some(dir.path().into());
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.app.act(Action::Sample(busy_computer(1)));
+    program.wait();
+    program.app.save_table = |table| {
+        assert_eq!(table.len(), 1);
+        Saved::Yes("days.csv".into())
+    };
+    let save = |program: &mut Headless| {
+        click(program, "Save the last days …");
+        program.app.finish_jobs();
+        program.wait();
+    };
+    save(&mut program);
+    assert!(shows(&program, "there are none yet"));
+
+    let mut archive = Archive::new(dir.path().into());
+    let values = crate::table::measure(&busy_computer(1));
+    archive.add(crate::table::now(), values).unwrap();
+    archive.finish().unwrap();
+    save(&mut program);
+    assert!(shows(&program, "Saved as days.csv"));
+
+    click(&mut program, "Settings …");
+    click(&mut program, "Delete the kept values …");
+    click(&mut program, "Keep them");
+    program.app.act(Action::DeleteHistory);
+    program.app.finish_jobs();
+    assert_eq!(
+        dir.path().read_dir().unwrap().count(),
+        1,
+        "only after a yes"
+    );
+    click(&mut program, "Delete the kept values …");
+    click(&mut program, "Delete");
+    program.app.finish_jobs();
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn the_small_display_starts_when_it_is_switched_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let mut program = program();
+    program.app.start_background = || Ok(());
+    program.app.start_overlay = || Err(std::io::Error::other("no X11"));
+    program.app.use_settings(Some(file.clone()));
+    program.app.act(Action::OpenSettings);
+    let mut settings = Settings {
+        memory: false,
+        ..Settings::default()
+    };
+    program.app.act(Action::ChangeSettings(settings));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(!shows(&program, "no X11"));
+    settings.overlay = Some(Corner::BottomLeft);
+    program.app.act(Action::ChangeSettings(settings));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(
+        &program,
+        "Saved, but the small display could not be started (no X11)"
+    ));
+    assert_eq!(Settings::load(&file), settings);
+}
+
+#[test]
+fn closing_the_window_asks_about_a_recording() {
+    let mut program = program();
+    program.app.close_requested();
+    assert!(!program.app.state.closing, "nothing to lose");
+    program.app.act(Action::StartRecording);
+    program.app.act(Action::Sample(busy_computer(1)));
+    program.app.close_requested();
+    program.wait();
+    assert!(shows(&program, "Close without saving"));
+    program.key(Key::Enter);
+    assert!(!shows(&program, "Close without saving"));
+    assert!(matches!(program.app.state.recording, Recording::Running(_)));
+    program.app.close_requested();
+    let effect = program.app.state.apply(Action::CloseAnyway);
+    assert_eq!(effect, Some(Effect::CloseWindow));
+    program.app.close_requested();
+    assert!(!program.app.state.closing);
+}
+
+#[test]
+fn the_last_copy_is_not_trashed_as_a_duplicate() {
+    let dir = folder();
+    let copy = dir.path().join("copy.mkv");
+    let original = dir.path().join("films/old/a.mkv");
+    fs::copy(&original, &copy).unwrap();
+    let mut program = scanned(&dir);
+    click(&mut program, "Duplicates");
+    click(&mut program, "Look for duplicates");
+    program.app.finish_duplicates();
+    program.wait();
+    // Changed by another program after the search.
+    fs::write(&original, "another film").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    set_trash(&mut program, &home, "exit 1");
+    let place = program.button("copy.mkv").unwrap();
+    program.right_click(place);
+    click(&mut program, "Move to trash …");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "may be the only one"));
+    assert!(program.app.state.trash.is_none());
+    assert!(copy.exists());
+
+    // The same if it happens while the question is open.
+    fs::copy(&copy, &original).unwrap();
+    program.app.act(Action::FindDuplicates);
+    program.app.finish_duplicates();
+    program.wait();
+    let place = program.button("copy.mkv").unwrap();
+    program.right_click(place);
+    click(&mut program, "Move to trash …");
+    program.app.finish_jobs();
+    program.wait();
+    fs::remove_file(&original).unwrap();
+    set_trash(&mut program, &home, "rm -- \"$1\"");
+    click(&mut program, "Move to trash");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "may be the only one"));
+    assert!(copy.exists());
 }

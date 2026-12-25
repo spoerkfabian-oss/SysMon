@@ -108,6 +108,11 @@ pub struct Network {
 pub struct SensorId(pub(crate) String);
 
 impl SensorId {
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// The chip that the sensor belongs to. Different for two equal chips.
     pub fn chip(&self) -> &str {
         self.0.rsplit_once('/').map_or(&self.0, |(chip, _)| chip)

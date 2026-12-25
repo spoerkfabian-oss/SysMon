@@ -55,7 +55,7 @@ pub(crate) fn two_samples() -> [Snapshot; 2] {
 }
 
 /// Time since the computer was started. Also counts standby, so that the graphs have a gap there.
-fn now() -> Duration {
+pub(crate) fn now() -> Duration {
     clock_gettime(ClockId::Boottime)
         .try_into()
         .unwrap_or_default()

@@ -19,19 +19,27 @@ use anyhow::{Context as _, Result};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 
+use crate::archive::{self, Archive};
 use crate::settings::Settings;
 use crate::warnings::{Watch, problems, show};
-use crate::{drives, monitor};
+use crate::{drives, monitor, table};
 
 const OPTION: &str = "--background";
 const INTERVAL: Duration = Duration::from_secs(10);
 /// NVIDIA's tool takes more time than everything else together.
 const NVIDIA: Duration = Duration::from_secs(15);
 
-/// Starts the process that warns. It ends at once if there is one already.
+/// Starts the process that warns and keeps values. It ends at once if there is one already.
 pub(crate) fn start() -> io::Result<()> {
-    let mut child = Command::new(program(&std::env::current_exe()?).0)
-        .arg(OPTION)
+    spawn(OPTION, |_| {})
+}
+
+/// Starts a part of SysMon that goes on without this process.
+pub(crate) fn spawn(option: &str, change: impl FnOnce(&mut Command)) -> io::Result<()> {
+    let mut command = Command::new(program(&std::env::current_exe()?).0);
+    change(&mut command);
+    let mut child = command
+        .arg(option)
         // Else a drive that the window was started from could not be ejected.
         .current_dir("/")
         .stdin(Stdio::null())
@@ -45,7 +53,7 @@ pub(crate) fn start() -> io::Result<()> {
     Ok(())
 }
 
-/// Warns until the user logs out or switches off all warnings.
+/// Works until the user logs out or has switched off everything that it does.
 pub(crate) fn run() -> Result<()> {
     let settings = Settings::file().context("there is no home folder")?;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
@@ -61,24 +69,31 @@ pub(crate) fn run() -> Result<()> {
     let news = drives::start(egui::Context::default());
     let mut drives = Vec::new();
     let mut watch = Watch::default();
+    let mut archive = None;
     // After logging out the lock file is gone. The next login has a new one and its own process.
     while screen.is_there() && is_same(&only, &lock_path) {
         let settings = Settings::load(&settings);
-        if !settings.any() {
+        if !settings.needs_background() {
             break;
         }
-        let (program, replaced) = program(&std::env::current_exe()?);
-        if replaced {
+        if was_replaced() {
             // After an update the new version takes over, after a removal nobody.
-            if !program.exists() {
-                break;
-            }
-            return Err(Command::new(program).arg(OPTION).exec().into());
+            finish(&mut archive);
+            return replace(OPTION);
         }
         if let Some(newest) = news.try_iter().last() {
             drives = newest;
         }
         let snapshot = source.sample();
+        if settings.history {
+            let kept = archive.get_or_insert_with(|| archive::folder().map(Archive::new));
+            if let Some(kept) = kept {
+                // Without space on the drive a minute is missing. The next one is tried again.
+                let _ = kept.add(table::now(), table::measure(&snapshot));
+            }
+        } else {
+            finish(&mut archive);
+        }
         let wrong = problems(settings, &snapshot, &drives);
         for problem in watch.due(snapshot.time, wrong) {
             if show(&problem) {
@@ -86,6 +101,28 @@ pub(crate) fn run() -> Result<()> {
             }
         }
         thread::sleep(INTERVAL);
+    }
+    finish(&mut archive);
+    Ok(())
+}
+
+/// Writes what is not written yet and stops keeping values.
+fn finish(archive: &mut Option<Option<Archive>>) {
+    if let Some(Some(mut archive)) = archive.take() {
+        let _ = archive.finish();
+    }
+}
+
+/// Whether an update has replaced or removed the program since it was started.
+pub(crate) fn was_replaced() -> bool {
+    std::env::current_exe().is_ok_and(|running| program(&running).1)
+}
+
+/// Goes on as the new version, if there is one.
+pub(crate) fn replace(option: &str) -> Result<()> {
+    let (program, replaced) = program(&std::env::current_exe()?);
+    if replaced && program.exists() {
+        return Err(Command::new(program).arg(option).exec().into());
     }
     Ok(())
 }
@@ -99,7 +136,7 @@ fn program(running: &Path) -> (PathBuf, bool) {
 }
 
 /// `None` if another process has the lock.
-fn lock(path: &Path) -> io::Result<Option<File>> {
+pub(crate) fn lock(path: &Path) -> io::Result<Option<File>> {
     let mut options = File::options();
     let file = options
         .write(true)

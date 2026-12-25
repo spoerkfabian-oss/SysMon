@@ -11,18 +11,14 @@ use crate::app::App;
 use crate::drives;
 use crate::monitor;
 use crate::settings::Settings;
-use crate::state::{Action, Asked, Page, Tab};
+use crate::state::{Action, Asked, Tab};
 use crate::trace::Traced;
 use crate::update;
 
 const TITLE: &str = "SysMon";
 
 /// Opens the window and returns when it is closed.
-pub(crate) fn run(
-    folder: Option<PathBuf>,
-    (tab, page): (Tab, Page),
-    update_result: Option<i32>,
-) -> Result<()> {
+pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>) -> Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         // Must be the name of the desktop file, so that the system finds the icon.
@@ -46,7 +42,6 @@ pub(crate) fn run(
             ));
             app.watch_drives(drives::start(creation.egui_ctx.clone()));
             app.act(Action::SelectTab(tab));
-            app.act(Action::SelectPage(page));
             app.state.origin = update::origin();
             app.use_settings(Settings::file());
             app.act(Action::CheckUpdate(Asked::Automatically));
@@ -71,9 +66,12 @@ struct Window(App, Traced);
 
 impl eframe::App for Window {
     /// Also runs while the window is hidden, so that the samples do not pile up.
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.1.follow();
         self.0.news();
+        if ctx.input(|input| input.viewport().close_requested()) {
+            self.0.close_requested();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

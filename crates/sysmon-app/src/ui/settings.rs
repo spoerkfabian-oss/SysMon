@@ -2,6 +2,9 @@
 
 use egui::Ui;
 
+use super::look;
+use crate::archive;
+use crate::settings::Corner;
 use crate::state::{Action, State};
 
 pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -25,6 +28,38 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.weak(
             "Warnings appear as messages of your desktop, once for each problem that lasts longer \
              than 30 seconds. For this, a small part of SysMon runs without a window.",
+        );
+        ui.add_space(10.0);
+        let text = format!("Keep the values of the last {} days", archive::DAYS);
+        ui.checkbox(&mut settings.history, text);
+        ui.weak(
+            "Temperatures, loads and so on, one average for each minute, only on this computer. \
+             “Save the last days …” in the tab “Hardware” makes a table of them.",
+        );
+        if window.asks_delete {
+            ui.horizontal(|ui| {
+                ui.label("Delete all kept values for good?");
+                if ui.button("Keep them").clicked() {
+                    actions.push(Action::KeepHistory);
+                }
+                if look::danger_button(ui, "Delete").clicked() {
+                    actions.push(Action::DeleteHistory);
+                }
+            });
+        } else if ui.button("Delete the kept values …").clicked() {
+            actions.push(Action::AskDeleteHistory);
+        }
+        ui.add_space(10.0);
+        ui.label("Small display over other windows and games:");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut settings.overlay, None, "Off");
+            for corner in Corner::ALL {
+                ui.selectable_value(&mut settings.overlay, Some(corner), corner.name());
+            }
+        });
+        ui.weak(
+            "Shows load and temperature. It takes no clicks and stays when SysMon is closed. A few \
+             games in full screen cover it; then choose “borderless window” in the game.",
         );
         ui.add_space(10.0);
         ui.checkbox(&mut settings.timesaver, "Let Timesaver measure SysMon");

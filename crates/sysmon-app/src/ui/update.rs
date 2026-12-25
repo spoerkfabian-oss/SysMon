@@ -4,7 +4,7 @@ use egui::Ui;
 
 use super::look;
 use crate::format;
-use crate::state::{Action, Asked, State, Update};
+use crate::state::{Action, Asked, Recording, State, Update};
 
 pub(super) fn button(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     let busy = |ui: &mut Ui, text: &str| {
@@ -24,6 +24,9 @@ pub(super) fn button(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
         Update::Checking => busy(ui, "Looking for updates …"),
         Update::Downloading(_) => busy(ui, "Downloading the update …"),
+        Update::Ready(_) if state.recording != Recording::Off => {
+            ui.weak("The update waits until the recording is saved or discarded");
+        }
         Update::Ready(_) | Update::Installing => busy(ui, "SysMon closes for the update …"),
     }
 }

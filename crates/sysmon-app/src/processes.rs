@@ -259,8 +259,8 @@ mod tests {
     #[test]
     fn another_process_with_the_same_number_is_left_alone() {
         let (mut child, id) = run("echo ready; read x");
-        // The program that runs the tests started earlier.
-        let earlier = ProcessId::current(std::os::unix::process::parent_id()).unwrap();
+        // The first process of the system started long before.
+        let earlier = ProcessId::current(1).unwrap();
         let other = earlier.with_pid(id.pid);
         assert_ne!(other, id);
         assert_eq!(end(&[other], true), Ended::default());

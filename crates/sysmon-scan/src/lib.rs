@@ -15,7 +15,8 @@ mod treemap;
 pub use category::{Category, Special};
 pub use drives::{Drive, Space, drives, space};
 pub use duplicates::{
-    Compared, DuplicateSearch, Duplicates, Found, SMALLEST_DUPLICATE, candidates, find_duplicates,
+    Compared, DuplicateFile, DuplicateSearch, Duplicates, Found, SMALLEST_DUPLICATE, candidates,
+    find_duplicates,
 };
 pub use filter::{Filter, Selection, Shown};
 pub use hints::{Hint, Reason};
