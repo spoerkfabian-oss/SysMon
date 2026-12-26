@@ -640,6 +640,21 @@ fn the_overview_does_not_invent_a_memory() {
 }
 
 #[test]
+fn a_line_does_not_start_with_a_value_that_is_not_drawn() {
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let page = Page::Network("enp5s0".into());
+    program.app.act(Action::SelectPage(page));
+    for (second, received) in [(1, 5e8), (2, 0.0), (3, 0.0)] {
+        let mut sample = busy_computer(second);
+        sample.networks[0].received = Some(received);
+        program.app.act(Action::Sample(sample));
+    }
+    program.wait();
+    assert!(!shows(&program, "476.8 MB/s"), "{:?}", program.texts());
+}
+
+#[test]
 fn parts_have_many_graphs_but_none_without_values() {
     let mut program = program();
     program.app.act(Action::SelectTab(Tab::Hardware));
@@ -1581,7 +1596,7 @@ fn the_window_has_its_own_buttons() {
     assert_eq!(orders(&mut program), [StartDrag]);
     program.input(drag(egui::pos2(500.0, 598.0), vec2(0.0, 9.0)));
     let south = BeginResize(egui::ResizeDirection::South);
-    assert_eq!(orders(&mut program), [south]);
+    assert_eq!(orders(&mut program), std::slice::from_ref(&south));
     click(&mut program, "Hardware");
     assert_eq!(program.app.state.tab, Tab::Hardware, "the next click works");
 
@@ -1589,6 +1604,16 @@ fn the_window_has_its_own_buttons() {
     program.wait();
     click(&mut program, "Settings …");
     let switch = program.text("Title bar of the system").unwrap();
+    program.click(switch);
+    orders(&mut program);
+    program.click(switch);
+    assert_eq!(orders(&mut program), [Decorations(false)]);
+    // The window also obeys while a question is open.
+    program.input(drag(handle, vec2(20.0, 5.0)));
+    program.input(drag(egui::pos2(500.0, 898.0), vec2(0.0, 9.0)));
+    click(&mut program, "Close the window");
+    assert_eq!(orders(&mut program), [StartDrag, south, Close]);
+    assert!(program.app.state.settings_window.is_some());
     program.click(switch);
     click(&mut program, "Close");
     assert_eq!(orders(&mut program), [Decorations(true)]);

@@ -7,8 +7,8 @@
 //! the same ones; this file comes from Musiton (`musiton-ui/src/window_bar.rs`).
 
 use egui::{
-    Color32, CursorIcon, FontId, Mesh, Painter, PointerButton, Pos2, Rect, ResizeDirection,
-    Response, Sense, Ui, ViewportCommand, pos2, vec2,
+    Color32, CursorIcon, FontId, Id, LayerId, Mesh, Order, Painter, PointerButton, Pos2, Rect,
+    ResizeDirection, Response, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
 
 use super::look;
@@ -119,6 +119,14 @@ fn hand_over(ctx: &egui::Context, command: ViewportCommand) {
     ctx.input_mut(|i| i.pointer = egui::PointerState::default());
 }
 
+/// Runs `add` on top of everything, so that the window can also be moved and closed while a question
+/// is open. The system's own title bar always works, too.
+fn on_top(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui)) {
+    let layer = LayerId::new(Order::Tooltip, Id::unique("window bar"));
+    // Not a scope, because that would change where the row goes on.
+    add(&mut ui.new_child(UiBuilder::new().layer_id(layer).max_rect(rect)));
+}
+
 /// The buttons at the right end of the row. The layout must go from right to left.
 pub(super) fn buttons(ui: &mut Ui) {
     let maximized = is_maximized(ui);
@@ -139,27 +147,33 @@ pub(super) fn buttons(ui: &mut Ui) {
         // The same as the close button of the system, so a recording is not lost.
         (Button::Close, "Close", ViewportCommand::Close),
     ];
-    for ((kind, name, command), place) in buttons.into_iter().zip(0u8..) {
-        let start = rect.min + vec2(BUTTON * f32::from(place), 0.0);
-        let rect = Rect::from_min_size(start, vec2(BUTTON, HEIGHT));
-        if button(ui, rect, kind, name).clicked() {
-            ui.ctx().send_viewport_cmd(command);
+    on_top(ui, rect, |ui| {
+        for ((kind, name, command), place) in buttons.into_iter().zip(0u8..) {
+            let start = rect.min + vec2(BUTTON * f32::from(place), 0.0);
+            let rect = Rect::from_min_size(start, vec2(BUTTON, HEIGHT));
+            if button(ui, rect, kind, name).clicked() {
+                ui.ctx().send_viewport_cmd(command);
+            }
         }
-    }
+    });
 }
 
 /// What is left of the row, with the name of the program. Dragging it moves the window, a
 /// double-click makes it full size and back.
 pub(super) fn handle(ui: &mut Ui) {
     let size = vec2(ui.available_width(), HEIGHT);
-    let (rect, drag) = ui.allocate_exact_size(size, Sense::CLICK | Sense::DRAG);
-    if drag.double_clicked_by(PointerButton::Primary) {
-        let maximized = is_maximized(ui);
-        ui.ctx()
-            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-    } else if drag.drag_started_by(PointerButton::Primary) {
-        hand_over(ui.ctx(), ViewportCommand::StartDrag);
-    }
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    on_top(ui, rect, |ui| {
+        let id = ui.scope_id().with("handle");
+        let drag = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
+        if drag.double_clicked_by(PointerButton::Primary) {
+            let maximized = is_maximized(ui);
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        } else if drag.drag_started_by(PointerButton::Primary) {
+            hand_over(ui.ctx(), ViewportCommand::StartDrag);
+        }
+    });
     let color = ui.visuals().weak_text_color();
     let font = FontId::proportional(look::BODY);
     let text = ui
@@ -236,13 +250,15 @@ pub(super) fn frame(ui: &mut Ui) {
     let near = |p: Pos2| !window.shrink(EDGE).contains(p);
     // Corners only reach as far inwards as the edges do: the rest belongs to the content.
     if ui.input(|i| i.pointer.latest_pos().is_some_and(near)) {
-        for (i, (direction, cursor, zone)) in edges(window).into_iter().enumerate() {
-            let id = ui.scope_id().with(("window edge", i));
-            let resp = ui.interact(zone, id, Sense::drag()).on_hover_cursor(cursor);
-            if resp.drag_started_by(PointerButton::Primary) {
-                hand_over(ui.ctx(), ViewportCommand::BeginResize(direction));
+        on_top(ui, window, |ui| {
+            for (i, (direction, cursor, zone)) in edges(window).into_iter().enumerate() {
+                let id = ui.scope_id().with(("window edge", i));
+                let resp = ui.interact(zone, id, Sense::drag()).on_hover_cursor(cursor);
+                if resp.drag_started_by(PointerButton::Primary) {
+                    hand_over(ui.ctx(), ViewportCommand::BeginResize(direction));
+                }
             }
-        }
+        });
     }
     let line = ui.visuals().window_stroke;
     ui.painter()
