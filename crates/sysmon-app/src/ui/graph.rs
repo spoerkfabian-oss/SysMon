@@ -3,10 +3,20 @@
 use std::time::Duration;
 
 use egui::epaint::Mesh;
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use egui::{
+    Color32, Painter, Pos2, Rect, Response, RichText, Shape, Stroke, StrokeKind, Tooltip, Ui, pos2,
+    vec2,
+};
 
 use super::look;
-use crate::history::{History, LENGTH, Series};
+use crate::history::{GAP, History, LENGTH, Series};
+
+/// One line of a graph.
+pub(super) struct Line {
+    pub(super) series: Series,
+    pub(super) color: Color32,
+    pub(super) name: String,
+}
 
 /// How high the graph goes.
 pub(super) enum Scale {
@@ -19,9 +29,12 @@ pub(super) enum Scale {
 /// The unbroken pieces of one line.
 type Pieces = Vec<Vec<(Duration, f64)>>;
 
+/// A value with the colour and name of its line.
+type Named<'a> = (f64, Color32, &'a str);
+
 /// Lines that are ready to be drawn.
 pub(super) struct Graph {
-    lines: Vec<(Pieces, Color32)>,
+    lines: Vec<(Pieces, Color32, String)>,
     now: Duration,
     /// The value of the upper edge.
     pub(super) top: f64,
@@ -31,21 +44,18 @@ pub(super) struct Graph {
 
 impl Graph {
     /// `now` is the right edge.
-    pub(super) fn new(
-        history: &History,
-        now: Duration,
-        lines: &[(Series, Color32)],
-        scale: &Scale,
-    ) -> Self {
-        let color = lines.first().map_or(Color32::GRAY, |(_, color)| *color);
+    pub(super) fn new(history: &History, now: Duration, lines: &[Line], scale: &Scale) -> Self {
+        let color = lines.first().map_or(Color32::GRAY, |line| line.color);
         let lines: Vec<_> = lines
             .iter()
-            .map(|(series, color)| (history.pieces(series), *color))
+            .map(|line| (history.pieces(&line.series), line.color, line.name.clone()))
             .collect();
         let top = match scale {
             Scale::Fixed(top) => *top,
             Scale::Highest(least) => {
-                let points = lines.iter().flat_map(|(pieces, _)| pieces.iter().flatten());
+                let points = lines
+                    .iter()
+                    .flat_map(|(pieces, ..)| pieces.iter().flatten());
                 points.map(|(_, value)| *value).fold(*least, f64::max)
             }
         };
@@ -70,7 +80,9 @@ impl Graph {
             let y = rect.top() + rect.height() * row as f32 / grid.1 as f32;
             painter.hline(rect.x_range(), y, thin);
         }
-        for (pieces, color) in &self.lines {
+        // Many areas over each other would only be mud.
+        let filled = self.lines.len() <= 2;
+        for (pieces, color, _) in &self.lines {
             for piece in pieces {
                 let points: Vec<_> = piece
                     .iter()
@@ -81,7 +93,9 @@ impl Graph {
                 if let [point] = points[..] {
                     painter.circle_filled(point, 1.5, *color);
                 } else {
-                    painter.add(Shape::mesh(below(&points, rect.bottom(), *color)));
+                    if filled {
+                        painter.add(Shape::mesh(below(&points, rect, *color)));
+                    }
                     painter.add(Shape::line(points, Stroke::new(1.5, *color)));
                 }
             }
@@ -89,15 +103,79 @@ impl Graph {
         let frame = Stroke::new(1.0, self.color.gamma_multiply(0.55));
         painter.rect_stroke(rect, 0.0, frame, StrokeKind::Inside);
     }
+
+    /// Shows the values under the mouse.
+    pub(super) fn explain(&self, ui: &Ui, response: &Response, label: impl Fn(f64) -> String) {
+        /// More lines would not fit on small screens.
+        const MOST: usize = 16;
+        let Some(mouse) = response.hover_pos() else {
+            return;
+        };
+        let rect = response.rect;
+        let part = (rect.right() - mouse.x) / rect.width().max(1.0);
+        let time = LENGTH.mul_f32(part.clamp(0.0, 1.0));
+        let Some((age, mut values)) = self.values(self.now.saturating_sub(time)) else {
+            return;
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        let x = place(rect, age, 0.0).x;
+        painter.vline(x, rect.y_range(), Stroke::new(1.0, Color32::from_gray(150)));
+        for (value, color, _) in &values {
+            painter.circle_filled(place(rect, age, value / self.top), 3.0, *color);
+        }
+        if values.len() > MOST {
+            values.sort_by(|a, b| b.0.total_cmp(&a.0));
+            values.truncate(MOST);
+        }
+        let mut tooltip = Tooltip::for_enabled(response);
+        // At once, because the mouse moves along the line.
+        tooltip.popup = tooltip.popup.open(true).at_pointer();
+        tooltip.show(|ui| {
+            ui.weak(match age.as_secs_f32().round() as u32 {
+                0 => "now".to_owned(),
+                1 => "1 second ago".to_owned(),
+                seconds => format!("{seconds} seconds ago"),
+            });
+            for (value, color, name) in values {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(label(value)).color(color).strong());
+                    ui.label(name);
+                });
+            }
+        });
+    }
+
+    /// How long ago the measurement next to this time was, and the values of all lines then.
+    fn values(&self, time: Duration) -> Option<(Duration, Vec<Named<'_>>)> {
+        let points = |pieces: &Pieces| -> Vec<_> { pieces.iter().flatten().copied().collect() };
+        let all = self.lines.iter().flat_map(|(pieces, ..)| points(pieces));
+        let (nearest, _) = all.min_by_key(|(at, _)| at.abs_diff(time))?;
+        // Where nothing was measured, there is nothing to tell.
+        if nearest.abs_diff(time) > GAP {
+            return None;
+        }
+        let mut values = Vec::new();
+        for (pieces, color, name) in &self.lines {
+            let mut points = points(pieces).into_iter();
+            if let Some((_, value)) = points.find(|(at, _)| *at == nearest) {
+                values.push((value, *color, name.as_str()));
+            }
+        }
+        Some((self.now.saturating_sub(nearest), values))
+    }
 }
 
-/// The area under a line.
-fn below(points: &[Pos2], bottom: f32, color: Color32) -> Mesh {
+/// The area under a line. It fades towards the bottom of the graph.
+fn below(points: &[Pos2], rect: Rect, color: Color32) -> Mesh {
     let mut mesh = Mesh::default();
-    let color = color.gamma_multiply(0.18);
+    let bottom = rect.bottom();
+    let light = |y: f32| {
+        let part = (bottom - y) / rect.height().max(1.0);
+        color.gamma_multiply(0.10 + 0.32 * part.clamp(0.0, 1.0))
+    };
     for (point, first) in points.iter().zip((0u32..).step_by(2)) {
-        mesh.colored_vertex(*point, color);
-        mesh.colored_vertex(pos2(point.x, bottom), color);
+        mesh.colored_vertex(*point, light(point.y));
+        mesh.colored_vertex(pos2(point.x, bottom), light(bottom));
         if first > 0 {
             mesh.add_triangle(first - 2, first - 1, first);
             mesh.add_triangle(first - 1, first, first + 1);
@@ -131,8 +209,9 @@ mod tests {
 
     #[test]
     fn the_area_under_a_line_has_no_holes() {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(2.0, 10.0));
         let points = [pos2(0.0, 5.0), pos2(1.0, 6.0), pos2(2.0, 7.0)];
-        let mesh = below(&points, 10.0, Color32::WHITE);
+        let mesh = below(&points, rect, Color32::WHITE);
         assert!(mesh.is_valid());
         assert_eq!((mesh.vertices.len(), mesh.indices.len()), (6, 12));
     }

@@ -47,6 +47,16 @@ pub struct Process {
     pub load: Option<f32>,
     /// Main memory in bytes that it does not share with others.
     pub memory: Option<u64>,
+    /// Bytes that were moved to the swap space.
+    pub swap: Option<u64>,
+    /// Bytes per second read from and written to disks. Only known for the user's own.
+    pub disk: Option<f64>,
+    /// Share of a graphics card in percent. Only known for the user's own, and not for NVIDIA.
+    pub gpu: Option<f32>,
+    /// Graphics memory in bytes, known like `gpu`.
+    pub gpu_memory: Option<u64>,
+    /// The desktop's name for the app that it was started for, for example `org.gnome.Nautilus`.
+    pub app: Option<String>,
     /// Whether it belongs to the user who runs SysMon.
     pub own: bool,
     /// Whether the name is only that of a runner like `python3` or `bash`. Then another process with
@@ -54,10 +64,21 @@ pub struct Process {
     pub runner: bool,
 }
 
+/// What a process has used since its start.
+#[derive(Clone, Copy)]
+struct Counters {
+    /// Processor time in clock ticks.
+    ticks: u64,
+    /// Bytes read from and written to disks.
+    disk: Option<u64>,
+}
+
 /// Reads processes and remembers how much processor time each one had used.
 #[derive(Default)]
 pub(crate) struct Processes {
-    before: Option<(Duration, HashMap<ProcessId, u64>)>,
+    before: Option<(Duration, HashMap<ProcessId, Counters>)>,
+    /// Does not change while a process runs.
+    apps: HashMap<ProcessId, Option<String>>,
 }
 
 impl Processes {
@@ -76,6 +97,10 @@ impl Processes {
             let ticks = rustix::param::clock_ticks_per_second() as f64;
             Some(seconds * ticks * cores as f64).filter(|possible| *possible > 0.0)
         });
+        let seconds = self.before.as_ref().and_then(|(time, _)| {
+            let seconds = now.checked_sub(*time)?.as_secs_f64();
+            Some(seconds).filter(|seconds| *seconds > 0.0)
+        });
         let mut times = HashMap::new();
         let mut processes = Vec::new();
         for folder in entries(proc) {
@@ -91,20 +116,27 @@ impl Processes {
             }
             let started = stat.started;
             let id = ProcessId { pid, started };
+            let read = |file: &str| fs::read(folder.join(file)).ok();
+            let text = |file: &str| Some(String::from_utf8_lossy(&read(file)?).into_owned());
+            let ticks = stat.ticks;
+            let disk = text("io").and_then(|text| parse::process_io(&text));
+            let before = self.before.as_ref().and_then(|(_, all)| all.get(&id));
             let load = || {
-                let before = self.before.as_ref()?.1.get(&id)?;
-                let used = stat.ticks.checked_sub(*before)? as f64;
+                let used = stat.ticks.checked_sub(before?.ticks)? as f64;
                 Some((used / possible? * 100.0).min(100.0) as f32)
             };
             let load = load();
-            times.insert(id, stat.ticks);
-            let pages = fs::read_to_string(folder.join("statm")).ok();
+            let moved = || Some(disk?.checked_sub(before?.disk?)? as f64 / seconds?);
+            let moved = moved();
+            times.insert(id, Counters { ticks, disk });
+            let app = self.apps.entry(id).or_insert_with(|| {
+                let group = text("cgroup")?;
+                parse::cgroup_app(&group)
+            });
+            let pages = text("statm");
             let program = fs::read_link(folder.join("exe")).ok();
             let program = program.map(|path| file_name(&path));
-            let script = || {
-                let command = fs::read(folder.join("cmdline")).ok()?;
-                parse::script(&String::from_utf8_lossy(&command))
-            };
+            let script = || parse::script(&text("cmdline")?);
             let (name, runner) = name(&stat.name, program.as_deref(), script);
             processes.push(Process {
                 id,
@@ -112,9 +144,15 @@ impl Processes {
                 runner,
                 load,
                 memory: pages.and_then(|text| Some(parse::statm(&text)? * page)),
+                swap: text("status").and_then(|text| parse::process_swap(&text)),
+                disk: moved,
+                gpu: None,
+                gpu_memory: None,
+                app: app.clone(),
                 own: fs::metadata(&folder).is_ok_and(|folder| folder.uid() == user),
             });
         }
+        self.apps.retain(|id, _| times.contains_key(id));
         self.before = Some((now, times));
         processes
     }
@@ -202,6 +240,27 @@ mod tests {
         write(dir.path(), 7, "a) b", 4194304, 100 + second, 50);
         let next = processes.read(dir.path(), Duration::from_secs(2), 4);
         assert_eq!(next[0].load, Some(25.0));
+    }
+
+    #[test]
+    fn swap_disk_and_app_of_a_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut processes = Processes::default();
+        write(dir.path(), 7, "a", 0, 0, 1);
+        write(dir.path(), 8, "b", 0, 0, 1);
+        let file = |name: &str, text: &str| fs::write(dir.path().join("7").join(name), text);
+        file("status", "Name:\ta\nVmSwap:\t     12 kB\n").unwrap();
+        file("cgroup", "0::/app.slice/app-gnome-org.a-7.scope\n").unwrap();
+        let io = "rchar: 9\nread_bytes: 4096\nwrite_bytes: 0\ncancelled_write_bytes: 0\n";
+        file("io", io).unwrap();
+        let first = processes.read(dir.path(), Duration::from_secs(1), 1);
+        assert_eq!((first[0].swap, first[0].disk), (Some(12 << 10), None));
+        assert_eq!(first[0].app.as_deref(), Some("org.a"));
+        file("io", &io.replace("write_bytes: 0", "write_bytes: 8192")).unwrap();
+        let second = processes.read(dir.path(), Duration::from_secs(3), 1);
+        assert_eq!(second[0].disk, Some(4096.0));
+        let other = (second[1].swap, second[1].disk, &second[1].app);
+        assert_eq!(other, (None, None, &None), "not told, so not 0");
     }
 
     #[test]

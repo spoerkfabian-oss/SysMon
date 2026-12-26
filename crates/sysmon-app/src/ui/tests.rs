@@ -239,10 +239,12 @@ fn the_hardware_tab_shows_values_and_a_dash_for_missing_ones() {
             available: 6 << 30,
             swap_total: 0,
             swap_free: 0,
+            ..Memory::default()
         }),
         gpus: vec![gpu],
         ..Snapshot::default()
     }));
+    program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     for part in ["Test CPU", "42%", "Core 3", "–  3.70 GHz"] {
         assert!(shows(&program, part), "{part}: {:?}", program.texts());
@@ -487,7 +489,7 @@ fn a_hint_opens_its_folder() {
 /// A computer with everything, `second` seconds after the start.
 fn busy_computer(second: u32) -> Snapshot {
     use std::time::Duration;
-    use sysmon_sensors::{Disk, Network};
+    use sysmon_sensors::{Disk, MemoryModules, Network};
     let wave = (f64::from(second) / 6.0).sin() * 0.5 + 0.5;
     let percent = (wave * 90.0) as f32;
     Snapshot {
@@ -498,7 +500,7 @@ fn busy_computer(second: u32) -> Snapshot {
             cores: (0..12)
                 .map(|number| Core {
                     number,
-                    load: Some(percent),
+                    load: Some((percent + number as f32 * 7.0) % 100.0),
                     mhz: Some(800.0 + percent * 40.0),
                 })
                 .collect(),
@@ -507,14 +509,26 @@ fn busy_computer(second: u32) -> Snapshot {
             total: 16 << 30,
             available: (10 << 30) - (u64::from(second) << 26),
             swap_total: 2 << 30,
-            swap_free: 2 << 30,
+            swap_free: 1 << 30,
+            free: Some(1 << 30),
+            cached: Some(5 << 30),
+            committed: Some(39 << 30),
         }),
+        memory_modules: Some(std::sync::Arc::new(MemoryModules {
+            kind: Some("DDR4".into()),
+            form: Some("SODIMM".into()),
+            speed: Some(2667),
+            used: 2,
+            slots: Some(2),
+        })),
         disks: vec![Disk {
             name: "nvme0n1".into(),
             model: None,
             read: Some(wave * 3e8),
             written: Some((1.0 - wave) * 1e8),
             busy: Some(percent),
+            total_read: Some(121 << 30),
+            total_written: Some(443 << 30),
         }],
         networks: vec![Network {
             name: "enp5s0".into(),
@@ -522,12 +536,15 @@ fn busy_computer(second: u32) -> Snapshot {
             // Pulled out for a while.
             received: (!(20..30).contains(&second)).then_some(wave * 1e7),
             sent: Some(2e5),
+            total_received: Some(173 << 30),
+            total_sent: Some(4 << 30),
         }],
         gpus: vec![Gpu {
             id: GpuId::parse("0000:03:00.0").unwrap(),
             maker: GpuMaker::Amd,
             name: Some("Radeon RX 6800".into()),
             load: Some(percent),
+            video: Some(percent / 3.0),
             memory_used: Some(3 << 30),
             memory_total: Some(16 << 30),
             temperature: Some(40.0 + percent / 2.0),
@@ -591,7 +608,69 @@ fn graphs_show_their_highest_value_and_the_network() {
     }));
     program.wait();
     assert!(program.button("Battery (BAT0)").is_none());
-    assert!(shows(&program, "Logical processors"));
+    assert!(program.button("CPU").is_some());
+}
+
+#[test]
+fn the_overview_shows_all_parts_with_their_totals() {
+    let mut program = program();
+    click(&mut program, "Hardware");
+    program.app.act(Action::Sample(busy_computer(3)));
+    program.wait();
+    for part in [
+        "Core 11  ",
+        "Swap  1.0 GB of 2.0 GB (50%)",
+        "Send  195.3 KB/s, 4.0 GB in total",
+        "121.0 GB in total",
+        "nvme0n1 ",
+    ] {
+        assert!(shows(&program, part), "{part}: {:?}", program.texts());
+    }
+}
+
+#[test]
+fn graphs_use_the_whole_window_and_have_numbers_beside_them() {
+    let mut program = Headless::new(vec2(1280.0, 900.0), 1.0);
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.app.act(Action::Sample(busy_computer(3)));
+    for (page, lowest) in [(Page::Overview, "Read  "), (Page::Memory, "Free  1.0 GB")] {
+        program.app.act(Action::SelectPage(page));
+        program.wait();
+        let texts = program.texts();
+        let lowest = texts.iter().find(|text| text.starts_with(lowest)).unwrap();
+        let place = program.text(lowest).unwrap();
+        assert!((860.0..895.0).contains(&place.y), "{lowest}: {place:?}");
+    }
+    assert!(program.text("In use").unwrap().x > 1060.0);
+    // The mouse on the last measurement.
+    program.input([Event::PointerMoved(egui::pos2(1050.0, 300.0))]);
+    assert!(shows(&program, "now") && shows(&program, "Memory"));
+}
+
+#[test]
+fn the_load_of_intel_is_explained() {
+    let mut program = program();
+    click(&mut program, "Hardware");
+    let gpu = |load| Gpu {
+        maker: GpuMaker::Intel,
+        load,
+        mhz: Some(350.0),
+        ..Gpu::default()
+    };
+    let page = Page::Gpu(GpuId::default());
+    program.app.act(Action::SelectPage(page));
+    for (load, hint) in [
+        (None, "only to administrators"),
+        (Some(7.0), "Added up from your own programs"),
+    ] {
+        program.app.act(Action::Sample(Snapshot {
+            gpus: vec![gpu(load)],
+            ..Snapshot::default()
+        }));
+        program.wait();
+        assert!(shows(&program, hint), "{:?}", program.texts());
+        assert_eq!(shows(&program, "Utilization"), load.is_some());
+    }
 }
 
 /// `GRAPHS=folder cargo test --release -p sysmon-app -- --ignored --nocapture graph_picture`
@@ -619,6 +698,8 @@ fn graph_picture() {
     let folder = std::path::PathBuf::from(folder);
     for (page, file) in [
         ("CPU", "cpu.png"),
+        ("Overview", "overview.png"),
+        ("Memory", "memory.png"),
         ("Disk (nvme0n1)", "disk.png"),
         ("Ethernet (enp5s0)", "net.png"),
         ("GPU", "gpu.png"),
@@ -669,10 +750,13 @@ fn a_small_window_shows_all_values_and_no_empty_graphs() {
     let mut program = Headless::new(vec2(640.0, 400.0), 1.0);
     program.app.act(Action::SelectTab(Tab::Hardware));
     program.app.act(Action::Sample(busy_computer(1)));
+    program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     let last = program.text("Logical processors").unwrap();
     let first = program.text("Speed").unwrap();
+    let graph = program.text("Core 0").unwrap();
     assert!(last.x < 580.0 && last.y > first.y, "{last:?} {first:?}");
+    assert!(graph.y > last.y, "the numbers are above the graphs");
     assert!(
         !shows(&program, "100 °C"),
         "this computer tells no temperature"
@@ -686,6 +770,7 @@ fn sensors_are_sorted_by_device() {
     program.app.act(Action::SelectTab(Tab::Hardware));
     let sample = laptop(&sys).sample(Duration::ZERO);
     program.app.act(Action::Sample(sample));
+    program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     // The page of the CPU has only its own sensors.
     assert!(shows(&program, "Package id 0") && !shows(&program, "Composite"));
@@ -773,6 +858,7 @@ fn a_hot_processor_is_named_once() {
     program
         .app
         .act(Action::Sample(reader.sample(std::time::Duration::ZERO)));
+    program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     assert!(program.texts().contains(&"Hot: CPU (97 °C)"));
     assert!(shows(&program, "power of the CPU"));
@@ -899,6 +985,11 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
         memory: Some(3 << 20),
         own,
         runner: false,
+        swap: None,
+        disk: None,
+        gpu: None,
+        gpu_memory: None,
+        app: None,
     };
     let processes = vec![
         process("web", 901, 4.0, true),

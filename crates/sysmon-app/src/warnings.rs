@@ -246,6 +246,7 @@ mod tests {
                 available: 10,
                 swap_total: 0,
                 swap_free: 0,
+                ..Memory::default()
             }),
             gpus: vec![Gpu {
                 maker: GpuMaker::Nvidia,
@@ -299,6 +300,7 @@ mod tests {
                 available: 11,
                 swap_total: 0,
                 swap_free: 0,
+                ..Memory::default()
             }),
             ..Snapshot::default()
         };

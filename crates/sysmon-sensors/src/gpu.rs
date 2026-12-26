@@ -209,6 +209,7 @@ mod tests {
             Reader::new(Roots {
                 proc: self.0.path().join("proc"),
                 sys: self.0.path().join("sys"),
+                run: self.0.path().join("run"),
                 pci_ids: self.0.path().join("pci.ids"),
             })
         }
@@ -275,6 +276,29 @@ mod tests {
         fake.write("hwmon/hwmon4/energy2_input", "115000000\n");
         let fifth = reader.sample(Duration::from_secs(3605)).gpus[0].power;
         assert_eq!(fifth, None);
+    }
+
+    #[test]
+    fn the_load_of_intel_comes_from_the_programs() {
+        let fake = Fake::new("0x8086\n");
+        let process = fake.0.path().join("proc/7");
+        for folder in ["fd", "fdinfo"] {
+            fs::create_dir_all(process.join(folder)).unwrap();
+        }
+        symlink("/dev/dri/renderD128", process.join("fd/3")).unwrap();
+        let mut reader = fake.reader();
+        reader.watch_graphics();
+        let mut load = |second: u64, used: u64| {
+            let text = format!(
+                "drm-client-id:\t1\ndrm-pdev:\t0000:03:00.0\ndrm-engine-render:\t{used} ns\n"
+            );
+            fs::write(process.join("fdinfo/3"), text).unwrap();
+            reader.sample(Duration::from_secs(second)).gpus[0].load
+        };
+        assert_eq!(load(1, 0), None);
+        assert_eq!(load(2, 250_000_000), Some(25.0));
+        assert_eq!(load(3602, 260_000_000), None, "after standby");
+        assert_eq!(load(3603, 260_000_000), Some(0.0));
     }
 
     #[test]

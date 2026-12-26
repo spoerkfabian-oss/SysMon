@@ -278,6 +278,11 @@ mod tests {
             memory: Some(memory),
             own,
             runner: false,
+            swap: None,
+            disk: None,
+            gpu: None,
+            gpu_memory: None,
+            app: None,
         }
     }
 

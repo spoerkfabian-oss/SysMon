@@ -4,6 +4,7 @@ mod disk;
 mod graph;
 mod hardware;
 mod look;
+mod pages;
 mod processes;
 mod recording;
 mod sensors;

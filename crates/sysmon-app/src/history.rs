@@ -8,7 +8,7 @@ use sysmon_sensors::{Cpu, GpuId, Sensor, SensorKind, Snapshot};
 /// How far the graphs go back.
 pub(crate) const LENGTH: Duration = Duration::from_secs(60);
 /// Between two points further apart, nothing was measured.
-const GAP: Duration = Duration::from_secs(3);
+pub(crate) const GAP: Duration = Duration::from_secs(3);
 
 /// One line in a graph. Disks, networks and batteries by their names.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -23,6 +23,8 @@ pub(crate) enum Series {
     Core(u32),
     /// Percent.
     Memory,
+    /// Percent.
+    Swap,
     /// Percent of the time.
     DiskBusy(String),
     /// Bytes per second, as the next three.
@@ -30,8 +32,17 @@ pub(crate) enum Series {
     DiskWrite(String),
     NetIn(String),
     NetOut(String),
+    /// All disks together, bytes per second, as the next three.
+    AllRead,
+    AllWritten,
+    AllReceived,
+    AllSent,
     /// Percent.
     GpuLoad(GpuId),
+    /// Percent, only the units for video.
+    GpuVideo(GpuId),
+    /// Bytes.
+    GpuMemory(GpuId),
     /// MHz.
     GpuClock(GpuId),
     /// Degrees Celsius.
@@ -54,9 +65,25 @@ fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
     for core in &cpu.cores {
         values.push((Series::Core(core.number), core.load.map(f64::from)));
     }
-    let memory = snapshot.memory.filter(|memory| memory.total > 0);
-    let memory = memory.map(|memory| memory.used() as f64 / memory.total as f64 * 100.0);
-    values.push((Series::Memory, memory));
+    let part = |used: u64, total: u64| (total > 0).then(|| used as f64 / total as f64 * 100.0);
+    let memory = snapshot.memory.unwrap_or_default();
+    values.push((Series::Memory, part(memory.used(), memory.total)));
+    values.push((Series::Swap, part(memory.swap_used(), memory.swap_total)));
+    values.extend([
+        (Series::AllRead, sum(snapshot.disks.iter().map(|d| d.read))),
+        (
+            Series::AllWritten,
+            sum(snapshot.disks.iter().map(|d| d.written)),
+        ),
+        (
+            Series::AllReceived,
+            sum(snapshot.networks.iter().map(|n| n.received)),
+        ),
+        (
+            Series::AllSent,
+            sum(snapshot.networks.iter().map(|n| n.sent)),
+        ),
+    ]);
     for disk in &snapshot.disks {
         let name = || disk.name.clone();
         values.push((Series::DiskBusy(name()), disk.busy.map(f64::from)));
@@ -69,6 +96,9 @@ fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
     }
     for gpu in &snapshot.gpus {
         values.push((Series::GpuLoad(gpu.id), gpu.load.map(f64::from)));
+        values.push((Series::GpuVideo(gpu.id), gpu.video.map(f64::from)));
+        let memory = gpu.memory_used.map(|bytes| bytes as f64);
+        values.push((Series::GpuMemory(gpu.id), memory));
         values.push((Series::GpuClock(gpu.id), gpu.mhz.map(f64::from)));
         let temperature = gpu.temperature.map(f64::from);
         values.push((Series::GpuTemperature(gpu.id), temperature));
@@ -79,6 +109,13 @@ fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
         values.push((Series::BatteryPower(name()), battery.power));
     }
     values
+}
+
+/// Adds up what is known. `None` if nothing is.
+pub(crate) fn sum<T: std::ops::Add<Output = T>>(
+    values: impl Iterator<Item = Option<T>>,
+) -> Option<T> {
+    values.flatten().reduce(|a, b| a + b)
 }
 
 /// The average of all cores in MHz.
@@ -244,10 +281,8 @@ mod tests {
     fn every_disk_has_its_own_line_until_it_is_forgotten() {
         let disk = |name: &str, read| Disk {
             name: name.into(),
-            model: None,
             read,
-            written: None,
-            busy: None,
+            ..Disk::default()
         };
         let sample = |time, disks| Snapshot {
             time: Duration::from_secs(time),
@@ -267,6 +302,6 @@ mod tests {
         for time in 2..70 {
             history.add(&sample(time, vec![disk("sda", Some(6.0))]));
         }
-        assert_eq!(history.0.len(), 1, "no memory for disks that are long gone");
+        assert_eq!(history.0.len(), 2, "no memory for disks that are long gone");
     }
 }

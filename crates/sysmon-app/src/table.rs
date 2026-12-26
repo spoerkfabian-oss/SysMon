@@ -422,6 +422,7 @@ pub(crate) mod tests {
                 available: 1 << 20,
                 swap_total: 0,
                 swap_free: 0,
+                ..Memory::default()
             }),
             disks: vec![Disk {
                 name: "sda".into(),
@@ -429,6 +430,7 @@ pub(crate) mod tests {
                 read: Some(MB * 2.5),
                 written: None,
                 busy: Some(7.0),
+                ..Disk::default()
             }],
             ..Snapshot::default()
         };

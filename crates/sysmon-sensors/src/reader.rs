@@ -3,13 +3,18 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::clients::Clients;
 use crate::gpu::Gpus;
 use crate::parse::{self, CpuTime, DiskCounters, NetCounters};
 use crate::power::{Access, Sparing};
 use crate::process::Processes;
-use crate::snapshot::{Battery, Core, Cpu, Disk, Network, Sensor, SensorId, SensorKind, Snapshot};
+use crate::snapshot::{
+    Battery, Core, Cpu, Disk, GpuMaker, MemoryModules, Network, Sensor, SensorId, SensorKind,
+    Snapshot,
+};
 
 /// Where the system files are. Tests use their own folders.
 #[derive(Debug, Clone)]
@@ -18,6 +23,8 @@ pub struct Roots {
     pub proc: PathBuf,
     /// Normally `/sys`.
     pub sys: PathBuf,
+    /// Normally `/run`.
+    pub run: PathBuf,
     /// The list with the names of all products, normally `/usr/share/misc/pci.ids`.
     pub pci_ids: PathBuf,
 }
@@ -27,6 +34,7 @@ impl Default for Roots {
         Self {
             proc: "/proc".into(),
             sys: "/sys".into(),
+            run: "/run".into(),
             pci_ids: "/usr/share/misc/pci.ids".into(),
         }
     }
@@ -59,12 +67,21 @@ pub struct Reader {
     gpus: Gpus,
     /// Only while somebody looks at them, because it takes the longest.
     processes: Option<Processes>,
+    /// Only for a window, for the same reason.
+    clients: Option<Clients>,
+    /// Nobody changes it while the computer runs.
+    memory_modules: Option<Arc<MemoryModules>>,
 }
 
 impl Reader {
     /// Prepares to read from these folders.
     pub fn new(roots: Roots) -> Self {
+        let notes = fs::read_to_string(roots.run.join("udev/data/+dmi:id"));
         Self {
+            memory_modules: notes
+                .ok()
+                .and_then(|text| Some(Arc::new(parse::memory_modules(&text)?))),
+            clients: None,
             roots,
             before: None,
             sparing: Sparing::default(),
@@ -81,6 +98,11 @@ impl Reader {
         } else if self.processes.is_none() {
             self.processes = Some(Processes::default());
         }
+    }
+
+    /// From now on, the samples say what the user's programs use of the graphics cards.
+    pub fn watch_graphics(&mut self) {
+        self.clients.get_or_insert_default();
     }
 
     /// Reads everything. `now` is the time since any fixed moment. Loads and speeds are the
@@ -103,13 +125,17 @@ impl Reader {
             if let Some(processes) = &mut self.processes {
                 processes.forget();
             }
+            if let Some(clients) = &mut self.clients {
+                clients.forget();
+            }
         }
         self.sparing.start(now);
         let sensors = self.sensors();
-        let snapshot = Snapshot {
+        let mut snapshot = Snapshot {
             time: now,
             cpu: self.cpu(&after),
             memory: parse::meminfo(&self.proc("meminfo")),
+            memory_modules: self.memory_modules.clone(),
             disks: self.disks(&after),
             networks: self.networks(&after),
             gpus: self
@@ -122,6 +148,23 @@ impl Reader {
             }),
         };
         self.before = Some(after);
+        if let Some(clients) = &mut self.clients {
+            let uses = clients.read(&self.roots.proc, now);
+            for gpu in snapshot.gpus.iter_mut().filter(|gpu| !gpu.asleep) {
+                let used = uses.cards.get(&gpu.id).copied().unwrap_or_default();
+                gpu.video = used.video;
+                if gpu.maker == GpuMaker::Intel {
+                    gpu.load = used.load;
+                    gpu.memory_used = used.memory;
+                }
+            }
+            for process in &mut snapshot.processes {
+                if let Some(used) = uses.processes.get(&process.id.pid) {
+                    process.gpu = used.load;
+                    process.gpu_memory = used.memory;
+                }
+            }
+        }
         snapshot
     }
 
@@ -186,6 +229,8 @@ impl Reader {
                 wireless: folder.join("wireless").exists() || folder.join("phy80211").exists(),
                 received: rate(|network| network.received),
                 sent: rate(|network| network.sent),
+                total_received: now.map(|network| network.received),
+                total_sent: now.map(|network| network.sent),
                 name,
             });
         }
@@ -212,6 +257,8 @@ impl Reader {
                 read: rate(|disk| disk.read),
                 written: rate(|disk| disk.written),
                 // Milliseconds per second are a tenth of a percent.
+                total_read: now.map(|disk| disk.read),
+                total_written: now.map(|disk| disk.written),
                 busy: rate(|disk| disk.busy_ms).map(|ms| (ms / 10.0).min(100.0) as f32),
                 name,
             });
@@ -481,6 +528,7 @@ mod tests {
             Reader::new(Roots {
                 proc: self.0.path().join("proc"),
                 sys: self.0.path().join("sys"),
+                run: self.0.path().join("run"),
                 pci_ids: self.0.path().join("pci.ids"),
             })
         }

@@ -1,6 +1,6 @@
 //! Turns the text of system files into numbers. No function here reads a file.
 
-use crate::snapshot::{Gpu, GpuId, GpuMaker, Memory};
+use crate::snapshot::{Gpu, GpuId, GpuMaker, Memory, MemoryModules};
 
 /// The kernel counts disk sectors of this size, whatever the disk uses.
 const SECTOR: u64 = 512;
@@ -77,6 +77,13 @@ pub fn meminfo(text: &str) -> Option<Memory> {
         total: bytes("MemTotal")?,
         // Systems before Linux 3.14 do not have MemAvailable.
         available: bytes("MemAvailable").or_else(|| bytes("MemFree"))?,
+        free: bytes("MemFree"),
+        cached: bytes("Cached").and_then(|files| {
+            // The kernel's own copies count as well, shared memory of programs does not.
+            let all = files.checked_add(bytes("SReclaimable").unwrap_or(0))?;
+            Some(all.saturating_sub(bytes("Shmem").unwrap_or(0)))
+        }),
+        committed: bytes("Committed_AS"),
         swap_total: bytes("SwapTotal").unwrap_or(0),
         swap_free: bytes("SwapFree").unwrap_or(0),
     })
@@ -279,6 +286,197 @@ pub fn script(command: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// Reads `/proc/<number>/io`: bytes read from and written to disks.
+pub fn process_io(text: &str) -> Option<u64> {
+    let value = |name: &str| {
+        let line = text.lines().find_map(|line| line.strip_prefix(name))?;
+        line.trim().parse::<u64>().ok()
+    };
+    value("read_bytes:")?.checked_add(value("write_bytes:")?)
+}
+
+/// Reads `/proc/<number>/status`: bytes in the swap space.
+pub fn process_swap(text: &str) -> Option<u64> {
+    let line = text.lines().find_map(|line| line.strip_prefix("VmSwap:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kib.checked_mul(1024)
+}
+
+/// The app that a process was started for, from `/proc/<number>/cgroup`. Desktops give every app
+/// its own group, whose name contains the name of its `.desktop` file.
+pub fn cgroup_app(text: &str) -> Option<String> {
+    let path = text.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let units = path.rsplit('/').filter_map(|unit| {
+        let scope = unit.strip_suffix(".scope").map(|name| (name, true));
+        scope.or_else(|| Some((unit.strip_suffix(".service")?, false)))
+    });
+    // The innermost one. Tabs of a terminal have their own inside that of the terminal.
+    let (name, scope) = units.into_iter().next()?;
+    if let Some(snap) = name.strip_prefix("snap.").filter(|_| scope) {
+        // `snap.firefox.firefox-` and an UUID.
+        let end = snap.len().checked_sub(37)?;
+        let (snap, app) = snap.get(..end)?.split_once('.')?;
+        return Some(format!("{snap}_{app}"));
+    }
+    let name = match scope {
+        true => name,
+        false => name.split_once('@').map_or(name, |(name, _)| name),
+    };
+    // Dashes inside the parts are written as `\x2d`.
+    let mut parts: Vec<_> = name.split('-').collect();
+    match (parts.first(), scope) {
+        (Some(&"app"), true) => {
+            // A number at the end.
+            parts.pop();
+        }
+        (Some(&"app"), false) => {}
+        // `dbus-:1.2-org.gnome.Nautilus`
+        (Some(&"dbus"), false) if parts.len() == 3 => {}
+        _ => return None,
+    }
+    let app = parts.get(1..)?.last()?;
+    unescape(app).filter(|app| !app.is_empty())
+}
+
+/// Undoes the way in which systemd writes unusual letters: `\x2d` is a dash.
+fn unescape(text: &str) -> Option<String> {
+    let mut parts = text.split("\\x");
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        bytes.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+        bytes.extend_from_slice(part.get(2..)?.as_bytes());
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// One unit of a graphics card, for example for 3D or for video, and how a program used it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuEngine {
+    /// The driver's name for it.
+    pub name: String,
+    /// Nanoseconds of work, or clock ticks if `total` is known.
+    pub busy: u64,
+    /// All clock ticks so far.
+    pub total: Option<u64>,
+    /// How many units of this kind there are.
+    pub count: u32,
+}
+
+/// A program's connection to a graphics card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuClient {
+    /// Which card.
+    pub card: GpuId,
+    /// Names the connection.
+    pub number: u64,
+    /// What it used so far.
+    pub engines: Vec<GpuEngine>,
+    /// Graphics memory in bytes.
+    pub memory: Option<u64>,
+}
+
+/// Reads `/proc/<number>/fdinfo/<file>` of a graphics device.
+pub fn gpu_client(text: &str) -> Option<GpuClient> {
+    let mut fields = Vec::new();
+    for line in text.lines() {
+        if let Some((name, value)) = line.split_once(':')
+            && let Some(name) = name.strip_prefix("drm-")
+        {
+            fields.push((name, value.trim()));
+        }
+    }
+    let field = |wanted: &str| {
+        let mut fields = fields.iter();
+        fields.find_map(|(name, value)| (*name == wanted).then_some(*value))
+    };
+    let number = |value: &str| value.split(' ').next()?.parse::<u64>().ok();
+    let mut engines = Vec::new();
+    for (name, value) in &fields {
+        let nanoseconds = name.strip_prefix("engine-");
+        let nanoseconds = nanoseconds.filter(|name| !name.starts_with("capacity-"));
+        let (name, total) = match (nanoseconds, name.strip_prefix("cycles-")) {
+            (Some(name), _) => (name, None),
+            // Without all ticks, they say nothing.
+            (_, Some(name)) => match field(&format!("total-cycles-{name}")).and_then(number) {
+                Some(total) => (name, Some(total)),
+                None => continue,
+            },
+            _ => continue,
+        };
+        let Some(busy) = number(value) else {
+            continue;
+        };
+        let count = field(&format!("engine-capacity-{name}")).and_then(number);
+        let count = count
+            .and_then(|count| u32::try_from(count).ok())
+            .unwrap_or(1);
+        engines.push(GpuEngine {
+            name: name.to_owned(),
+            busy,
+            total,
+            count: count.max(1),
+        });
+    }
+    let sum = |start: &str| {
+        let sizes = fields.iter().filter(|(name, _)| name.starts_with(start));
+        let sizes = sizes.filter_map(|(_, value)| size(value));
+        sizes.reduce(u64::saturating_add)
+    };
+    Some(GpuClient {
+        card: GpuId::parse(field("pdev")?)?,
+        number: field("client-id").and_then(number)?,
+        engines,
+        // Older drivers know only the second one.
+        memory: sum("resident-").or_else(|| sum("memory-")),
+    })
+}
+
+/// A number of bytes like `12 KiB`.
+fn size(text: &str) -> Option<u64> {
+    let (number, unit) = text.split_once(' ').unwrap_or((text, ""));
+    let factor = match unit.trim() {
+        "" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        _ => return None,
+    };
+    number.parse::<u64>().ok()?.checked_mul(factor)
+}
+
+/// The memory that is plugged in, from what the system's device manager has noted about the
+/// computer. The firmware's own table is only for administrators.
+pub fn memory_modules(text: &str) -> Option<MemoryModules> {
+    let field = |name: &str| {
+        let mut lines = text.lines();
+        lines.find_map(|line| {
+            line.strip_prefix("E:")?
+                .strip_prefix(name)?
+                .strip_prefix('=')
+        })
+    };
+    let slots = field("MEMORY_ARRAY_NUM_DEVICES").and_then(|n| n.parse::<u32>().ok());
+    let of = |place: u32, what: &str| field(&format!("MEMORY_DEVICE_{place}_{what}"));
+    const MOST: u32 = 64;
+    let filled = |place: &u32| {
+        let size = of(*place, "SIZE").and_then(|size| size.parse::<u64>().ok());
+        size.is_some_and(|size| size > 0)
+    };
+    let filled: Vec<_> = (0..slots.unwrap_or(MOST).min(MOST))
+        .filter(filled)
+        .collect();
+    let first = *filled.first()?;
+    let text = |what| of(first, what).filter(|value| *value != "Unknown");
+    let speed = of(first, "CONFIGURED_SPEED_MTS").or_else(|| of(first, "SPEED_MTS"));
+    Some(MemoryModules {
+        kind: text("TYPE").map(str::to_owned),
+        form: text("FORM_FACTOR").map(str::to_owned),
+        speed: speed.and_then(|speed| speed.parse().ok()),
+        used: filled.len() as u32,
+        slots,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +528,109 @@ Hugepagesize:       2048 kB
         assert_eq!(meminfo("MemFree: 1 kB"), None);
         let old = meminfo("MemTotal: 10 kB\nMemFree: 4 kB").unwrap();
         assert_eq!((old.used(), old.swap_total), (6 * 1024, 0));
+    }
+
+    #[test]
+    fn the_parts_of_the_memory() {
+        let text = "MemTotal: 100 kB\nMemFree: 10 kB\nMemAvailable: 40 kB\nCached: 30 kB\n\
+                    SwapCached: 9 kB\nShmem: 5 kB\nSReclaimable: 7 kB\nCommitted_AS: 250 kB\n";
+        let memory = meminfo(text).unwrap();
+        assert_eq!(memory.free, Some(10 << 10));
+        assert_eq!(memory.cached, Some(32 << 10));
+        assert_eq!(memory.committed, Some(250 << 10));
+        assert_eq!(
+            meminfo("MemTotal: 1 kB\nMemFree: 1 kB").unwrap().cached,
+            None
+        );
+    }
+
+    #[test]
+    fn the_app_of_a_process() {
+        let user = "0::/user.slice/user-1000.slice/user@1000.service";
+        let app = |unit: &str| cgroup_app(&format!("1:x:/\n{user}/app.slice/{unit}\n"));
+        for (unit, expected) in [
+            ("app-gnome-google\\x2dchrome-4242.scope", "google-chrome"),
+            (
+                "app-flatpak-com.rtosta.zapzap-99.scope",
+                "com.rtosta.zapzap",
+            ),
+            ("app-org.kde.kate-1f2e.scope", "org.kde.kate"),
+            ("app-firefox@4f1c2d.service", "firefox"),
+            (
+                "dbus-:1.2-org.gnome.Nautilus@0.service",
+                "org.gnome.Nautilus",
+            ),
+            (
+                "snap.firefox.firefox-0a1b2c3d-1111-2222-3333-444455556666.scope",
+                "firefox_firefox",
+            ),
+        ] {
+            assert_eq!(app(unit).as_deref(), Some(expected), "{unit}");
+        }
+        for unit in [
+            // A tab of the terminal.
+            "app-org.gnome.Terminal.slice/vte-spawn-0a1b.scope",
+            "gvfs-daemon.service",
+            "app-gnome-bad\\x2-1.scope",
+            "snap.x.scope",
+            "",
+        ] {
+            assert_eq!(app(unit), None, "{unit}");
+        }
+        assert_eq!(cgroup_app("0::/system.slice/cups.service"), None);
+    }
+
+    #[test]
+    fn graphics_use_of_different_drivers() {
+        // Written after the documentation of the kernel.
+        let i915 = "pos:\t0\nflags:\t02100002\ndrm-driver:\ti915\ndrm-client-id:\t7\n\
+                    drm-pdev:\t0000:00:02.0\ndrm-total-system0:\t9000 KiB\n\
+                    drm-resident-system0:\t2 MiB\ndrm-resident-stolen-system0:\t0\n\
+                    drm-engine-render:\t25662044495 ns\ndrm-engine-video:\t5 ns\n\
+                    drm-engine-capacity-video:\t2\n";
+        let client = gpu_client(i915).unwrap();
+        assert_eq!(client.card, GpuId::parse("0000:00:02.0").unwrap());
+        assert_eq!((client.number, client.memory), (7, Some(2 << 20)));
+        let engine = |name: &str, busy, total, count| GpuEngine {
+            name: name.into(),
+            busy,
+            total,
+            count,
+        };
+        let expected = [
+            engine("render", 25_662_044_495, None, 1),
+            engine("video", 5, None, 2),
+        ];
+        assert_eq!(client.engines, expected);
+        let xe = "drm-driver:\txe\ndrm-client-id:\t3\ndrm-pdev:\t0000:03:00.0\n\
+                  drm-cycles-rcs:\t28257900\ndrm-total-cycles-rcs:\t7655183225\n\
+                  drm-cycles-ccs:\t1\n";
+        let client = gpu_client(xe).unwrap();
+        assert_eq!(client.memory, None);
+        let expected = [engine("rcs", 28_257_900, Some(7_655_183_225), 1)];
+        assert_eq!(client.engines, expected);
+        let amd = "drm-client-id:\t3\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t5 KiB\n\
+                   drm-memory-gtt:\t1 KiB\n";
+        assert_eq!(gpu_client(amd).unwrap().memory, Some(6 << 10));
+        assert_eq!(gpu_client("pos:\t0\nflags:\t02\n"), None);
+    }
+
+    #[test]
+    fn plugged_in_memory() {
+        let text = "I:1\nE:ID_VENDOR=LENOVO\nE:MEMORY_ARRAY_NUM_DEVICES=2\n\
+                    E:MEMORY_DEVICE_0_SIZE=8589934592\nE:MEMORY_DEVICE_0_FORM_FACTOR=SODIMM\n\
+                    E:MEMORY_DEVICE_0_TYPE=DDR4\nE:MEMORY_DEVICE_0_SPEED_MTS=3200\n\
+                    E:MEMORY_DEVICE_0_CONFIGURED_SPEED_MTS=2667\n\
+                    E:MEMORY_DEVICE_1_PRESENT=0\n";
+        let expected = MemoryModules {
+            kind: Some("DDR4".into()),
+            form: Some("SODIMM".into()),
+            speed: Some(2667),
+            used: 1,
+            slots: Some(2),
+        };
+        assert_eq!(memory_modules(text), Some(expected));
+        assert_eq!(memory_modules("E:ID_VENDOR=LENOVO\n"), None);
     }
 
     #[test]

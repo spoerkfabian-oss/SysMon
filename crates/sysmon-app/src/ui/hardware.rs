@@ -3,30 +3,28 @@
 use std::time::Duration;
 
 use egui::{
-    Align2, CentralPanel, Color32, FontId, Panel, ProgressBar, Rect, RichText, ScrollArea, Sense,
-    Stroke, Ui, pos2, vec2,
+    Align2, CentralPanel, Color32, FontId, Panel, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
+    pos2, vec2,
 };
-use sysmon_sensors::{Battery, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, Snapshot};
+use sysmon_sensors::{Battery, Gpu, GpuMaker, Network, Snapshot};
 
-use super::graph::{Graph, Scale};
-use super::look::{self, ACCENT, HOT, WARM};
-use super::{heat_color, recording, sensors};
+use super::graph::{Graph, Line, Scale};
+use super::look::{self, ACCENT, HOT};
+use super::pages::View;
+use super::recording;
 use crate::format;
-use crate::heat::{device, hot_parts};
+use crate::heat::hot_parts;
 use crate::history::{Series, cpu_clock, cpu_temperature};
 use crate::state::{Action, Heat, Page, State, gpu_heat, sensor_heat};
 
-const MEMORY: Color32 = Color32::from_rgb(178, 124, 240);
-const DISK: Color32 = Color32::from_rgb(98, 196, 98);
-const NETWORK: Color32 = Color32::from_rgb(232, 150, 72);
-const GPU: Color32 = Color32::from_rgb(60, 196, 200);
-const BATTERY: Color32 = Color32::from_rgb(214, 200, 84);
+pub(super) const MEMORY: Color32 = Color32::from_rgb(178, 124, 240);
+pub(super) const DISK: Color32 = Color32::from_rgb(98, 196, 98);
+pub(super) const NETWORK: Color32 = Color32::from_rgb(232, 150, 72);
+pub(super) const GPU: Color32 = Color32::from_rgb(60, 196, 200);
+pub(super) const BATTERY: Color32 = Color32::from_rgb(214, 200, 84);
 
-/// Height of the most important graph of a page.
-const BIG: f32 = 190.0;
-const SMALL: f32 = 84.0;
 /// Lower speeds must not look like a lot.
-const LEAST_SPEED: f64 = 100.0 * 1024.0;
+pub(super) const LEAST_SPEED: f64 = 100.0 * 1024.0;
 
 pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     let Some(snapshot) = &state.snapshot else {
@@ -40,7 +38,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     // The chosen part can be gone, for example an unplugged disk.
     let page = match entries.iter().any(|entry| entry.page == state.page) {
         true => &state.page,
-        false => &Page::Cpu,
+        false => &Page::Overview,
     };
     Panel::left("parts")
         .default_size(250.0)
@@ -67,17 +65,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.colored_label(HOT, RichText::new(text).strong())
                 .on_hover_text("Check that the fans are running and free of dust.");
         }
-        ScrollArea::vertical()
-            .id_salt(page)
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                let view = View {
-                    state,
-                    snapshot,
-                    now: snapshot.time,
-                };
-                view.page(page, ui, actions);
-            });
+        View { state, snapshot }.show(page, ui, actions);
     });
 }
 
@@ -97,17 +85,28 @@ fn entries(snapshot: &Snapshot) -> Vec<Entry> {
     let cpu = &snapshot.cpu;
     let temperature = cpu_temperature(&snapshot.sensors);
     let degrees = temperature.map(|sensor| format::sensor(sensor.kind, sensor.value));
-    let mut entries = vec![Entry {
-        page: Page::Cpu,
-        title: "CPU".into(),
-        lines: [
-            format!("{}   {}", percent(cpu.load), clock(cpu_clock(cpu))),
-            degrees.unwrap_or_default(),
-        ],
-        hot: temperature.is_some_and(|sensor| sensor_heat(sensor) == Heat::Hot),
-        color: ACCENT,
-        graph: Some((Series::CpuLoad, Scale::Fixed(100.0))),
-    }];
+    let overview = Entry {
+        page: Page::Overview,
+        title: "Overview".into(),
+        lines: ["Everything at a glance".into(), String::new()],
+        hot: false,
+        color: Color32::GRAY,
+        graph: None,
+    };
+    let mut entries = vec![
+        overview,
+        Entry {
+            page: Page::Cpu,
+            title: "CPU".into(),
+            lines: [
+                format!("{}   {}", percent(cpu.load), clock(cpu_clock(cpu))),
+                degrees.unwrap_or_default(),
+            ],
+            hot: temperature.is_some_and(|sensor| sensor_heat(sensor) == Heat::Hot),
+            color: ACCENT,
+            graph: Some((Series::CpuLoad, Scale::Fixed(100.0))),
+        },
+    ];
     if let Some(memory) = &snapshot.memory {
         entries.push(Entry {
             page: Page::Memory,
@@ -226,8 +225,20 @@ impl Entry {
         let left = pos2(rect.left() + 8.0, rect.center().y);
         let picture = Rect::from_min_size(left - vec2(0.0, PICTURE.y / 2.0), PICTURE);
         if let Some((series, scale)) = &self.graph {
-            let lines = [(series.clone(), self.color)];
+            let lines = [Line {
+                series: series.clone(),
+                color: self.color,
+                name: String::new(),
+            }];
             Graph::new(&state.history, now, &lines, scale).paint(&painter, picture, (1, 1));
+        } else if self.page == Page::Overview {
+            painter.rect_filled(picture, 0.0, look::SUNKEN);
+            // Looks like the graphs on that page.
+            for (color, y) in [ACCENT, MEMORY, NETWORK, DISK].into_iter().zip(0u8..) {
+                let top = picture.left_top() + vec2(8.0, 6.0 + 8.0 * f32::from(y));
+                let bar = Rect::from_min_size(top, vec2(PICTURE.x - 16.0, 5.0));
+                painter.rect_filled(bar, 0.0, color.gamma_multiply(0.7));
+            }
         } else {
             painter.rect_filled(picture, 0.0, look::SUNKEN);
             // Looks like a list.
@@ -263,395 +274,28 @@ impl Entry {
     }
 }
 
-/// What is needed for the pages.
-struct View<'a> {
-    state: &'a State,
-    snapshot: &'a Snapshot,
-    now: Duration,
-}
-
-impl View<'_> {
-    fn page(&self, page: &Page, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let snapshot = self.snapshot;
-        let mut belongs: Vec<&Sensor> = Vec::new();
-        match page {
-            Page::Cpu => {
-                self.cpu(&snapshot.cpu, ui);
-                let sensors = snapshot.sensors.iter();
-                belongs.extend(sensors.filter(|sensor| device(sensor) == "CPU"));
-            }
-            Page::Memory => {
-                if let Some(memory) = &snapshot.memory {
-                    self.memory(memory, ui);
-                }
-            }
-            Page::Disk(name) => {
-                if let Some(disk) = snapshot.disks.iter().find(|disk| disk.name == *name) {
-                    self.disk(disk, ui);
-                    belongs = sensors::of_disk(disk, snapshot);
-                }
-            }
-            Page::Network(name) => {
-                let mut networks = snapshot.networks.iter();
-                if let Some(network) = networks.find(|network| network.name == *name) {
-                    self.network(network, ui);
-                }
-            }
-            Page::Gpu(id) => {
-                if let Some(gpu) = snapshot.gpus.iter().find(|gpu| gpu.id == *id) {
-                    self.gpu(gpu, ui);
-                    let address = format!("/{id}/");
-                    let sensors = snapshot.sensors.iter();
-                    belongs.extend(sensors.filter(|sensor| sensor.id.chip().contains(&address)));
-                }
-            }
-            Page::Battery(name) => {
-                let mut batteries = snapshot.batteries.iter();
-                if let Some(battery) = batteries.find(|battery| battery.name == *name) {
-                    self.battery(battery, ui);
-                }
-            }
-            Page::Sensors => {
-                title(ui, "All sensors", None);
-                sensors::all(self.state, &snapshot.sensors, ui, actions);
-            }
-        }
-        if !belongs.is_empty() {
-            ui.add_space(10.0);
-            sensors::table(self.state, &belongs, ui, actions);
-        }
-        if *page == Page::Cpu && !sensors::shows_cpu_power(&snapshot.sensors) {
-            ui.add_space(4.0);
-            ui.weak("Linux shows the power of the CPU only to administrators.");
-        }
-    }
-
-    /// A graph with its name and its highest value above it.
-    fn graph(
-        &self,
-        ui: &mut Ui,
-        (name, height): (&str, f32),
-        lines: &[(Series, Color32)],
-        scale: &Scale,
-        label: impl Fn(f64) -> String,
-    ) {
-        let graph = Graph::new(&self.state.history, self.now, lines, scale);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ends(ui, name, &label(graph.top));
-        let size = vec2(ui.available_width(), height);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        if ui.is_rect_visible(rect) {
-            graph.paint(ui.painter(), rect, (12, if height > 100.0 { 5 } else { 2 }));
-        }
-        if height > 100.0 {
-            ends(ui, "60 seconds", "now");
-        }
-        ui.add_space(6.0);
-    }
-
-    fn percent(&self, ui: &mut Ui, name: (&str, f32), series: Series, color: Color32) {
-        let lines = [(series, color)];
-        self.graph(ui, name, &lines, &Scale::Fixed(100.0), |top| {
-            format::optional(Some(top), 0, "%")
-        });
-    }
-
-    fn degrees(&self, ui: &mut Ui, series: Series, color: Color32, heat: Heat) {
-        let color = match heat {
-            Heat::Normal => color,
-            Heat::Warm => WARM,
-            Heat::Hot => HOT,
-        };
-        let name = ("Temperature", SMALL);
-        self.graph(ui, name, &[(series, color)], &Scale::Fixed(100.0), |top| {
-            format::optional(Some(top), 0, "°C")
-        });
-    }
-
-    fn clock(&self, ui: &mut Ui, height: f32, series: Series, color: Color32) {
-        let scale = Scale::Highest(LEAST_CLOCK);
-        let lines = [(series, color)];
-        self.graph(ui, ("Speed", height), &lines, &scale, |top| {
-            clock(Some(top))
-        });
-    }
-
-    fn cpu(&self, cpu: &Cpu, ui: &mut Ui) {
-        title(ui, "CPU", cpu.name.as_deref());
-        self.percent(ui, ("Utilization", BIG), Series::CpuLoad, ACCENT);
-        let temperature = cpu_temperature(&self.snapshot.sensors);
-        let heat = temperature.map_or(Heat::Normal, sensor_heat);
-        let degrees = temperature.map(|sensor| format::sensor(sensor.kind, sensor.value));
-        let color = (heat != Heat::Normal).then(|| heat_color(heat, ui));
-        stats(
-            ui,
-            &[
-                ("Utilization", format::optional(cpu.load, 0, "%"), None),
-                ("Speed", clock(cpu_clock(cpu)), None),
-                (
-                    "Temperature",
-                    degrees.unwrap_or(format::MISSING.into()),
-                    color,
-                ),
-                ("Logical processors", cpu.cores.len().to_string(), None),
-            ],
-        );
-        // An empty graph would only show its scale, which looks like a value.
-        match (cpu_clock(cpu), temperature) {
-            (Some(_), Some(_)) => ui.columns(2, |columns| {
-                if let [left, right] = columns {
-                    self.clock(left, SMALL, Series::CpuClock, ACCENT);
-                    self.degrees(right, Series::CpuTemperature, ACCENT, heat);
-                }
-            }),
-            (Some(_), None) => self.clock(ui, SMALL, Series::CpuClock, ACCENT),
-            (None, Some(_)) => self.degrees(ui, Series::CpuTemperature, ACCENT, heat),
-            (None, None) => {}
-        }
-        const WIDTH: f32 = 150.0;
-        let count = ((ui.available_width() / WIDTH) as usize).clamp(1, 8);
-        for cores in cpu.cores.chunks(count) {
-            ui.columns(count, |columns| {
-                for (ui, core) in columns.iter_mut().zip(cores) {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    let load = format::optional(core.load, 0, "%");
-                    let text = format!("{load}  {}", clock(core.mhz.map(f64::from)));
-                    ends(ui, &format!("Core {}", core.number), &text);
-                    let size = vec2(ui.available_width(), 34.0);
-                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                    if ui.is_rect_visible(rect) {
-                        let lines = [(Series::Core(core.number), ACCENT)];
-                        let scale = Scale::Fixed(100.0);
-                        let graph = Graph::new(&self.state.history, self.now, &lines, &scale);
-                        graph.paint(ui.painter(), rect, (1, 1));
-                    }
-                }
-            });
-        }
-    }
-
-    fn memory(&self, memory: &Memory, ui: &mut Ui) {
-        title(ui, "Memory", Some(&format::bytes(memory.total)));
-        self.percent(ui, ("Memory usage", BIG), Series::Memory, MEMORY);
-        let used = memory.used();
-        stats(
-            ui,
-            &[
-                ("In use", format::bytes(used), None),
-                ("Available", format::bytes(memory.available), None),
-                (
-                    "Usage",
-                    format::optional(part(used, memory.total), 0, "%"),
-                    None,
-                ),
-            ],
-        );
-        if memory.swap_total > 0 {
-            let used = memory.swap_used();
-            let text = format!("Swap: {}", used_of(used, memory.swap_total));
-            bar(ui, part(used, memory.swap_total), text, MEMORY);
-        } else {
-            ui.weak("No swap is set up.");
-        }
-    }
-
-    fn disk(&self, disk: &Disk, ui: &mut Ui) {
-        title(ui, &format!("Disk ({})", disk.name), disk.model.as_deref());
-        let busy = Series::DiskBusy(disk.name.clone());
-        self.percent(ui, ("Active time", BIG), busy, DISK);
-        self.speeds(
-            ui,
-            ("Transfer rate", SMALL),
-            Series::DiskRead(disk.name.clone()),
-            Series::DiskWrite(disk.name.clone()),
-            DISK,
-        );
-        stats(
-            ui,
-            &[
-                ("Active time", format::optional(disk.busy, 0, "%"), None),
-                ("Read speed", speed(disk.read), Some(DISK)),
-                ("Write speed", speed(disk.written), Some(SECOND)),
-            ],
-        );
-    }
-
-    /// One line for reading or receiving, one for writing or sending.
-    fn speeds(&self, ui: &mut Ui, name: (&str, f32), into: Series, out: Series, color: Color32) {
-        let lines = [(into, color), (out, SECOND)];
-        self.graph(ui, name, &lines, &Scale::Highest(LEAST_SPEED), |top| {
-            speed(Some(top))
-        });
-    }
-
-    fn network(&self, network: &Network, ui: &mut Ui) {
-        title(ui, network_kind(network), Some(&network.name));
-        self.speeds(
-            ui,
-            ("Throughput", BIG),
-            Series::NetIn(network.name.clone()),
-            Series::NetOut(network.name.clone()),
-            NETWORK,
-        );
-        stats(
-            ui,
-            &[
-                ("Receive", speed(network.received), Some(NETWORK)),
-                ("Send", speed(network.sent), Some(SECOND)),
-            ],
-        );
-    }
-
-    fn gpu(&self, gpu: &Gpu, ui: &mut Ui) {
-        title(ui, "GPU", Some(gpu_name(gpu)));
-        if gpu.asleep {
-            ui.weak("Asleep right now to save power.");
-            return;
-        }
-        if hides_load(gpu) {
-            self.clock(ui, BIG, Series::GpuClock(gpu.id), GPU);
-            ui.weak("Intel's driver shows the utilization only to administrators.");
-        } else {
-            self.percent(ui, ("Utilization", BIG), Series::GpuLoad(gpu.id), GPU);
-        }
-        let heat = gpu_heat(gpu);
-        let color = (heat != Heat::Normal).then(|| heat_color(heat, ui));
-        let fan = match gpu.fan_rpm {
-            Some(rpm) => format::optional(Some(rpm), 0, "rpm"),
-            None => format::optional(gpu.fan, 0, "%"),
-        };
-        let mut values = vec![
-            ("Speed", clock(gpu.mhz.map(f64::from)), None),
-            ("Temperature", degrees_of(gpu), color),
-            ("Power", format::optional(gpu.power, 1, "W"), None),
-            ("Fan", fan, None),
-        ];
-        if !hides_load(gpu) {
-            let load = format::optional(gpu.load, 0, "%");
-            values.insert(0, ("Utilization", load, None));
-        }
-        stats(ui, &values);
-        if let (Some(used), Some(total)) = (gpu.memory_used, gpu.memory_total) {
-            let text = format!("Memory: {}", used_of(used, total));
-            bar(ui, part(used, total), text, GPU);
-            ui.add_space(6.0);
-        }
-        if gpu.temperature.is_some() {
-            self.degrees(ui, Series::GpuTemperature(gpu.id), GPU, heat);
-        }
-    }
-
-    fn battery(&self, battery: &Battery, ui: &mut Ui) {
-        title(ui, "Battery", Some(&battery.name));
-        let charge = Series::Charge(battery.name.clone());
-        self.percent(ui, ("Charge", BIG), charge, BATTERY);
-        let discharging = |battery: &&Battery| is_discharging(battery);
-        let only = self.snapshot.batteries.iter().filter(discharging).count() == 1;
-        let power = match battery.status.as_deref() {
-            // It feeds everything, so this is what the whole computer uses.
-            Some("Discharging") if only => "Computer uses",
-            Some("Discharging") => "Supplies",
-            Some("Charging") => "Charging with",
-            _ => "Power",
-        };
-        stats(
-            ui,
-            &[
-                ("Charge", format::optional(battery.percent, 0, "%"), None),
-                ("Status", battery_status(battery).into(), None),
-                (power, format::optional(battery.power, 1, "W"), None),
-                ("Health", format::optional(battery.health, 0, "%"), None),
-            ],
-        );
-        let series = Series::BatteryPower(battery.name.clone());
-        let lines = [(series, BATTERY)];
-        self.graph(ui, (power, SMALL), &lines, &Scale::Highest(5.0), |top| {
-            format::optional(Some(top), 1, "W")
-        });
-    }
-}
-
-/// The second line in a graph.
-const SECOND: Color32 = Color32::from_rgb(120, 170, 255);
 /// The upper edge of a clock graph is at least here, in MHz.
-const LEAST_CLOCK: f64 = 1000.0;
+pub(super) const LEAST_CLOCK: f64 = 1000.0;
 
-/// Big values with their names above, in as many rows as needed.
-fn stats(ui: &mut Ui, values: &[(&str, String, Option<Color32>)]) {
-    const WIDTH: f32 = 118.0;
-    let count = (ui.available_width() / WIDTH) as usize;
-    for values in values.chunks(count.max(1)) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for (name, value, color) in values {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.set_width(WIDTH);
-                    ui.weak(*name);
-                    let color = color.unwrap_or(ui.visuals().strong_text_color());
-                    ui.label(RichText::new(value).heading().color(color));
-                });
-            }
-        });
-    }
-    ui.add_space(8.0);
-}
-
-pub(super) fn title(ui: &mut Ui, name: &str, product: Option<&str>) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(name).heading().strong());
-        if let Some(product) = product {
-            ui.add(egui::Label::new(RichText::new(product).size(look::TITLE).weak()).truncate());
-        }
-    });
-    ui.add_space(4.0);
-}
-
-/// Small text at both ends of a line.
-fn ends(ui: &mut Ui, left: &str, right: &str) {
-    ui.horizontal(|ui| {
-        ui.weak(RichText::new(left).size(look::SMALL));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(right).size(look::SMALL).weak()).truncate());
-        });
-    });
-}
-
-/// A bar with text in it. Without a value it is empty.
-fn bar(ui: &mut Ui, percent: Option<f32>, text: String, color: Color32) {
-    let color = match percent {
-        Some(percent) if percent >= 95.0 => HOT,
-        Some(percent) if percent >= 80.0 => WARM,
-        _ => color,
-    };
-    let bar = ProgressBar::new(percent.unwrap_or(0.0) / 100.0);
-    let text = RichText::new(text).color(Color32::WHITE);
-    ui.add(
-        bar.fill(color.gamma_multiply(0.6))
-            .corner_radius(0.0)
-            .text(text),
-    );
-}
-
-fn speed(value: Option<f64>) -> String {
+pub(super) fn speed(value: Option<f64>) -> String {
     value.map_or(format::MISSING.into(), |value| {
         format!("{}/s", format::bytes(value as u64))
     })
 }
 
-fn clock(mhz: Option<f64>) -> String {
+pub(super) fn clock(mhz: Option<f64>) -> String {
     format::optional(mhz.map(|mhz| mhz / 1000.0), 2, "GHz")
 }
 
-fn part(used: u64, total: u64) -> Option<f32> {
+pub(super) fn part(used: u64, total: u64) -> Option<f32> {
     (total > 0).then(|| (used as f64 / total as f64 * 100.0) as f32)
 }
 
-fn used_of(used: u64, total: u64) -> String {
+pub(super) fn used_of(used: u64, total: u64) -> String {
     format!("{} of {}", format::bytes(used), format::bytes(total))
 }
 
-fn network_kind(network: &Network) -> &'static str {
+pub(super) fn network_kind(network: &Network) -> &'static str {
     if network.wireless {
         "Wi-Fi"
     } else {
@@ -659,7 +303,7 @@ fn network_kind(network: &Network) -> &'static str {
     }
 }
 
-fn gpu_name(gpu: &Gpu) -> &str {
+pub(super) fn gpu_name(gpu: &Gpu) -> &str {
     gpu.name.as_deref().unwrap_or(match gpu.maker {
         GpuMaker::Nvidia => "NVIDIA",
         GpuMaker::Amd => "AMD",
@@ -668,19 +312,19 @@ fn gpu_name(gpu: &Gpu) -> &str {
 }
 
 /// Intel's driver does not tell the load.
-fn hides_load(gpu: &Gpu) -> bool {
+pub(super) fn hides_load(gpu: &Gpu) -> bool {
     gpu.load.is_none() && gpu.maker == GpuMaker::Intel
 }
 
-fn degrees_of(gpu: &Gpu) -> String {
+pub(super) fn degrees_of(gpu: &Gpu) -> String {
     format::optional(gpu.temperature, 0, "°C")
 }
 
-fn is_discharging(battery: &Battery) -> bool {
+pub(super) fn is_discharging(battery: &Battery) -> bool {
     battery.status.as_deref() == Some("Discharging")
 }
 
-fn battery_status(battery: &Battery) -> &'static str {
+pub(super) fn battery_status(battery: &Battery) -> &'static str {
     match battery.status.as_deref() {
         Some("Charging") => "Charging",
         Some("Discharging") => "On battery",

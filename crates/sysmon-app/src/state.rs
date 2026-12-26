@@ -29,6 +29,8 @@ pub(crate) enum Tab {
 /// What the hardware tab shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Page {
+    /// The most important values of all parts.
+    Overview,
     Cpu,
     Memory,
     /// Disks, networks and batteries by their names.
@@ -415,7 +417,7 @@ impl State {
         let path = home.as_deref().unwrap_or(Path::new("/"));
         Self {
             tab: Tab::Disk,
-            page: Page::Cpu,
+            page: Page::Overview,
             path: path.to_string_lossy().into_owned(),
             exact_path: None,
             scanning: None,

@@ -35,7 +35,9 @@ update itself.
 - "Large folders" lists folders that take up unusually much space. A click goes there.
 - Right-click a file or folder to show it in the file manager, copy its path or move it to the trash.
   The space is free only after you empty the trash.
-- Click "Hardware" for the live values. Click a part on the left to see its graphs; "All sensors"
+- Click "Hardware" for the live values. "Overview" shows everything at a glance. Click a part on the
+  left to see its graphs with the numbers beside them. Move the mouse over a graph to see what was
+  measured at that moment. "All sensors"
   lists every value with minimum and maximum. Yellow means warm, red means hot.
   "Reset min/max" starts the lowest and highest values anew.
 - Click the tab "Processes" for a list of the running programs with their share of the processor and their

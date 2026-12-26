@@ -239,6 +239,7 @@ mod tests {
                 available: 50,
                 swap_total: 0,
                 swap_free: 0,
+                ..Memory::default()
             }),
             gpus: vec![
                 Gpu {

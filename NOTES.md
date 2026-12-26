@@ -20,6 +20,11 @@
 - 2026-12-24: Before the next release: the largest files, duplicates, recording (with a button and always
   in the background, both can be left off) and a display over games. Then everything is released together.
 - 2026-12-24: The processes get a third tab of their own.
+- 2026-12-26: Ideas from Mission Center and the system monitor of GNOME: more and better graphs over the
+  whole height with the numbers at the right, an overview, more about the memory, the load of Intel
+  graphics, and processes sorted into apps and the rest. Every release says what is new.
+- 2026-12-26: The session on `claude/affectionate-gauss-si8e8j` works on SysMon until Monday 2026-12-28,
+  because the other one has reached its limit. Then `claude/fervent-babbage-0ba6gl` goes on.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
@@ -56,8 +61,10 @@
 - 2026-12-23: Only network devices with real hardware count. The data of VPNs, bridges and
   containers also goes through them and would count twice.
 - 2026-12-23: Disk and network graphs show all devices together; the table shows each one.
-- 2026-12-23: The load of Intel graphics and the power of the processor are not shown, because Linux
-  gives them only to administrators. The window says so.
+- 2026-12-23: The power of the processor is not shown, because Linux gives it only to administrators.
+  The window says so.
+- 2026-12-26: The load of Intel graphics is added up from the user's own programs (`fdinfo`, Linux 5.19 and
+  newer), like Mission Center does. Programs of the system are missing in it; the window says so.
 - 2026-12-23: NVIDIA cards that may sleep are asked only every 10 seconds, too. A sleeping card stays
   in the window with the note that it sleeps.
 - 2026-12-23: Names of AMD and Intel cards come from `/usr/share/misc/pci.ids` (package `pci.ids`,
@@ -108,6 +115,10 @@
   or with a real game.
 - 2026-12-24: Timesaver's client is pinned to its build-13, which can show several programs at once. SysMon
   gives it its name and build number, nothing else.
+- 2026-12-26: Looking for open graphics devices needs a look at all files of a program. So each known
+  program has its turn every 5 seconds, new ones at once. The background process never does it.
+- 2026-12-26: Type and speed of the memory come from `/run/udev/data/+dmi:id`, because the table of the
+  firmware itself is only for administrators.
 
 ## Open questions for the owner
 - None.

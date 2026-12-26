@@ -3,6 +3,7 @@
 //! A value that the computer does not have, or that cannot be read, is `None` or left out.
 //! It is never replaced by 0.
 
+mod clients;
 mod gpu;
 mod nvidia;
 pub mod parse;
@@ -15,6 +16,6 @@ pub use nvidia::NvidiaWatcher;
 pub use process::{Process, ProcessId};
 pub use reader::{Reader, Roots};
 pub use snapshot::{
-    Battery, Core, Cpu, Disk, Gpu, GpuId, GpuMaker, Memory, Network, Sensor, SensorId, SensorKind,
-    Snapshot,
+    Battery, Core, Cpu, Disk, Gpu, GpuId, GpuMaker, Memory, MemoryModules, Network, Sensor,
+    SensorId, SensorKind, Snapshot,
 };

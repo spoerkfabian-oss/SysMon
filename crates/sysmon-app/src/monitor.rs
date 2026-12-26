@@ -25,6 +25,7 @@ pub(crate) fn start(
     let (sender, receiver) = channel();
     thread::spawn(move || {
         let mut source = Source::new(NVIDIA);
+        source.reader.watch_graphics();
         loop {
             source
                 .reader
@@ -49,6 +50,7 @@ pub(crate) fn start(
 pub(crate) fn two_samples() -> [Snapshot; 2] {
     let mut source = Source::new(NVIDIA);
     source.reader.watch_processes(true);
+    source.reader.watch_graphics();
     let first = source.sample();
     thread::sleep(INTERVAL);
     [first, source.sample()]

@@ -1,5 +1,6 @@
 //! The values of one moment.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::process::Process;
@@ -13,6 +14,8 @@ pub struct Snapshot {
     pub cpu: Cpu,
     /// Main memory and swap.
     pub memory: Option<Memory>,
+    /// The memory that is plugged in, if the system knows it.
+    pub memory_modules: Option<Arc<MemoryModules>>,
     /// Whole disks, not their partitions.
     pub disks: Vec<Disk>,
     /// Network devices that are switched on. Without VPNs, bridges and so on, whose data also goes
@@ -51,12 +54,18 @@ pub struct Core {
 }
 
 /// Main memory and swap, in bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Memory {
     /// All memory.
     pub total: u64,
     /// What programs can still get.
     pub available: u64,
+    /// Used for nothing at all.
+    pub free: Option<u64>,
+    /// Copies of files, which make reading faster. Most of it is also available.
+    pub cached: Option<u64>,
+    /// What programs have asked for. Can be more than there is, because they rarely use it all.
+    pub committed: Option<u64>,
     /// Size of the swap space, 0 if there is none.
     pub swap_total: u64,
     /// Unused swap space.
@@ -75,8 +84,23 @@ impl Memory {
     }
 }
 
+/// The memory that is plugged in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryModules {
+    /// For example `DDR4`.
+    pub kind: Option<String>,
+    /// For example `SODIMM`.
+    pub form: Option<String>,
+    /// Million transfers per second.
+    pub speed: Option<u32>,
+    /// How many places have memory in them.
+    pub used: u32,
+    /// How many places there are.
+    pub slots: Option<u32>,
+}
+
 /// A disk.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Disk {
     /// The name in the system, for example `nvme0n1`.
     pub name: String,
@@ -88,10 +112,14 @@ pub struct Disk {
     pub written: Option<f64>,
     /// How much of the time the disk was busy, in percent.
     pub busy: Option<f32>,
+    /// Bytes read since the start of the computer.
+    pub total_read: Option<u64>,
+    /// Bytes written since the start of the computer.
+    pub total_written: Option<u64>,
 }
 
 /// A network device.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Network {
     /// The name in the system, for example `enp5s0`.
     pub name: String,
@@ -101,6 +129,10 @@ pub struct Network {
     pub received: Option<f64>,
     /// Bytes sent per second.
     pub sent: Option<f64>,
+    /// Bytes received since the start of the computer.
+    pub total_received: Option<u64>,
+    /// Bytes sent since the start of the computer.
+    pub total_sent: Option<u64>,
 }
 
 /// Names a sensor. Stays the same when the system numbers its devices differently.
@@ -201,7 +233,7 @@ pub enum GpuMaker {
     Nvidia,
     /// AMD.
     Amd,
-    /// Intel. Its driver tells the load only to administrators.
+    /// Intel. Its driver tells the load of the whole card only to administrators.
     Intel,
 }
 
@@ -216,9 +248,11 @@ pub struct Gpu {
     pub name: Option<String>,
     /// Switched off to save power. Then there are no values, because asking would wake it up.
     pub asleep: bool,
-    /// Load in percent.
+    /// Load in percent. For Intel only that of the user's own programs.
     pub load: Option<f32>,
-    /// Graphics memory in use, in bytes.
+    /// Load of the units for video in percent, only that of the user's own programs.
+    pub video: Option<f32>,
+    /// Graphics memory in use, in bytes. For Intel only that of the user's own programs.
     pub memory_used: Option<u64>,
     /// All graphics memory, in bytes.
     pub memory_total: Option<u64>,
