@@ -3,18 +3,27 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use sysmon_scan::{Filter, Kind, NodeId, Progress, ScanError, ScanResult, Selection, Shown, Tree};
-use sysmon_sensors::{Gpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
+use sysmon_scan::{
+    Compared, DuplicateFile, Filter, Found, Kind, NodeId, Progress, ScanError, ScanResult,
+    Selection, Shown, Tree, candidates,
+};
+use sysmon_sensors::{Gpu, GpuId, ProcessId, Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::drives::DriveInfo;
 use crate::history::History;
+use crate::processes::{Choice, Ended, ProgramKey, Sorting, protection};
+use crate::settings::Settings;
+use crate::table::{self, Saved, Table};
 use crate::trash::{Checked, Outcome, Refusal};
+use crate::update::{Origin, Package, Release, UpdateError, explain_result};
 
-/// The two pages.
+/// The three pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
     Disk,
     Hardware,
+    /// The running programs.
+    Processes,
 }
 
 /// What the hardware tab shows.
@@ -75,6 +84,122 @@ pub(crate) enum Action {
     ResetRanges,
     Sample(Snapshot),
     Drives(Vec<DriveInfo>),
+    SortProcesses(Sorting),
+    SearchProcesses(String),
+    /// Shows or hides the single processes of a program.
+    ToggleProgram(ProgramKey),
+    SelectProcess(Choice),
+    /// Asks the user whether to end what is selected.
+    AskEnd,
+    /// The user said yes.
+    ConfirmEnd,
+    CancelEnd,
+    ProcessesEnded(Ended),
+    CloseProcessMessage,
+    ShowList(Listing),
+    FindDuplicates,
+    CancelDuplicates,
+    DuplicatesProgress(Generation, Compared),
+    DuplicatesFound(Generation, Found),
+    /// Notes all values from now on.
+    StartRecording,
+    StopRecording,
+    /// Asks again where to save what was recorded.
+    SaveRecording,
+    DiscardRecording,
+    RecordingSaved(Saved),
+    /// Saves the values that were kept in the background.
+    ExportHistory,
+    HistoryExported(Saved),
+    /// Asks the user whether to delete the kept values.
+    AskDeleteHistory,
+    KeepHistory,
+    /// The user said yes.
+    DeleteHistory,
+    CloseTableMessage,
+    /// The window is to be closed, but there is a recording.
+    AskClose,
+    KeepOpen,
+    /// Closes the window without the recording.
+    CloseAnyway,
+    OpenSettings,
+    CloseSettings,
+    /// The user has switched something on or off.
+    ChangeSettings(Settings),
+    TestWarning,
+    /// What is really in the settings file, and what went wrong.
+    SettingsLoaded(Settings, Option<String>),
+    /// Good news, or else a problem, for the settings window.
+    SettingsReport(Result<String, String>),
+    CheckUpdate(Asked),
+    UpdateChecked(Asked, Result<Option<Release>, UpdateError>),
+    /// Asks the user whether to install the update.
+    AskUpdate,
+    /// The user said yes.
+    ConfirmUpdate,
+    CancelUpdate,
+    UpdateDownloaded(Result<Package, UpdateError>),
+    /// The installation could not be started.
+    UpdateFailed(String),
+    /// The program was started again after an attempt to install, which ended with this code.
+    UpdateEnded(i32),
+    CloseUpdateMessage,
+}
+
+/// The list of running programs.
+#[derive(Default)]
+pub(crate) struct ProcessList {
+    pub(crate) sorting: Sorting,
+    pub(crate) search: String,
+    /// The programs whose single processes are shown.
+    pub(crate) open: HashSet<ProgramKey>,
+    pub(crate) selected: Option<Choice>,
+    pub(crate) ending: Option<Ending>,
+    /// How the last attempt went: good news, or else a problem.
+    pub(crate) message: Option<Result<String, String>>,
+}
+
+/// A program that is to be ended.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ending {
+    pub(crate) name: String,
+    pub(crate) ids: Vec<ProcessId>,
+    /// It did not react, so now it gets no chance to save anything.
+    pub(crate) force: bool,
+    /// The user has agreed.
+    pub(crate) running: bool,
+}
+
+/// The settings window.
+#[derive(Default)]
+pub(crate) struct SettingsWindow {
+    /// Good news, or else a problem.
+    pub(crate) message: Option<Result<String, String>>,
+    /// Whether the user was asked if the kept values may be deleted.
+    pub(crate) asks_delete: bool,
+}
+
+/// Who wants to know whether there is an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    ByUser,
+    /// At the start. Says nothing without good news.
+    Automatically,
+}
+
+/// How far an update is.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Update {
+    None,
+    Checking,
+    Available(Release),
+    /// Waits for the answer of the user.
+    Asking(Release),
+    Downloading(Release),
+    /// Waits until nothing is on its way to the trash.
+    Ready(Package),
+    /// SysMon closes.
+    Installing,
 }
 
 /// What the program must do after an action.
@@ -83,11 +208,32 @@ pub(crate) enum Effect {
     StartScan(Generation, PathBuf),
     CancelScan,
     PickFolder,
+    /// Compares these files of a scan.
+    FindDuplicates(Generation, Vec<(NodeId, PathBuf)>),
+    CancelDuplicates,
+    /// Asks for a place and saves the table there.
+    SaveRecording(Table),
+    ExportHistory,
+    DeleteHistory,
+    CloseWindow,
     ShowInFileManager(PathBuf),
     CopyText(String),
     /// A path, and whether it is a folder.
-    CheckTrash(Target, PathBuf, bool),
+    /// If it is to go as a duplicate, with all files of its group.
+    CheckTrash(Target, PathBuf, bool, Option<Vec<(DuplicateFile, PathBuf)>>),
     MoveToTrash(Target, Checked),
+    /// Ends processes, by force or not.
+    EndProcesses(Vec<ProcessId>, bool),
+    SaveSettings(Settings),
+    /// Reads them again, because another window may have changed them.
+    LoadSettings,
+    /// Shows a warning that means nothing.
+    TestWarning,
+    /// Looks for something newer than this build.
+    CheckUpdate(Asked, u32),
+    DownloadUpdate(Release),
+    /// Installs the update after closing the program.
+    InstallUpdate(Package),
 }
 
 /// A file or folder of a certain scan.
@@ -113,12 +259,48 @@ pub(crate) enum TrashStep {
     Moving,
 }
 
+/// Values that are noted after a click.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) enum Recording {
+    #[default]
+    Off,
+    Running(Table),
+    /// Finished, but not saved yet.
+    Unsaved(Table),
+    /// The window for saving is open.
+    Saving,
+}
+
+/// A recording ends by itself after a day, one row for each second.
+const LONGEST_RECORDING: usize = 24 * 60 * 60;
+
+/// What the list beside the treemap shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Listing {
+    /// The content of the folder.
+    Folders,
+    /// The biggest files anywhere in the folder.
+    Largest,
+    /// Files of the whole scan with the same content.
+    Duplicates,
+}
+
+/// How far the search for duplicates is.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Search {
+    NotStarted,
+    Running(Compared),
+    Done(Found),
+}
+
 /// A finished scan and which part of it is shown.
 pub(crate) struct View {
     pub(crate) generation: Generation,
     pub(crate) scan: ScanResult,
     pub(crate) folder: NodeId,
     pub(crate) selected: Option<NodeId>,
+    pub(crate) listing: Listing,
+    pub(crate) duplicates: Search,
     /// The folders whose content is shown in the list.
     pub(crate) open: HashSet<NodeId>,
     /// Grows with every change of `open`, so that finished rows are recognised as old.
@@ -156,8 +338,31 @@ impl View {
         }
         self.selected = self.selected.filter(|id| !tree.contains(node, *id));
         self.open.retain(|id| !tree.contains(node, *id));
+        if let Search::Done(found) = &mut self.duplicates {
+            clean(found, tree);
+        }
         self.set_filter(self.filter);
     }
+}
+
+/// What is left to save, and what to tell the user.
+fn table_news(saved: Saved) -> (Option<Table>, Option<Result<String, String>>) {
+    match saved {
+        Saved::Yes(path) => (None, Some(Ok(format!("Saved as {}", path.display())))),
+        Saved::Cancelled(table) => (Some(table), None),
+        Saved::Failed(table, reason) => {
+            let problem = format!("The values could not be saved: {reason}");
+            (Some(table), Some(Err(problem)))
+        }
+    }
+}
+
+/// Takes out files that are gone, and then files that are the only ones left.
+fn clean(found: &mut Found, tree: &Tree) {
+    for group in &mut found.groups {
+        group.files.retain(|file| !tree.removed(file.node));
+    }
+    found.groups.retain(|group| group.files.len() > 1);
 }
 
 /// The lowest and the highest value since the start or the last reset.
@@ -182,10 +387,25 @@ pub(crate) struct State {
     /// Good news.
     pub(crate) notice: Option<String>,
     pub(crate) trash: Option<Trash>,
+    pub(crate) processes: ProcessList,
+    pub(crate) settings: Settings,
+    /// The settings window, if it is open.
+    pub(crate) settings_window: Option<SettingsWindow>,
+    pub(crate) update: Update,
+    /// News about updates: good news, or else a problem.
+    pub(crate) update_message: Option<Result<String, String>>,
+    pub(crate) origin: Origin,
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) drives: Vec<DriveInfo>,
     ranges: HashMap<SensorId, Range>,
     pub(crate) history: History,
+    pub(crate) recording: Recording,
+    /// Whether the user is asked if the window may be closed without saving the recording.
+    pub(crate) closing: bool,
+    /// Whether the kept values are being saved.
+    pub(crate) exporting: bool,
+    /// News about saved values: good news, or else a problem.
+    pub(crate) table_message: Option<Result<String, String>>,
     generation: Generation,
     home: Option<PathBuf>,
 }
@@ -203,10 +423,20 @@ impl State {
             message: None,
             notice: None,
             trash: None,
+            processes: ProcessList::default(),
+            settings: Settings::default(),
+            settings_window: None,
+            update: Update::None,
+            update_message: None,
+            origin: Origin::Local,
             snapshot: None,
             drives: Vec::new(),
             ranges: HashMap::new(),
             history: History::default(),
+            recording: Recording::Off,
+            closing: false,
+            exporting: false,
+            table_message: None,
             generation: Generation::default(),
             home,
         }
@@ -214,6 +444,48 @@ impl State {
 
     /// Changes the state. Returns what must be done outside of it.
     pub(crate) fn apply(&mut self, action: Action) -> Option<Effect> {
+        let effect = self.change(action);
+        effect.or_else(|| self.install_update())
+    }
+
+    /// Installs a finished download, but never while something is moved to the trash or a recording
+    /// is not saved.
+    fn install_update(&mut self) -> Option<Effect> {
+        if self.trash.is_some() || self.recording != Recording::Off {
+            return None;
+        }
+        match std::mem::replace(&mut self.update, Update::Installing) {
+            Update::Ready(package) => Some(Effect::InstallUpdate(package)),
+            other => {
+                self.update = other;
+                None
+            }
+        }
+    }
+
+    fn check_update(&mut self, asked: Asked) -> Option<Effect> {
+        if self.update != Update::None {
+            return None;
+        }
+        let hint = match self.origin {
+            Origin::Package(build) => {
+                self.update = Update::Checking;
+                self.update_message = None;
+                return Some(Effect::CheckUpdate(asked, build));
+            }
+            Origin::Folder => {
+                "This copy does not update itself. Install the .deb package from SysMon's page on \
+                 GitHub to get updates."
+            }
+            Origin::Local => "This copy was built by hand and does not update itself.",
+        };
+        if asked == Asked::ByUser {
+            self.update_message = Some(Err(hint.into()));
+        }
+        None
+    }
+
+    fn change(&mut self, action: Action) -> Option<Effect> {
         match action {
             Action::SelectTab(tab) => self.tab = tab,
             Action::SelectPage(page) => self.page = page,
@@ -247,6 +519,8 @@ impl State {
                             scan,
                             folder: Tree::ROOT,
                             selected: None,
+                            listing: Listing::Folders,
+                            duplicates: Search::NotStarted,
                             open: HashSet::new(),
                             open_changes: 0,
                             changes: 0,
@@ -361,6 +635,197 @@ impl State {
                 }
             }
             Action::Drives(drives) => self.drives = drives,
+            Action::SortProcesses(sorting) => self.processes.sorting = sorting,
+            Action::SearchProcesses(text) => {
+                self.processes.search = text;
+                // It may be hidden now, and nobody should end what they do not see.
+                self.processes.selected = None;
+            }
+            Action::ToggleProgram(key) => {
+                if !self.processes.open.remove(&key) {
+                    self.processes.open.insert(key);
+                } else if matches!(self.processes.selected, Some(Choice::One(_))) {
+                    self.processes.selected = None;
+                }
+            }
+            Action::SelectProcess(choice) => self.processes.selected = Some(choice),
+            Action::AskEnd => self.ask_end(),
+            Action::ConfirmEnd => {
+                let ending = self.processes.ending.as_mut().filter(|e| !e.running)?;
+                ending.running = true;
+                return Some(Effect::EndProcesses(ending.ids.clone(), ending.force));
+            }
+            Action::CancelEnd => {
+                self.processes.ending.take_if(|ending| !ending.running);
+            }
+            Action::ProcessesEnded(ended) => self.processes_ended(ended),
+            Action::CloseProcessMessage => self.processes.message = None,
+            Action::ShowList(listing) => {
+                if let Some(view) = &mut self.view {
+                    view.listing = listing;
+                }
+            }
+            Action::FindDuplicates => {
+                let view = self.view.as_mut()?;
+                if matches!(view.duplicates, Search::Running(_)) {
+                    return None;
+                }
+                view.duplicates = Search::Running(Compared::default());
+                let files = candidates(&view.scan.tree);
+                return Some(Effect::FindDuplicates(view.generation, files));
+            }
+            Action::CancelDuplicates => {
+                if let Some(view) = &mut self.view {
+                    view.duplicates = Search::NotStarted;
+                }
+                return Some(Effect::CancelDuplicates);
+            }
+            Action::DuplicatesProgress(generation, progress) => {
+                if let Some(view) = self.view.as_mut().filter(|v| v.generation == generation)
+                    && let Search::Running(old) = &mut view.duplicates
+                {
+                    *old = progress;
+                }
+            }
+            Action::DuplicatesFound(generation, mut found) => {
+                if let Some(view) = self.view.as_mut().filter(|v| v.generation == generation) {
+                    // Something may have been moved to the trash in the meantime.
+                    clean(&mut found, &view.scan.tree);
+                    view.duplicates = Search::Done(found);
+                    view.changes += 1;
+                }
+            }
+            Action::StartRecording => {
+                if self.recording == Recording::Off {
+                    self.recording = Recording::Running(Table::default());
+                    self.table_message = None;
+                }
+            }
+            Action::StopRecording | Action::SaveRecording => {
+                match std::mem::take(&mut self.recording) {
+                    Recording::Running(table) if table.is_empty() => {}
+                    Recording::Running(table) | Recording::Unsaved(table) => {
+                        self.recording = Recording::Saving;
+                        self.table_message = None;
+                        return Some(Effect::SaveRecording(table));
+                    }
+                    other => self.recording = other,
+                }
+            }
+            Action::DiscardRecording => {
+                if matches!(self.recording, Recording::Unsaved(_)) {
+                    self.recording = Recording::Off;
+                    self.table_message = None;
+                }
+            }
+            Action::RecordingSaved(saved) => {
+                let (table, message) = table_news(saved);
+                self.recording = table.map_or(Recording::Off, Recording::Unsaved);
+                self.closing &= self.recording != Recording::Off;
+                self.table_message = message;
+            }
+            Action::ExportHistory => {
+                if !self.exporting {
+                    self.exporting = true;
+                    self.table_message = None;
+                    return Some(Effect::ExportHistory);
+                }
+            }
+            Action::HistoryExported(saved) => {
+                self.exporting = false;
+                self.table_message = table_news(saved).1;
+            }
+            Action::AskDeleteHistory | Action::KeepHistory => {
+                if let Some(window) = &mut self.settings_window {
+                    window.asks_delete = matches!(action, Action::AskDeleteHistory);
+                    window.message = None;
+                }
+            }
+            Action::DeleteHistory => {
+                let window = self.settings_window.as_mut().filter(|w| w.asks_delete)?;
+                window.asks_delete = false;
+                return Some(Effect::DeleteHistory);
+            }
+            Action::AskClose => self.closing = self.recording != Recording::Off,
+            Action::KeepOpen => self.closing = false,
+            Action::CloseAnyway => {
+                self.closing = false;
+                self.recording = Recording::Off;
+                return Some(Effect::CloseWindow);
+            }
+            Action::CloseTableMessage => self.table_message = None,
+            Action::OpenSettings => {
+                self.settings_window = Some(SettingsWindow::default());
+                return Some(Effect::LoadSettings);
+            }
+            Action::SettingsLoaded(settings, problem) => {
+                self.settings = settings;
+                if let (Some(window), Some(problem)) = (&mut self.settings_window, problem) {
+                    window.message = Some(Err(problem));
+                }
+            }
+            Action::CloseSettings => self.settings_window = None,
+            Action::ChangeSettings(settings) => {
+                self.settings = settings;
+                return Some(Effect::SaveSettings(settings));
+            }
+            Action::TestWarning => return Some(Effect::TestWarning),
+            Action::SettingsReport(message) => {
+                if let Some(window) = &mut self.settings_window {
+                    window.message = Some(message);
+                }
+            }
+            Action::CheckUpdate(asked) => return self.check_update(asked),
+            Action::UpdateChecked(asked, result) => {
+                let by_user = asked == Asked::ByUser;
+                self.update = Update::None;
+                match result {
+                    Ok(Some(release)) if by_user => self.update = Update::Asking(release),
+                    Ok(Some(release)) => self.update = Update::Available(release),
+                    Ok(None) if by_user => {
+                        self.update_message = Some(Ok("SysMon is up to date.".into()));
+                    }
+                    Err(error) if by_user => self.update_message = Some(Err(error.to_string())),
+                    Ok(None) | Err(_) => {}
+                }
+            }
+            Action::AskUpdate => {
+                if let Update::Available(release) = &self.update {
+                    self.update = Update::Asking(release.clone());
+                }
+            }
+            Action::ConfirmUpdate => {
+                if let Update::Asking(release) = &self.update {
+                    let release = release.clone();
+                    self.update_message = None;
+                    self.update = Update::Downloading(release.clone());
+                    return Some(Effect::DownloadUpdate(release));
+                }
+            }
+            Action::CancelUpdate => {
+                if let Update::Asking(release) = &self.update {
+                    self.update = Update::Available(release.clone());
+                }
+            }
+            Action::UpdateDownloaded(result) => {
+                if let Update::Downloading(release) = &self.update {
+                    self.update = match result {
+                        Ok(package) => Update::Ready(package),
+                        Err(error) => {
+                            self.update_message = Some(Err(error.to_string()));
+                            Update::Available(release.clone())
+                        }
+                    };
+                }
+            }
+            Action::UpdateFailed(reason) => {
+                self.update = Update::None;
+                self.update_message = Some(Err(reason));
+            }
+            Action::UpdateEnded(code) => {
+                self.update_message = Some(explain_result(code).map(Into::into));
+            }
+            Action::CloseUpdateMessage => self.update_message = None,
             // Until the next sample, `range` gives the current values.
             Action::ResetRanges => self.ranges.clear(),
             Action::Sample(snapshot) => {
@@ -375,10 +840,73 @@ impl State {
                     range.min = range.min.min(value);
                     range.max = range.max.max(value);
                 }
+                let mut full = false;
+                if let Recording::Running(table) = &mut self.recording {
+                    table.add(snapshot.time.as_secs() as i64, table::measure(&snapshot));
+                    full = table.len() >= LONGEST_RECORDING;
+                }
                 self.snapshot = Some(snapshot);
+                if full {
+                    return self.apply(Action::StopRecording);
+                }
             }
         }
         None
+    }
+
+    /// Whether the running programs are on the screen.
+    pub(crate) fn shows_processes(&self) -> bool {
+        self.tab == Tab::Processes
+    }
+
+    fn ask_end(&mut self) {
+        let list = &mut self.processes;
+        let (Some(choice), Some(snapshot), None) = (&list.selected, &self.snapshot, &list.ending)
+        else {
+            return;
+        };
+        let processes = choice.of(&snapshot.processes);
+        let Some(first) = processes.first() else {
+            return;
+        };
+        if protection(&processes).is_some() {
+            return;
+        }
+        list.message = None;
+        list.ending = Some(Ending {
+            name: match choice {
+                Choice::Program(_) => first.name.clone(),
+                Choice::One(id) => format!("Process {} of {}", id.pid, first.name),
+            },
+            ids: processes.iter().map(|process| process.id).collect(),
+            force: false,
+            running: false,
+        });
+    }
+
+    fn processes_ended(&mut self, ended: Ended) {
+        let Some(ending) = self.processes.ending.take_if(|ending| ending.running) else {
+            return;
+        };
+        let name = &ending.name;
+        self.processes.message = Some(if ended.remaining.is_empty() && !ended.refused {
+            Ok(format!("“{name}” was ended."))
+        } else if ended.refused {
+            Err(format!("Linux did not allow ending all of “{name}”."))
+        } else if ending.force {
+            Err(format!(
+                "“{name}” is still there. It probably waits for a drive or another device. \
+                 Restarting the computer helps."
+            ))
+        } else {
+            self.processes.ending = Some(Ending {
+                ids: ended.remaining,
+                force: true,
+                running: false,
+                ..ending
+            });
+            return;
+        });
     }
 
     fn ask_trash(&mut self, node: NodeId) -> Option<Effect> {
@@ -391,7 +919,19 @@ impl State {
             generation: view.generation,
             node,
         };
-        let effect = Effect::CheckTrash(target, tree.path(node), tree.kind(node) == Kind::Folder);
+        let copies = match &view.duplicates {
+            Search::Done(found) if view.listing == Listing::Duplicates => {
+                let mut groups = found.groups.iter();
+                groups.find(|group| group.files.iter().any(|file| file.node == node))
+            }
+            _ => None,
+        };
+        let copies = copies.map(|group| {
+            let file = |file: &DuplicateFile| (file.clone(), tree.path(file.node));
+            group.files.iter().map(file).collect()
+        });
+        let folder = tree.kind(node) == Kind::Folder;
+        let effect = Effect::CheckTrash(target, tree.path(node), folder, copies);
         self.message = None;
         self.notice = None;
         self.trash = Some(Trash {
@@ -406,7 +946,8 @@ impl State {
         let Some(view) = &self.view else {
             return false;
         };
-        let idle = self.scanning.is_none() && self.trash.is_none();
+        let idle =
+            self.scanning.is_none() && self.trash.is_none() && self.update != Update::Installing;
         idle && node != Tree::ROOT && view.scan.tree.kind(node) != Kind::Foreign
     }
 
@@ -425,6 +966,10 @@ impl State {
             Refusal::Drive => "Another drive is mounted in it.",
             Refusal::Trash => "This belongs to the trash.",
             Refusal::Unknown => "Could not check whether this is safe.",
+            Refusal::LastCopy => {
+                "It or its other copies have changed since the search, so this may be the only one \
+                 left. Look for duplicates again."
+            }
         };
         self.message = Some(format!("“{name}” was not moved. {reason}"));
     }

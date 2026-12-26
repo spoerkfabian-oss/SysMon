@@ -1,0 +1,31 @@
+#!/bin/sh
+# Installs an update of SysMon. Runs as administrator, started with pkexec by run-update.
+# Usage: install-update SHA256 < package
+# Checks its own copy of the package, so that nobody can swap it between the check and the
+# installation.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH DEBIAN_FRONTEND=noninteractive
+name=sysmon-desktop
+limit=104857600
+
+fail() {
+    echo "install-update: $1" >&2
+    exit "$2"
+}
+
+[ $# = 1 ] || fail "needs the checksum" 2
+umask 022
+dir="$(mktemp -d /var/tmp/sysmon-update.XXXXXXXXXX)"
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+# apt reads the package as the user _apt.
+chmod 755 "$dir"
+file="$dir/$name.deb"
+head -c "$limit" > "$file"
+echo "$1  $file" | sha256sum --check --strict --status || fail "wrong checksum" 3
+[ "$(dpkg-deb --field "$file" Package)" = "$name" ] || fail "not a package of SysMon" 4
+new="$(dpkg-deb --field "$file" Version)"
+old="$(dpkg-query --show --showformat='${Version}' "$name")"
+dpkg --compare-versions "$new" gt "$old" || fail "$new is not newer than $old" 5
+apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends "$file" < /dev/null

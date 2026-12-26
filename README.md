@@ -1,15 +1,28 @@
 # SysMon
 
-A fast system app for Linux (Zorin OS, Ubuntu, Debian) with two tabs:
+A fast system app for Linux (Zorin OS, Ubuntu, Debian) with three tabs:
 
 - **Disk space**: scans a folder or the whole system and shows what fills it up, as
   a list and as a treemap (coloured rectangles, the bigger the file, the bigger the rectangle).
 - **Hardware**: live load and clock of every processor core, memory, disks, temperatures with
-  minimum and maximum, network, graphs of the last minute, fans, power, graphics cards of NVIDIA, AMD and Intel, and battery.
+  minimum and maximum, network, graphs of the last minute, fans, power, graphics cards of NVIDIA, AMD
+  and Intel, and battery.
+- **Processes**: the running programs with their load and memory, and a way to end them.
 
-SysMon needs no root rights. It never deletes anything. It changes files only if you move them to the
-trash yourself, and it asks before that.
-The user interface is in English. Packages (`.deb`) follow in phase 4, see `ROADMAP.md`.
+SysMon needs no root rights. It never deletes your files. It changes them only if you move them to the
+trash yourself, and it asks before that. It also asks before it ends a program.
+The user interface is in English.
+
+## Install
+For 64-bit Zorin OS 17, Ubuntu 22.04, Debian 12 and newer:
+1. Open <https://github.com/spoerkfabian-oss/SysMon/releases/latest>.
+2. Download `SysMon-linux-amd64.deb` and open it with a double click.
+3. Start "SysMon" from the menu (in a terminal: `sysmon-desktop`).
+
+SysMon then asks GitHub at every start whether there is a newer version. It installs one only after
+you agree, and Linux asks for your password. "Check for updates" at the top right looks again.
+`SysMon-linux-x86_64.tar.gz` is for other distributions: unpack it and start `sysmon`. It does not
+update itself.
 
 ## Use
 - Click a drive to scan it. With a result on the screen, the drives are behind "Drives".
@@ -25,6 +38,29 @@ The user interface is in English. Packages (`.deb`) follow in phase 4, see `ROAD
 - Click "Hardware" for the live values. Click a part on the left to see its graphs; "All sensors"
   lists every value with minimum and maximum. Yellow means warm, red means hot.
   "Reset min/max" starts the lowest and highest values anew.
+- Click the tab "Processes" for a list of the running programs with their share of the processor and their
+  memory. Click "CPU", "Memory" or "Name" to sort, or type into "Search". The arrow shows the
+  single processes of a program.
+- To end a program, click it, then "End program …", and confirm. Programs of the system and those
+  your desktop needs cannot be ended here.
+- "Largest files" above the list shows the 500 biggest files of the open folder, wherever they are in it.
+- "Duplicates" finds files of 1 MB and more with the same content. SysMon only reads them. You decide what
+  goes to the trash, one file at a time. On drives with btrfs, copies may share their space already, so
+  less may become free.
+- "Record" in the tab "Hardware" notes all values every second. "Stop and save …" makes a table (.csv) of
+  them, for example for LibreOffice.
+- A small part of SysMon also keeps one average for each minute of the last 30 days, only on your
+  computer. "Save the last days …" makes a table of them. "Settings …" switches this off.
+- "Settings …" can show a small display with load and temperature over other windows and games, in a corner
+  of the screen. It takes no clicks and stays when SysMon is closed, until you choose "Off". After a new
+  login it comes back when you open SysMon. If a game covers it, choose "borderless window" in the game.
+- SysMon warns with a message of your desktop when a part is too hot, a drive has less than 10% free
+  or 90% of the memory is used. This also works while its window is closed: a small part of SysMon
+  starts with your desktop. "Settings …" at the top right switches each kind or everything off, and
+  shows a test message. The `.tar.gz` starts this part only when you open SysMon.
+- While our tool [Timesaver](https://github.com/spoerkfabian-oss/Timesaver) is open on the same computer
+  and shows "Live", SysMon tells it how long its own work takes. This helps to find slow places. It never
+  sends names of files or programs, and nothing leaves the computer. "Settings …" switches it off.
 
 ## Build
 Needs Rust (<https://rustup.rs>) and a C compiler (`sudo apt install build-essential`).
@@ -36,9 +72,12 @@ cargo run --release
 ## For developers
 - All checks: `scripts/check.sh`
 - Screenshot without a screen: `cargo run -- --screenshot a.png --tab disk /usr`
-  (or `--tab hardware`; `--help` shows all options). It never overwrites a file.
+  (or `--tab hardware`, `--tab processes`; `--help` shows all options). It never overwrites a file.
 - Speed and memory: `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
+- Packages: `packaging/README.md`. Every push to `main` that changes more than documentation
+  publishes a release.
 - Structure: `ARCHITECTURE.md`. Plan: `ROADMAP.md`. Decisions: `NOTES.md`.
 
 ## Licence
-MIT, see `LICENSE`.
+MIT, see `LICENSE`. The font Inter in `crates/sysmon-app/assets/fonts` has its own, the SIL Open Font
+License.

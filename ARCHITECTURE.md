@@ -16,6 +16,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `treemap` | `layout`: sizes to rectangles. `cells`: the nested picture of a folder |
 | `category` | File type from the extension; special folders like caches |
 | `filter` | `Selection`: the sizes when only some files count. `Shown`: a tree through a filter |
+| `duplicates` | Finds files with the same content in the background; only reads |
 | `hints` | Folders that take up unusually much space |
 
 ## sysmon-sensors
@@ -25,6 +26,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `reader` | `Reader::sample(now)`: finds and reads everything below `Roots` (`/proc`, `/sys`) |
 | `gpu` | AMD and Intel cards below `/sys/class/drm` |
 | `power` | Decides once per sample and device whether it may be asked, so that laptop cards can sleep |
+| `process` | Running programs, read only while somebody looks at them. `ProcessId` is number and start time |
 | `nvidia` | `NvidiaWatcher`: runs `nvidia-smi` on its own thread with a timeout |
 | `snapshot` | The data types |
 
@@ -33,14 +35,24 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 |---|---|
 | `state` | `State` and `Action`; `State::apply` is the only place that changes the state |
 | `app` | Runs effects (start and cancel scans), takes news from the threads |
-| `ui` | Draws the state and returns actions |
+| `ui` | Draws the state and returns actions. All fonts, sizes and general colours are in `ui::look` |
 | `picker` | The system's window for choosing a folder, on its own thread |
 | `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
 | `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |
+| `processes` | Groups and sorts processes, says which are protected, and ends them. The only place that ends programs |
+| `background` | The process without a window that warns and keeps values (`--background`). One per user, ends after logging out |
+| `warnings` | Pure decisions about what is wrong and when to tell it; sends messages with `gdbus` |
+| `settings` | What is switched on, in `~/.config/sysmon-desktop/settings.json` |
+| `trace` | Lets Timesaver measure the window and the sensor thread, only while it is open |
+| `heat` | Names the parts that are too hot |
 | `files` | Shows files in the file manager |
 | `history` | The last 60 seconds for the graphs. A missing value breaks the line |
+| `overlay` | The small display over other windows (`--overlay`), a process of its own |
+| `table` | Measured values as a table with changing columns, saved as CSV |
+| `archive` | The values of the last 30 days, written by the background process |
 | `monitor` | Thread that reads the sensors once per second |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
+| `update` | Looks for a newer release on GitHub, downloads and checks it, and hands it to the scripts in `packaging/` |
 | `cli`, `window`, `format` | Command line, real window, numbers as text |
 
 ## Data flow
@@ -59,3 +71,6 @@ Click or news from a thread → `Action` → `State::apply` → maybe an `Effect
 7. Taking something out of a `Tree` keeps all other ids valid. The result is the same as a new scan.
 8. Slow single tasks run with `App::start_job`; their result comes back as an `Action`.
 9. Loads and speeds need two samples. The first sample has none (`None`, shown as "–").
+10. A process is ended through a handle (pidfd) that is opened first and then compared with the start
+    time. So a new process with the same number is never hit.
+11. Only the background process warns, never the window. Both share nothing but the settings file.

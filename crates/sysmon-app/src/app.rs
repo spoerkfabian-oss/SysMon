@@ -1,19 +1,26 @@
 //! Connects the state with the window, the scanner and the sensors.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use sysmon_scan::ScanHandle;
+use sysmon_scan::{DuplicateSearch, ScanHandle};
 use sysmon_sensors::Snapshot;
+use trace_client::zone;
 
 use crate::drives::DriveInfo;
 use crate::picker;
-use crate::state::{Action, Effect, Generation, State};
+use crate::settings::{Settings, Store};
+use crate::state::{Action, Effect, Generation, Recording, State};
+use crate::table::{self, Saved, Table};
+use crate::trace::Tracer;
 use crate::ui::{self, Cache};
-use crate::{files, trash};
+use crate::{archive, background, files, monitor, overlay, processes, trash, update, warnings};
 
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -22,6 +29,7 @@ pub(crate) struct App {
     pub(crate) state: State,
     cache: Cache,
     scan: Option<(Generation, ScanHandle)>,
+    duplicates: Option<(Generation, DuplicateSearch)>,
     samples: Option<Receiver<Snapshot>>,
     drives: Option<Receiver<Vec<DriveInfo>>>,
     /// The open window for choosing a folder.
@@ -32,16 +40,32 @@ pub(crate) struct App {
     /// How many of them are running.
     jobs: usize,
     pub(crate) trash_command: Vec<OsString>,
+    /// An update that is installed as soon as the program ends.
+    waiting: Option<update::Waiting>,
+    /// Whether the samples need the running processes.
+    wants_processes: Arc<AtomicBool>,
+    tracer: Arc<Tracer>,
+    /// Where the settings are kept. `None` in tests and pictures.
+    store: Option<Arc<Store>>,
+    /// Starts the program that warns.
+    pub(crate) start_background: fn() -> io::Result<()>,
+    /// Starts the small display over other windows.
+    pub(crate) start_overlay: fn() -> io::Result<()>,
+    /// Asks for a place and saves a table there.
+    pub(crate) save_table: fn(Table) -> Saved,
+    /// Where the background program keeps its values.
+    pub(crate) archive: Option<PathBuf>,
 }
 
 impl App {
     pub(crate) fn new(ctx: &egui::Context) -> Self {
-        ui::set_style(ctx);
+        ui::apply(ctx);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         Self {
             state: State::new(home.filter(|home| home.is_absolute())),
             cache: Cache::default(),
             scan: None,
+            duplicates: None,
             samples: None,
             drives: None,
             picker: None,
@@ -49,6 +73,15 @@ impl App {
             results: channel(),
             jobs: 0,
             trash_command: trash::command(),
+            waiting: None,
+            wants_processes: Arc::default(),
+            tracer: Arc::default(),
+            store: None,
+            start_background: background::start,
+            start_overlay: overlay::start,
+            save_table: table::save,
+            // Tests must never touch the values of the user.
+            archive: if cfg!(test) { None } else { archive::folder() },
         }
     }
 
@@ -62,6 +95,45 @@ impl App {
         self.drives = Some(drives);
     }
 
+    /// Loads and keeps the settings in this file, and starts the program that warns.
+    pub(crate) fn use_settings(&mut self, file: Option<PathBuf>) {
+        let Some(file) = file else {
+            return;
+        };
+        if let Some(folder) = self.archive.clone() {
+            self.start_job(move || {
+                // Also when no new values are kept. What fails is tried again at the next start.
+                let _ = archive::delete_old(&folder, table::now());
+                None
+            });
+        }
+        self.state.settings = Settings::load(&file);
+        self.store = Some(Arc::new(Store::new(file)));
+        if self.state.settings.needs_background() {
+            let start = self.start_background;
+            self.start_job(move || {
+                // Nobody has asked for it, so a problem is no news. The settings window
+                // tells it when something is changed there.
+                let _ = start();
+                None
+            });
+        }
+        if self.state.settings.overlay.is_some() {
+            let start = self.start_overlay;
+            self.start_job(move || {
+                let _ = start();
+                None
+            });
+        }
+    }
+
+    /// Lets Timesaver measure this window, as far as the settings allow it.
+    pub(crate) fn start_tracer(&self) {
+        if let Some(store) = &self.store {
+            self.tracer.start(Arc::clone(store));
+        }
+    }
+
     /// Draws one frame and does what the user wants.
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
         self.news();
@@ -69,13 +141,37 @@ impl App {
             self.act(action);
             ui.ctx().request_repaint();
         }
-        if self.scan.is_some() {
+        if self.scan.is_some() || self.duplicates.is_some() {
             ui.ctx().request_repaint_after(PROGRESS_INTERVAL);
         }
     }
 
+    /// The window is about to be closed. That must not lose a recording.
+    pub(crate) fn close_requested(&mut self) {
+        if self.state.recording != Recording::Off {
+            use egui::ViewportCommand::{CancelClose, Focus, Minimized};
+            for command in [CancelClose, Minimized(false), Focus] {
+                self.ctx.send_viewport_cmd(command);
+            }
+            self.act(Action::AskClose);
+        }
+    }
+
+    /// Tells the monitor whether the processes are on the screen.
+    pub(crate) fn wants_processes(&self) -> Arc<AtomicBool> {
+        self.wants_processes.clone()
+    }
+
+    /// Measures the work for Timesaver.
+    pub(crate) fn tracer(&self) -> Arc<Tracer> {
+        Arc::clone(&self.tracer)
+    }
+
     pub(crate) fn act(&mut self, action: Action) {
-        if let Some(effect) = self.state.apply(action) {
+        let effect = self.state.apply(action);
+        let shown = self.state.shows_processes();
+        self.wants_processes.store(shown, Ordering::Relaxed);
+        if let Some(effect) = effect {
             self.run(effect);
         }
     }
@@ -91,6 +187,10 @@ impl App {
                 self.scan = Some((generation, sysmon_scan::start(path)));
             }
             Effect::CancelScan => self.scan = None,
+            Effect::FindDuplicates(generation, files) => {
+                self.duplicates = Some((generation, sysmon_scan::find_duplicates(files)));
+            }
+            Effect::CancelDuplicates => self.duplicates = None,
             Effect::PickFolder => {
                 // Only one window at a time.
                 if self.picker.is_none() {
@@ -101,10 +201,14 @@ impl App {
             Effect::ShowInFileManager(path) => {
                 self.start_job(move || files::show(&path).err().map(Action::Problem));
             }
-            Effect::CheckTrash(target, path, folder) => {
+            Effect::CheckTrash(target, path, folder, copies) => {
                 let home = self.state.home().map(Path::to_path_buf);
                 self.start_job(move || {
                     let result = trash::check(&path, folder, home.as_deref());
+                    let result = match copies {
+                        Some(copies) => result.and_then(|checked| checked.only_with_copy(copies)),
+                        None => result,
+                    };
                     Some(Action::TrashChecked(target, result))
                 });
             }
@@ -115,6 +219,92 @@ impl App {
                     Some(Action::TrashDone(target, outcome))
                 });
             }
+            Effect::EndProcesses(ids, force) => {
+                self.start_job(move || Some(Action::ProcessesEnded(processes::end(&ids, force))));
+            }
+            Effect::SaveSettings(settings) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                store.set(settings);
+                let (start, start_overlay) = (self.start_background, self.start_overlay);
+                self.start_job(move || {
+                    let saved = store.save();
+                    let settings = store.load();
+                    // What is switched off reads the settings and ends itself.
+                    let start_all = || {
+                        if settings.needs_background() {
+                            start().map_err(|error| ("the part without a window", error))?;
+                        }
+                        let overlay = settings.overlay.map_or(Ok(()), |_| start_overlay());
+                        overlay.map_err(|error| ("the small display", error))
+                    };
+                    let problem = match saved {
+                        Err(error) => Some(format!("This could not be changed ({error}).")),
+                        Ok(()) => start_all().err().map(|(part, error)| {
+                            format!("Saved, but {part} could not be started ({error}).")
+                        }),
+                    };
+                    Some(Action::SettingsLoaded(settings, problem))
+                });
+            }
+            Effect::LoadSettings => {
+                if let Some(store) = self.store.clone() {
+                    self.start_job(move || Some(Action::SettingsLoaded(store.load(), None)));
+                }
+            }
+            Effect::SaveRecording(mut table) => {
+                table.set_start(table::now() - monitor::now().as_secs() as i64);
+                let save = self.save_table;
+                self.start_job(move || Some(Action::RecordingSaved(save(table))));
+            }
+            Effect::ExportHistory => {
+                let save = self.save_table;
+                let folder = self.archive.clone();
+                self.start_job(move || {
+                    let since = table::now() - archive::DAYS * 24 * 60 * 60;
+                    let table = folder.map(|folder| archive::load(&folder, since));
+                    let table = table.unwrap_or_default();
+                    Some(Action::HistoryExported(if table.is_empty() {
+                        Saved::Failed(table, "there are none yet.".into())
+                    } else {
+                        save(table)
+                    }))
+                });
+            }
+            Effect::CloseWindow => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Effect::DeleteHistory => {
+                let folder = self.archive.clone();
+                self.start_job(move || {
+                    let result = folder.map_or(Ok(()), |folder| archive::delete(&folder));
+                    Some(Action::SettingsReport(match result {
+                        Ok(()) => Ok("The kept values are deleted.".into()),
+                        Err(error) => Err(format!("They could not be deleted ({error}).")),
+                    }))
+                });
+            }
+            Effect::TestWarning => self.start_job(|| {
+                Some(Action::SettingsReport(match warnings::test() {
+                    true => Ok("Sent. You should see it at the edge of the screen.".into()),
+                    false => Err("Your desktop did not accept the message.".into()),
+                }))
+            }),
+            Effect::CheckUpdate(asked, build) => {
+                self.start_job(move || Some(Action::UpdateChecked(asked, update::check(build))));
+            }
+            Effect::DownloadUpdate(release) => {
+                self.start_job(move || Some(Action::UpdateDownloaded(update::download(&release))));
+            }
+            Effect::InstallUpdate(package) => match update::install(package) {
+                Ok(waiting) => {
+                    self.waiting = Some(waiting);
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(error) => {
+                    let reason = format!("The update could not be started ({error}).");
+                    self.act(Action::UpdateFailed(reason));
+                }
+            },
         }
     }
 
@@ -147,6 +337,7 @@ impl App {
 
     /// Takes over what the background threads have found out.
     pub(crate) fn news(&mut self) {
+        zone!("Take over news");
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
             self.act(Action::Sample(sample));
         }
@@ -165,6 +356,7 @@ impl App {
                 }
             }
         }
+        self.news_of_duplicates();
         let Some((generation, scan)) = &self.scan else {
             return;
         };
@@ -174,6 +366,32 @@ impl App {
             self.act(Action::ScanFinished(generation, result));
         } else {
             self.act(Action::ScanProgress(progress));
+        }
+    }
+
+    fn news_of_duplicates(&mut self) {
+        let Some((generation, search)) = &self.duplicates else {
+            return;
+        };
+        let generation = *generation;
+        let shown = self.state.view.as_ref().map(|view| view.generation);
+        if shown != Some(generation) {
+            // Another folder is shown now. Dropping the search cancels it.
+            self.duplicates = None;
+        } else if let Some(found) = search.try_result() {
+            self.duplicates = None;
+            self.act(Action::DuplicatesFound(generation, found));
+        } else {
+            let progress = search.progress();
+            self.act(Action::DuplicatesProgress(generation, progress));
+        }
+    }
+
+    /// Waits for the running search for duplicates.
+    #[cfg(test)]
+    pub(crate) fn finish_duplicates(&mut self) {
+        if let Some((generation, search)) = self.duplicates.take() {
+            self.act(Action::DuplicatesFound(generation, search.wait()));
         }
     }
 

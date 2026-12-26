@@ -8,14 +8,20 @@
 - 2026-12-23: Answers in German, code and docs in English.
 - 2026-12-23: Licence MIT.
 - 2026-12-23: Phase 2 comes from another session. From now on only one session works on SysMon.
-- 2026-12-23: The session on branch `claude/affectionate-gauss-si8e8j` goes on with SysMon alone.
+- 2026-12-23, later: The session on branch `claude/fervent-babbage-0ba6gl` builds phase 4 and goes on
+  with SysMon alone. This replaces the earlier choice of `claude/affectionate-gauss-si8e8j`.
 - 2026-12-23: Test on the owner's Lenovo V17 G2 (Zorin OS 18): "everything works".
 - 2026-12-23: The whole user interface is in English. The hardware tab is a mix of the Windows task
   manager and HWMonitor. The lines in the treemap are thinner.
+- 2026-12-24: SysMon takes over the look of the owner's app Musiton: flat, square, dark.
+- 2026-12-24: SysMon warns of heat, full drives and full memory, always, also in the background. It must
+  be possible to switch it off. No warning about the battery.
+- 2026-12-24: Timesaver is a standard tool in every app, always built in, for example for finding bugs.
+- 2026-12-24: Before the next release: the largest files, duplicates, recording (with a button and always
+  in the background, both can be left off) and a display over games. Then everything is released together.
+- 2026-12-24: The processes get a third tab of their own.
 
 ## Decisions by Claude
-- 2026-12-23: Test versions come from the workflow "Test build", which only the owner starts. Claude's
-  cloud sessions may not create releases.
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
 - 2026-12-23: `Projekt-Leitfaden.md`, agents and skills are copies from the owner's Timesaver project.
 - 2026-12-23: Folder sizes use the space really taken on disk (blocks × 512), like `du`.
@@ -53,9 +59,55 @@
 - 2026-12-23: The load of Intel graphics and the power of the processor are not shown, because Linux
   gives them only to administrators. The window says so.
 - 2026-12-23: NVIDIA cards that may sleep are asked only every 10 seconds, too. A sleeping card stays
-  in the window with the note "Schläft gerade".
+  in the window with the note that it sleeps.
 - 2026-12-23: Names of AMD and Intel cards come from `/usr/share/misc/pci.ids` (package `pci.ids`,
   which the `.deb` should recommend). Without the list only the maker is shown.
+- 2026-12-23: The package is called `sysmon-desktop` (`/opt/sysmon-desktop`, `/usr/bin/sysmon-desktop`),
+  because Microsoft already has a `sysmon` for Linux. File names, `build.txt` and tags follow the
+  owner's other apps, so that Creative Hub can install SysMon.
+- 2026-12-23: Safer than the guide, section 7: the download has no name on the disk, so there is no
+  work folder to protect or tidy up. A small program of the package checks the file again as
+  administrator, on its own copy, and refuses other packages and older versions. A release without
+  a checksum is never installed.
+- 2026-12-23: Instead of a marker file, SysMon is started again with the result of the installation.
+- 2026-12-23: `ureq` with its own encryption and certificates, so that `curl` is not needed.
+- 2026-12-23: The workflow "Test build" is gone, because every release now has a package.
+- 2026-12-24: The process list is a part of the hardware tab. The processor share is of all cores
+  together, as in the Windows task manager. Memory is what a process does not share with others.
+- 2026-12-24: Processes with the same program file and kind of owner are one line. Programs that run
+  others (`python`, `bash`, `java` …) go by the name the process gives itself or by their script.
+  If neither is known, every process has its own line, because they may not belong together.
+- 2026-12-24: Ending first asks the program (SIGTERM). Only if it is still there after 4 seconds,
+  the window offers force (SIGKILL). No password and so no programs of the system.
+- 2026-12-24: `ui/look.rs` holds a copy of Musiton's values instead of depending on that repository.
+  Only the dark version. The colours of file types, hardware parts and "hot" stay, because they mean
+  something. The font Inter makes the program 1.2 MB bigger; its licence is in both packages.
+- 2026-12-24: Warnings come from a process of its own without a window. The package starts it after the
+  login for every user (`/etc/xdg/autostart`), so SysMon writes nothing into the user's autostart folder.
+  It ends when it cannot reach the desktop any more, because Linux does not end it by itself.
+- 2026-12-24: A problem must last 30 seconds. The same one is told again only after 10 good minutes, or
+  after the next login. Network and read-only drives are left out.
+- 2026-12-24: Settings are a small JSON file. What is missing in it counts as switched on.
+- 2026-12-24: Timesaver's client wakes up 100 times per second even without a viewer (0.3 % of a processor
+  core). So SysMon starts it only while something listens at port 47800, seen in `/proc/net/tcp`.
+- 2026-12-24: The client is pinned to a commit. To update it, change `rev` in `Cargo.toml`. The background
+  process that warns is not measured, because it must stay as small as possible.
+- 2026-12-24: "Warnings …" is now "Settings …", because there is more than one kind of setting.
+- 2026-12-24: Duplicates are compared with SHA-256 over the whole file. Hard links and the trash are left
+  out, because moving them away frees nothing. A group with one file left disappears from the list, so
+  the last copy is never offered. Before one goes to the trash from this list, SysMon looks whether it
+  and another copy are still unchanged.
+- 2026-12-24: Kept values: `~/.local/share/sysmon-desktop/history`, one file of JSON lines per day (UTC),
+  one line per minute. A line `columns` says what the numbers mean, because parts can come and go. Files
+  older than 30 days are deleted; these are SysMon's own files. Tables use the comma and `;` in countries
+  that write 12,5, else LibreOffice would read numbers as dates. Closing the window asks if a
+  recording is not saved yet, and an update waits for it.
+- 2026-12-24: The small display is a process of its own (`--overlay`) and always an X11 window that the
+  window manager leaves alone. Wayland lets no program put itself on top, but shows X11 windows through
+  Xwayland. Tried with mutter 46 on X11, also over a window in full screen; not yet on a Wayland desktop
+  or with a real game.
+- 2026-12-24: Timesaver's client is pinned to its build-13, which can show several programs at once. SysMon
+  gives it its name and build number, nothing else.
 
 ## Open questions for the owner
 - None.
@@ -73,20 +125,35 @@
 - 2026-12-23, phase 3: network, graphs of the last minute, AMD and Intel cards, heat warning by the
   maker's limits, use of the battery. Drawing the full tab takes 0.5 ms in a debug build. Later:
   parts on the left like in the task manager, tables of sensors like in HWMonitor.
+- 2026-12-23, phase 4: packages, release workflow, updater. Played through with the real window, a
+  stand-in for GitHub and a fake password window: found, downloaded, installed, started again.
+- 2026-12-24, phase 5: list of running programs. Reading 419 processes takes 6 ms per second. Played
+  through in the real window with two test programs, one of which ignored the polite request.
+- 2026-12-24, phase 6: warnings. The background process takes 2 MB of its own memory and about 0.02 %
+  of one processor core on the build machine, which has no sensors.
+- 2026-12-24, phase 8: largest files, duplicates, recording, values of the last days, small display, tab
+  for the processes. Recording, background and display were played through in real windows.
 
 ## Known issues
+- The window for saving a table comes from the system, like the folder window. It is not tested on a real
+  desktop yet, only the saving itself.
+- How warnings look on Zorin OS, and whether the background process lets a second graphics card fall
+  asleep, must still be checked on the owner's computer.
+- The list of names that the desktop needs (`processes::protection`) is written from general knowledge
+  of the desktops. It is not checked on Zorin OS yet.
 - If `/home` is a second view (bind mount) of a folder on a scanned drive, the home folder is not
   recognised there. The system's own rights should still prevent moving it to the trash.
 - Moving a folder out of a scan with 100,000 files that have a second name elsewhere takes 20 ms.
 - Trash and file manager are not tested on a real desktop yet, only `gio trash` itself.
 - After moving something to the trash, a trash folder inside the scan does not grow in the window.
-- The window needs `libxkbcommon-x11.so` (package `libxkbcommon-x11-0`) and does not start under
-  X11 without it. The `.deb` in phase 4 must depend on it.
 - The folder window comes from the system (desktop portal, else `zenity`). The build machine has
-  neither, so it is not tested with a real desktop yet. Without both, the button does nothing.
-  The `.deb` in phase 4 must depend on one of them.
+  neither, so it is not tested with a real desktop yet. Without both, the button does nothing;
+  the `.deb` depends on one of them.
 - The build machine has no temperature sensors, fans, battery or graphics card. These parts are
   tested only with made-up files in the documented format, not on real hardware yet.
 - btrfs snapshots may count shared data several times.
 - Whether a laptop's second card really falls asleep while SysMon runs must be checked on a real laptop.
 - With two NVIDIA cards, `nvidia-smi` also asks a sleeping one while the other is awake.
+- The checksum of an update comes from the same GitHub account as the file. It finds damage, but does
+  not help if somebody takes over the account. Signed packages would.
+- The password window (`pkexec`) and the menu entry must still be checked on the owner's computer.

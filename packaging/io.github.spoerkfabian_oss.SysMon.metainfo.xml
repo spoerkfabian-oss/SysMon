@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.spoerkfabian_oss.SysMon</id>
+  <name>SysMon</name>
+  <summary>See what fills up the disk and how the hardware is doing</summary>
+  <summary xml:lang="de">Zeigt, was den Speicherplatz belegt und wie es der Hardware geht</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.spoerkfabian_oss">
+    <name>spoerkfabian-oss</name>
+  </developer>
+  <description>
+    <p>
+      SysMon scans folders and drives and shows their files as coloured rectangles, so that
+      large files and folders stand out. Unneeded files can be moved to the trash.
+    </p>
+    <p>
+      The hardware tab shows load, clock, temperatures, fans, memory, disks, network,
+      graphics cards and battery, with graphs of the last minute.
+    </p>
+    <p>
+      It lists the running programs and warns when something is too hot or almost full.
+    </p>
+  </description>
+  <launchable type="desktop-id">sysmon.desktop</launchable>
+  <url type="homepage">https://github.com/spoerkfabian-oss/SysMon</url>
+  <provides>
+    <binary>sysmon-desktop</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

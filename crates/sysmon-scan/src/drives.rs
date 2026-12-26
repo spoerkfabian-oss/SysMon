@@ -26,6 +26,8 @@ pub struct Space {
     pub used: u64,
     /// What a normal user can still fill. Some space is kept for the system.
     pub available: u64,
+    /// Whether nobody can write on it, for example a DVD.
+    pub read_only: bool,
 }
 
 const NETWORK: [&str; 6] = ["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone"];
@@ -86,6 +88,7 @@ pub fn space(point: &Path) -> io::Result<Space> {
         total: bytes(data.f_blocks),
         used: bytes(data.f_blocks.saturating_sub(data.f_bfree)),
         available: bytes(data.f_bavail),
+        read_only: data.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY),
     })
 }
 

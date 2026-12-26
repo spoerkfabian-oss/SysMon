@@ -1,15 +1,23 @@
 use std::ffi::OsString;
 use std::fs;
+use std::ops::Range;
 use std::time::Duration;
 
-use egui::{Key, vec2};
-use sysmon_scan::{Drive, Hint, Kind, Reason, Tree};
-use sysmon_sensors::{Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Reader, Roots, Snapshot};
+use egui::{Color32, Event, Key, vec2};
+use sysmon_scan::{Drive, Found, Hint, Kind, Reason, Tree};
+use sysmon_sensors::{
+    Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Process, ProcessId, Reader, Roots, Snapshot,
+};
 use tempfile::TempDir;
 
+use crate::archive::Archive;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
-use crate::state::{Action, Page, Tab};
+use crate::processes::Ended;
+use crate::settings::{Corner, Settings};
+use crate::state::{Action, Asked, Effect, Listing, Page, Recording, Search, Tab, Update};
+use crate::table::Saved;
+use crate::update::{Origin, Package, Release, UpdateError};
 
 fn program() -> Headless {
     Headless::new(vec2(1200.0, 700.0), 1.0)
@@ -768,4 +776,599 @@ fn a_hot_processor_is_named_once() {
     program.wait();
     assert!(program.texts().contains(&"Hot: CPU (97 °C)"));
     assert!(shows(&program, "power of the CPU"));
+    // The chosen entry has the red mark at its left edge; the words are not red there.
+    let row = program.button("CPU").unwrap().y as usize;
+    let marks = pixels(&program, 0..30, row..row + 1);
+    assert!(marks.contains(&super::look::HOT));
+    let words = pixels(&program, 80..230, row - 25..row + 25);
+    assert!(!words.contains(&super::look::HOT) && words.contains(&super::look::SELECTED));
+}
+
+fn pixels(program: &Headless, columns: Range<usize>, rows: Range<usize>) -> Vec<Color32> {
+    let image = program.screenshot();
+    let pixels = rows.flat_map(|y| columns.clone().map(move |x| (x, y)));
+    pixels.map(|(x, y)| image[(x, y)]).collect()
+}
+
+#[test]
+fn the_dangerous_button_shows_focus_and_mouse() {
+    let (mut program, _) = process_list();
+    click(&mut program, "game");
+    click(&mut program, "End program …");
+    let place = program.button("End program").unwrap();
+    // The upper edge of the button; its text is lower.
+    let (x, y) = (place.x as usize, place.y as usize);
+    let edge = |program: &Headless| pixels(program, x..x + 1, y - 14..y - 7);
+    let calm = edge(&program);
+    assert!(!calm.contains(&Color32::WHITE));
+    program.key(Key::Tab);
+    assert!(edge(&program).contains(&Color32::WHITE), "has the focus");
+    program.key(Key::Tab);
+    program.input([Event::PointerMoved(place)]);
+    assert_ne!(edge(&program), calm, "is under the mouse");
+}
+
+#[test]
+fn a_copy_built_by_hand_says_that_it_does_not_update() {
+    let mut program = program();
+    program.app.act(Action::CheckUpdate(Asked::Automatically));
+    assert!(
+        program.app.state.update_message.is_none(),
+        "quiet at the start"
+    );
+    click(&mut program, "Check for updates");
+    assert!(shows(&program, "does not update itself"));
+    click(&mut program, "OK");
+    assert!(!shows(&program, "does not update itself"));
+}
+
+#[test]
+fn an_update_is_installed_only_after_a_question() {
+    let mut program = program();
+    let found = Ok(Some(Release::unreachable(12)));
+    program
+        .app
+        .act(Action::UpdateChecked(Asked::Automatically, found));
+    program.wait();
+    assert!(!shows(&program, "Install the update?"));
+    click(&mut program, "Update available");
+    assert!(shows(&program, "SysMon build 12 (9.0 MB)"));
+    // The Enter key must not install anything by accident.
+    program.key(Key::Enter);
+    assert!(!shows(&program, "Install the update?"));
+    assert!(matches!(program.app.state.update, Update::Available(_)));
+    click(&mut program, "Update available");
+    click(&mut program, "Install");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "GitHub could not be reached"));
+    assert!(
+        program.button("Update available").is_some(),
+        "can be tried again"
+    );
+}
+
+#[test]
+fn only_a_check_by_the_user_reports_problems() {
+    for (asked, message) in [(Asked::ByUser, true), (Asked::Automatically, false)] {
+        for result in [Ok(None), Err(UpdateError::Answer)] {
+            let mut program = program();
+            program.app.act(Action::UpdateChecked(asked, result));
+            assert_eq!(program.app.state.update_message.is_some(), message);
+        }
+    }
+}
+
+#[test]
+fn an_update_waits_for_the_trash() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    let state = &mut program.app.state;
+    let view = state.view.as_ref().unwrap();
+    let file = view.scan.tree.children(Tree::ROOT)[0];
+    state.origin = Origin::Package(11);
+    let check = state.apply(Action::CheckUpdate(Asked::ByUser));
+    assert_eq!(check, Some(Effect::CheckUpdate(Asked::ByUser, 11)));
+    let found = Ok(Some(Release::unreachable(12)));
+    state.apply(Action::UpdateChecked(Asked::ByUser, found));
+    assert!(state.apply(Action::ConfirmUpdate).is_some());
+    assert!(state.apply(Action::AskTrash(file)).is_some());
+    let package = Package::empty();
+    assert_eq!(state.apply(Action::UpdateDownloaded(Ok(package))), None);
+    let effect = state.apply(Action::CancelTrash);
+    assert!(matches!(effect, Some(Effect::InstallUpdate(_))));
+    assert!(!state.may_trash(file), "nothing new while SysMon closes");
+}
+
+#[test]
+fn the_result_of_an_update_is_shown() {
+    let mut program = program();
+    program.app.act(Action::UpdateEnded(126));
+    program.wait();
+    assert!(shows(&program, "the password was not entered"));
+}
+
+/// The list with a browser of two processes, a system service and a game.
+fn process_list() -> (Headless, Vec<ProcessId>) {
+    let mut program = program();
+    let id = ProcessId::current(std::process::id()).unwrap();
+    let process = |name: &str, pid, load, own| Process {
+        id: id.with_pid(pid),
+        name: name.into(),
+        load: Some(load),
+        memory: Some(3 << 20),
+        own,
+        runner: false,
+    };
+    let processes = vec![
+        process("web", 901, 4.0, true),
+        process("web", 902, 3.0, true),
+        process("service", 903, 1.0, false),
+        process("game", 904, 50.0, true),
+    ];
+    let ids = processes.iter().map(|process| process.id).collect();
+    program.app.act(Action::Sample(Snapshot {
+        processes,
+        ..Snapshot::default()
+    }));
+    click(&mut program, "Hardware");
+    assert!(!program.app.state.shows_processes());
+    assert!(!shows(&program, "End program"));
+    click(&mut program, "Processes");
+    assert!(program.app.state.shows_processes());
+    (program, ids)
+}
+
+#[test]
+fn programs_are_sorted_and_searched() {
+    let (mut program, _) = process_list();
+    let height = |program: &Headless, name| program.button(name).unwrap().y;
+    assert!(height(&program, "game") < height(&program, "web (2)"));
+    click(&mut program, "Sort by Name");
+    assert!(height(&program, "service") < height(&program, "web (2)"));
+    click(&mut program, "Expand: web");
+    assert!(program.button("Process 902").is_some());
+    program.app.act(Action::SearchProcesses("GA".into()));
+    program.wait();
+    assert!(program.button("game").is_some() && program.button("web (2)").is_none());
+}
+
+#[test]
+fn a_program_is_ended_only_after_a_question() {
+    let (mut program, ids) = process_list();
+    click(&mut program, "End program …");
+    assert!(!shows(&program, "End “"), "nothing is selected");
+    click(&mut program, "service");
+    assert!(shows(&program, "service: It belongs to the system"));
+    click(&mut program, "End program …");
+    assert!(!shows(&program, "End “"));
+
+    click(&mut program, "web (2)");
+    click(&mut program, "End program …");
+    assert!(shows(&program, "End “web”?") && shows(&program, "2 processes: 901, 902"));
+    program.key(Key::Enter);
+    assert!(!shows(&program, "End “"), "the Enter key ends nothing");
+    assert!(program.app.state.processes.ending.is_none());
+
+    // From here on without the window, so that the test ends nothing real.
+    let state = &mut program.app.state;
+    state.apply(Action::AskEnd);
+    let effect = state.apply(Action::ConfirmEnd);
+    let [web, other, ..] = ids[..] else { panic!() };
+    assert_eq!(effect, Some(Effect::EndProcesses(vec![web, other], false)));
+    assert_eq!(state.apply(Action::ConfirmEnd), None, "only once");
+    state.apply(Action::ProcessesEnded(Ended {
+        remaining: vec![other],
+        refused: false,
+    }));
+    program.wait();
+    assert!(shows(&program, "“web” does not react"));
+    let state = &mut program.app.state;
+    let effect = state.apply(Action::ConfirmEnd);
+    assert_eq!(effect, Some(Effect::EndProcesses(vec![other], true)));
+    state.apply(Action::ProcessesEnded(Ended::default()));
+    program.wait();
+    assert!(shows(&program, "“web” was ended."));
+}
+
+#[test]
+fn only_what_is_visible_can_be_ended() {
+    let (mut program, ids) = process_list();
+    click(&mut program, "Expand: web");
+    click(&mut program, "Process 902");
+    click(&mut program, "End program …");
+    assert!(shows(&program, "End “Process 902 of web”?"));
+    let ending = program.app.state.processes.ending.clone().unwrap();
+    assert_eq!(ending.ids, [ids[1]]);
+    click(&mut program, "Cancel");
+    click(&mut program, "Collapse: web");
+    assert_eq!(program.app.state.processes.selected, None);
+    click(&mut program, "game");
+    program.app.act(Action::SearchProcesses("web".into()));
+    program.wait();
+    click(&mut program, "End program …");
+    assert!(!shows(&program, "End “"));
+}
+
+#[test]
+fn warnings_can_be_switched_off() {
+    let mut program = program();
+    click(&mut program, "Settings …");
+    assert!(program.app.state.settings.warns());
+    let kind = |program: &mut Headless, label| {
+        let place = program.text(label).unwrap();
+        program.click(place);
+    };
+    kind(&mut program, "Something is too hot");
+    let settings = program.app.state.settings;
+    assert_eq!(
+        settings,
+        Settings {
+            heat: false,
+            ..Settings::default()
+        }
+    );
+    kind(&mut program, "Warn me, also when SysMon is closed");
+    assert!(!program.app.state.settings.warns());
+    let report = Action::SettingsReport(Err("no room".into()));
+    program.app.act(report);
+    program.wait();
+    assert!(shows(&program, "no room"));
+    click(&mut program, "Close");
+    assert!(program.app.state.settings_window.is_none());
+
+    click(&mut program, "Settings …");
+    kind(&mut program, "Let Timesaver measure SysMon");
+    assert!(!program.app.state.settings.timesaver);
+
+    click(&mut program, "Top right");
+    assert_eq!(program.app.state.settings.overlay, Some(Corner::TopRight));
+    click(&mut program, "Off");
+    assert_eq!(program.app.state.settings.overlay, None);
+
+    let state = &mut program.app.state;
+    let effect = state.apply(Action::ChangeSettings(Settings::default()));
+    assert_eq!(effect, Some(Effect::SaveSettings(Settings::default())));
+}
+
+#[test]
+fn settings_are_kept_and_shared_between_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config/settings.json");
+    let window = || {
+        let mut program = program();
+        program.app.start_background = || Err(std::io::Error::other("started"));
+        program.app.use_settings(Some(file.clone()));
+        program.app.finish_jobs();
+        program
+    };
+    let message = |program: &Headless| match &program.app.state.settings_window.as_ref()?.message {
+        Some(Err(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let (mut first, mut second) = (window(), window());
+    let off = Settings {
+        warn: false,
+        history: false,
+        ..Settings::default()
+    };
+    first.app.act(Action::OpenSettings);
+    let quiet = Settings {
+        warn: false,
+        ..Settings::default()
+    };
+    first.app.act(Action::ChangeSettings(quiet));
+    first.app.finish_jobs();
+    assert!(message(&first).is_some(), "still needed for the history");
+    first.app.act(Action::OpenSettings);
+    first.app.act(Action::ChangeSettings(off));
+    first.app.finish_jobs();
+    assert_eq!(Settings::load(&file), off);
+    assert_eq!(message(&first), None, "nothing to start");
+
+    // The other window learns of it before anything can be changed there.
+    assert!(second.app.state.settings.warns());
+    second.app.act(Action::OpenSettings);
+    second.app.finish_jobs();
+    assert_eq!(second.app.state.settings, off);
+    assert_eq!(window().app.state.settings, off);
+
+    second.app.act(Action::ChangeSettings(Settings::default()));
+    second.app.finish_jobs();
+    assert!(message(&second).unwrap().contains("started"));
+    assert!(Settings::load(&file).warns());
+}
+
+#[test]
+fn settings_that_cannot_be_saved_are_not_shown_as_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config"), "a file, not a folder").unwrap();
+    let mut program = program();
+    program.app.start_background = || Ok(());
+    program
+        .app
+        .use_settings(Some(dir.path().join("config/settings.json")));
+    program.app.act(Action::OpenSettings);
+    let off = Settings {
+        warn: false,
+        ..Settings::default()
+    };
+    program.app.act(Action::ChangeSettings(off));
+    program.app.finish_jobs();
+    assert_eq!(program.app.state.settings, Settings::default());
+    program.wait();
+    assert!(shows(&program, "could not be changed"));
+}
+
+#[test]
+fn the_largest_files_are_listed_from_everywhere() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    assert!(program.button("a.mkv").is_none());
+    click(&mut program, "Largest files");
+    let height = |program: &Headless, name: &str| program.button(name).unwrap().y;
+    assert!(height(&program, "a.mkv") < height(&program, "notes.txt"));
+    assert!(program.button("films/").is_none());
+    click(&mut program, "a.mkv");
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.scan.tree.name(view.selected.unwrap()), "a.mkv");
+    // The filter counts here, too.
+    click(&mut program, "Documents");
+    assert!(program.button("a.mkv").is_none());
+    assert!(program.button("notes.txt").is_some());
+}
+
+#[test]
+fn duplicates_are_found_and_the_last_copy_leaves_the_list() {
+    let dir = folder();
+    let copy = dir.path().join("copy.mkv");
+    fs::copy(dir.path().join("films/old/a.mkv"), &copy).unwrap();
+    let mut program = scanned(&dir);
+    click(&mut program, "Duplicates");
+    assert!(program.button("a.mkv").is_none(), "only after a click");
+    click(&mut program, "Look for duplicates");
+    program.app.finish_duplicates();
+    program.wait();
+    assert!(shows(&program, "2 times the same"));
+    assert!(program.button("a.mkv").is_some());
+
+    // One of them goes to the trash.
+    let home = tempfile::tempdir().unwrap();
+    set_trash(
+        &mut program,
+        &home,
+        &format!("mv \"$1\" {}", home.path().display()),
+    );
+    let place = program.button("copy.mkv").unwrap();
+    program.right_click(place);
+    click(&mut program, "Move to trash …");
+    program.app.finish_jobs();
+    program.wait();
+    click(&mut program, "Move to trash");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(!copy.exists());
+    assert!(program.button("a.mkv").is_none(), "no longer a duplicate");
+    assert!(shows(&program, "No two files here"));
+}
+
+#[test]
+fn a_new_scan_ends_the_search_for_duplicates() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    program.app.act(Action::ShowList(Listing::Duplicates));
+    program.app.act(Action::FindDuplicates);
+    let old = program.app.state.view.as_ref().unwrap().generation;
+    program.app.act(Action::ScanFolder(dir.path().into()));
+    program.wait();
+    let late = Found::default();
+    program.app.act(Action::DuplicatesFound(old, late));
+    program.wait();
+    let view = program.app.state.view.as_ref().unwrap();
+    assert_eq!(view.duplicates, Search::NotStarted);
+    click(&mut program, "Duplicates");
+    click(&mut program, "Look for duplicates");
+    program.app.act(Action::CancelDuplicates);
+    program.wait();
+    assert!(program.button("Look for duplicates").is_some());
+}
+
+#[test]
+fn a_recording_is_only_gone_when_it_is_saved_or_discarded() {
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let sample = |program: &mut Headless, second| {
+        program.app.act(Action::Sample(busy_computer(second)));
+        program.wait();
+    };
+    sample(&mut program, 1);
+    click(&mut program, "Record");
+    for second in 2..64 {
+        sample(&mut program, second);
+    }
+    assert!(shows(&program, "0:01:02"));
+    // An update would close the window.
+    program.app.state.update = Update::Ready(Package::empty());
+    program.app.act(Action::CloseTableMessage);
+    assert!(matches!(program.app.state.update, Update::Ready(_)));
+    program.wait();
+    assert!(shows(&program, "The update waits"));
+    program.app.state.update = Update::None;
+
+    program.app.save_table = |table| {
+        assert_eq!(table.len(), 62);
+        Saved::Failed(table, "no room".into())
+    };
+    click(&mut program, "Stop and save …");
+    program.app.finish_jobs();
+    sample(&mut program, 64);
+    assert!(shows(&program, "no room"));
+    assert!(shows(&program, "(0:01:02) is not saved yet"));
+
+    program.app.save_table = Saved::Cancelled;
+    click(&mut program, "Save …");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(!shows(&program, "no room"));
+    assert!(shows(&program, "not saved yet"));
+
+    program.app.save_table = |_| Saved::Yes("/home/me/values.csv".into());
+    click(&mut program, "Save …");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "Saved as /home/me/values.csv"));
+    click(&mut program, "Record");
+    sample(&mut program, 65);
+    assert!(shows(&program, "0:00:01"), "starts from the beginning");
+}
+
+#[test]
+fn a_recording_ends_after_a_day() {
+    let mut state = crate::state::State::new(None);
+    state.apply(Action::StartRecording);
+    let sample = |second| {
+        Action::Sample(Snapshot {
+            time: Duration::from_secs(second),
+            ..Snapshot::default()
+        })
+    };
+    for second in 1..24 * 60 * 60 {
+        assert_eq!(state.apply(sample(second)), None);
+    }
+    let end = state.apply(sample(24 * 60 * 60));
+    assert!(matches!(end, Some(Effect::SaveRecording(table)) if table.len() == 24 * 60 * 60));
+}
+
+#[test]
+fn the_values_of_the_last_days_can_be_saved_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = program();
+    program.app.archive = Some(dir.path().into());
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.app.act(Action::Sample(busy_computer(1)));
+    program.wait();
+    program.app.save_table = |table| {
+        assert_eq!(table.len(), 1);
+        Saved::Yes("days.csv".into())
+    };
+    let save = |program: &mut Headless| {
+        click(program, "Save the last days …");
+        program.app.finish_jobs();
+        program.wait();
+    };
+    save(&mut program);
+    assert!(shows(&program, "there are none yet"));
+
+    let mut archive = Archive::new(dir.path().into());
+    let values = crate::table::measure(&busy_computer(1));
+    archive.add(crate::table::now(), values).unwrap();
+    archive.finish().unwrap();
+    save(&mut program);
+    assert!(shows(&program, "Saved as days.csv"));
+
+    click(&mut program, "Settings …");
+    click(&mut program, "Delete the kept values …");
+    click(&mut program, "Keep them");
+    program.app.act(Action::DeleteHistory);
+    program.app.finish_jobs();
+    assert_eq!(
+        dir.path().read_dir().unwrap().count(),
+        1,
+        "only after a yes"
+    );
+    click(&mut program, "Delete the kept values …");
+    click(&mut program, "Delete");
+    program.app.finish_jobs();
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn the_small_display_starts_when_it_is_switched_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let mut program = program();
+    program.app.start_background = || Ok(());
+    program.app.start_overlay = || Err(std::io::Error::other("no X11"));
+    program.app.use_settings(Some(file.clone()));
+    program.app.act(Action::OpenSettings);
+    let mut settings = Settings {
+        memory: false,
+        ..Settings::default()
+    };
+    program.app.act(Action::ChangeSettings(settings));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(!shows(&program, "no X11"));
+    settings.overlay = Some(Corner::BottomLeft);
+    program.app.act(Action::ChangeSettings(settings));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(
+        &program,
+        "Saved, but the small display could not be started (no X11)"
+    ));
+    assert_eq!(Settings::load(&file), settings);
+}
+
+#[test]
+fn closing_the_window_asks_about_a_recording() {
+    let mut program = program();
+    program.app.close_requested();
+    assert!(!program.app.state.closing, "nothing to lose");
+    program.app.act(Action::StartRecording);
+    program.app.act(Action::Sample(busy_computer(1)));
+    program.app.close_requested();
+    program.wait();
+    assert!(shows(&program, "Close without saving"));
+    program.key(Key::Enter);
+    assert!(!shows(&program, "Close without saving"));
+    assert!(matches!(program.app.state.recording, Recording::Running(_)));
+    program.app.close_requested();
+    let effect = program.app.state.apply(Action::CloseAnyway);
+    assert_eq!(effect, Some(Effect::CloseWindow));
+    program.app.close_requested();
+    assert!(!program.app.state.closing);
+}
+
+#[test]
+fn the_last_copy_is_not_trashed_as_a_duplicate() {
+    let dir = folder();
+    let copy = dir.path().join("copy.mkv");
+    let original = dir.path().join("films/old/a.mkv");
+    fs::copy(&original, &copy).unwrap();
+    let mut program = scanned(&dir);
+    click(&mut program, "Duplicates");
+    click(&mut program, "Look for duplicates");
+    program.app.finish_duplicates();
+    program.wait();
+    // Changed by another program after the search.
+    fs::write(&original, "another film").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    set_trash(&mut program, &home, "exit 1");
+    let place = program.button("copy.mkv").unwrap();
+    program.right_click(place);
+    click(&mut program, "Move to trash …");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "may be the only one"));
+    assert!(program.app.state.trash.is_none());
+    assert!(copy.exists());
+
+    // The same if it happens while the question is open.
+    fs::copy(&copy, &original).unwrap();
+    program.app.act(Action::FindDuplicates);
+    program.app.finish_duplicates();
+    program.wait();
+    let place = program.button("copy.mkv").unwrap();
+    program.right_click(place);
+    click(&mut program, "Move to trash …");
+    program.app.finish_jobs();
+    program.wait();
+    fs::remove_file(&original).unwrap();
+    set_trash(&mut program, &home, "rm -- \"$1\"");
+    click(&mut program, "Move to trash");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "may be the only one"));
+    assert!(copy.exists());
 }

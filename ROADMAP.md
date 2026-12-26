@@ -6,7 +6,11 @@
 | 1 | Core scanner, sensor reader, basic window with both tabs | done |
 | 2 | Disk space tab complete | done |
 | 3 | Hardware tab complete | done |
-| 4 | Packages and automatic updates | open |
+| 4 | Packages and automatic updates | done, first release `build-1` |
+| 5 | List of running programs | done |
+| 6 | Warnings | done |
+| 7 | Timesaver built in | done |
+| 8 | More for the disk, recording, overlay | done |
 
 A phase starts only when every box of the phase before it is ticked.
 
@@ -43,8 +47,33 @@ A phase starts only when every box of the phase before it is ticked.
 
 ## Phase 4 – Packages and automatic updates
 As in `Projekt-Leitfaden.md`, section 7, Linux part only.
-- [ ] `.deb` and `.tar.gz` with menu entry, icon and AppStream `metainfo.xml`
-- [ ] Workflow "Installers": running build number (`build-<n>`), five newest releases are kept
-- [ ] Self-updater with SHA-256 check and private work folder
-- [ ] Failed updates are reported once at the next start
-- [ ] Update played through once in a container with a fake `pkexec`
+- [x] `.deb` and `.tar.gz` with menu entry, icon and AppStream `metainfo.xml`
+- [x] Workflow "Installers": running build number (`build-<n>`), five newest releases are kept
+- [x] Self-updater with SHA-256 check and a download that no other user can reach
+- [x] Failed updates are reported once at the next start
+- [x] Update played through once in a container with a fake `pkexec`
+
+## Phase 5 – Running programs
+- [x] List with name, processor and memory, one line per program, sortable and searchable
+- [x] End a program only after a question; by force only after a second one
+- [x] Programs of others, of the desktop and SysMon itself are protected
+- [x] Read only while the list is on the screen; speed measured
+
+## Phase 6 – Warnings
+- [x] Messages of the desktop when something is too hot, a drive is almost full or memory runs out
+- [x] Also while the window is closed; every kind and everything can be switched off
+- [x] Each problem is told once, short peaks never
+- [x] Played through with a real message service, an update of the program and logging out
+
+## Phase 7 – Timesaver built in
+- [x] Timesaver sees each frame, the list, the treemap and each reading of the sensors
+- [x] Costs nothing while Timesaver is closed; can be switched off
+- [x] Played through with the real Timesaver
+
+## Phase 8 – More for the disk, recording, overlay
+- [x] The largest files of a folder as a list
+- [x] Files with the same content, with progress and a way to stop
+- [x] Record values with a button and save them as a table
+- [x] The last days in the background, can be switched off
+- [x] A small display over other windows and games
+- [x] The processes in a tab of their own

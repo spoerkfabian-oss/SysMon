@@ -222,6 +222,63 @@ pub fn pci_name(list: &str, vendor: &str, device: &str) -> Option<String> {
     Some(inside.unwrap_or(name).to_owned())
 }
 
+/// What `/proc/<number>/stat` says about a process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessStat {
+    /// Name, cut after 15 bytes.
+    pub name: String,
+    /// Whether it is a part of the kernel and not a program.
+    pub kernel: bool,
+    /// Whether it has ended and only its number is left.
+    pub ended: bool,
+    /// Processor time in clock ticks.
+    pub ticks: u64,
+    /// Start in clock ticks since the start of the computer.
+    pub started: u64,
+}
+
+/// Reads `/proc/<number>/stat`.
+pub fn process_stat(text: &str) -> Option<ProcessStat> {
+    const KERNEL: u64 = 0x0020_0000;
+    // The name can contain spaces and brackets itself.
+    let (start, rest) = text.rsplit_once(')')?;
+    let (_, name) = start.split_once('(')?;
+    // The first one is number 3 in the documentation.
+    let fields: Vec<_> = rest.split_ascii_whitespace().collect();
+    let number = |place: usize| fields.get(place - 3)?.parse::<u64>().ok();
+    Some(ProcessStat {
+        name: name.to_owned(),
+        kernel: number(9)? & KERNEL != 0,
+        ended: matches!(*fields.first()?, "Z" | "X"),
+        ticks: number(14)?.checked_add(number(15)?)?,
+        started: number(22)?,
+    })
+}
+
+/// Reads `/proc/<number>/statm`: pages in main memory that are not shared.
+pub fn statm(text: &str) -> Option<u64> {
+    let mut fields = text.split_ascii_whitespace().skip(1).map(str::parse::<u64>);
+    let (resident, shared) = (fields.next()?.ok()?, fields.next()?.ok()?);
+    Some(resident.saturating_sub(shared))
+}
+
+/// The file name of the script that a runner like Python runs, from `/proc/<number>/cmdline`. Only
+/// if it is clear which word that is: the first one, or the one after `-jar`.
+pub fn script(command: &str) -> Option<String> {
+    let mut words = command.split('\0').skip(1);
+    let first = words.next()?;
+    let path = if first.starts_with('-') {
+        std::iter::once(first)
+            .chain(words.by_ref())
+            .find(|word| *word == "-jar")?;
+        words.next()?
+    } else {
+        first
+    };
+    let name = path.rsplit('/').next()?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +440,46 @@ NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.
     fn numbers_can_be_negative() {
         assert_eq!(number("-5000\n"), Some(-5000));
         assert_eq!(number("N/A\n"), None);
+    }
+
+    #[test]
+    fn a_process_with_a_difficult_name() {
+        let text = "26707 (a (b) c) R 26693 26707 26693 0 -1 4194304 83 0 0 0 12 30 0 0 20 0 1 0 \
+                    13278 2793472 398 18446744073709551615 0 0 0\n";
+        let stat = process_stat(text).unwrap();
+        assert_eq!(stat.name, "a (b) c");
+        assert_eq!((stat.ticks, stat.started), (42, 13278));
+        assert!(!stat.kernel && !stat.ended);
+        let ended = process_stat(&text.replace(") R", ") Z")).unwrap();
+        assert!(ended.ended);
+    }
+
+    #[test]
+    fn a_broken_process_is_nothing() {
+        for text in ["", "1 (a", "1 (a)", "1 (a) R 1 2 3", ") ("] {
+            assert_eq!(process_stat(text), None, "{text}");
+        }
+        assert_eq!(statm("715 411 381 5 0 126 0\n"), Some(30));
+        assert_eq!(statm("715"), None);
+    }
+
+    #[test]
+    fn the_script_of_a_runner() {
+        let name = |text: &str| script(&text.replace(' ', "\0"));
+        assert_eq!(name("python3 /opt/a.py --x "), Some("a.py".into()));
+        assert_eq!(
+            name("java -Xmx1g -jar /opt/game.jar "),
+            Some("game.jar".into())
+        );
+        for unclear in [
+            "",
+            "bash",
+            "bash ",
+            "python3 -c x ",
+            "java -cp a.jar Main ",
+            "java -jar",
+        ] {
+            assert_eq!(name(unclear), None, "{unclear}");
+        }
     }
 }

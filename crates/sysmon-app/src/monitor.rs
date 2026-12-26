@@ -1,20 +1,43 @@
 //! Reads the hardware once per second in the background.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
 
 use rustix::time::{ClockId, clock_gettime};
 use sysmon_sensors::{NvidiaWatcher, Reader, Roots, Snapshot};
+use trace_client::{frame_mark, zone};
+
+use crate::trace::Traced;
 
 const INTERVAL: Duration = Duration::from_secs(1);
+const NVIDIA: Duration = Duration::from_secs(2);
 
-/// Starts reading. Ends when the receiver is dropped.
-pub(crate) fn start(ctx: egui::Context) -> Receiver<Snapshot> {
+/// Starts reading. Ends when the receiver is dropped. Reads the processes only while
+/// `processes` is set.
+pub(crate) fn start(
+    ctx: egui::Context,
+    processes: Arc<AtomicBool>,
+    mut traced: Traced,
+) -> Receiver<Snapshot> {
     let (sender, receiver) = channel();
     thread::spawn(move || {
-        let mut source = Source::new();
-        while sender.send(source.sample()).is_ok() {
+        let mut source = Source::new(NVIDIA);
+        loop {
+            source
+                .reader
+                .watch_processes(processes.load(Ordering::Relaxed));
+            traced.follow();
+            let sample = {
+                zone!("Read the sensors");
+                source.sample()
+            };
+            frame_mark!("Sensors");
+            if sender.send(sample).is_err() {
+                break;
+            }
             ctx.request_repaint();
             thread::sleep(INTERVAL);
         }
@@ -24,33 +47,36 @@ pub(crate) fn start(ctx: egui::Context) -> Receiver<Snapshot> {
 
 /// Two samples for a picture. Loads and speeds need the time between them.
 pub(crate) fn two_samples() -> [Snapshot; 2] {
-    let mut source = Source::new();
+    let mut source = Source::new(NVIDIA);
+    source.reader.watch_processes(true);
     let first = source.sample();
     thread::sleep(INTERVAL);
     [first, source.sample()]
 }
 
 /// Time since the computer was started. Also counts standby, so that the graphs have a gap there.
-fn now() -> Duration {
+pub(crate) fn now() -> Duration {
     clock_gettime(ClockId::Boottime)
         .try_into()
         .unwrap_or_default()
 }
 
-struct Source {
+/// Everything that is measured.
+pub(crate) struct Source {
     reader: Reader,
     nvidia: NvidiaWatcher,
 }
 
 impl Source {
-    fn new() -> Self {
+    /// `nvidia` is the time between two questions to NVIDIA's tool.
+    pub(crate) fn new(nvidia: Duration) -> Self {
         Self {
             reader: Reader::new(Roots::default()),
-            nvidia: NvidiaWatcher::start(),
+            nvidia: NvidiaWatcher::start(nvidia),
         }
     }
 
-    fn sample(&mut self) -> Snapshot {
+    pub(crate) fn sample(&mut self) -> Snapshot {
         let mut snapshot = self.reader.sample(now());
         snapshot.gpus.extend(self.nvidia.latest());
         snapshot

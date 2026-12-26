@@ -1,19 +1,24 @@
 //! The real window.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use egui::vec2;
+use trace_client::{frame_mark, zone};
 
 use crate::app::App;
 use crate::drives;
 use crate::monitor;
-use crate::state::{Action, Tab};
+use crate::settings::Settings;
+use crate::state::{Action, Asked, Tab};
+use crate::trace::Traced;
+use crate::update;
 
 const TITLE: &str = "SysMon";
 
 /// Opens the window and returns when it is closed.
-pub(crate) fn run(folder: Option<PathBuf>, tab: Tab) -> Result<()> {
+pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>) -> Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         // Must be the name of the desktop file, so that the system finds the icon.
@@ -29,13 +34,26 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab) -> Result<()> {
         options,
         Box::new(move |creation| {
             let mut app = App::new(&creation.egui_ctx);
-            app.watch(monitor::start(creation.egui_ctx.clone()));
+            let tracer = app.tracer();
+            app.watch(monitor::start(
+                creation.egui_ctx.clone(),
+                app.wants_processes(),
+                Traced::new(Arc::clone(&tracer), "Sensors"),
+            ));
             app.watch_drives(drives::start(creation.egui_ctx.clone()));
             app.act(Action::SelectTab(tab));
+            app.state.origin = update::origin();
+            app.use_settings(Settings::file());
+            app.act(Action::CheckUpdate(Asked::Automatically));
+            if let Some(code) = update_result {
+                app.act(Action::UpdateEnded(code));
+            }
             if let Some(folder) = folder {
                 app.scan(&folder);
             }
-            Ok(Box::new(Window(app)))
+            app.start_tracer();
+            let traced = Traced::new(tracer, "Window");
+            Ok(Box::new(Window(app, traced)))
         }),
     );
     start.map_err(|error| {
@@ -44,15 +62,23 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab) -> Result<()> {
     })
 }
 
-struct Window(App);
+struct Window(App, Traced);
 
 impl eframe::App for Window {
     /// Also runs while the window is hidden, so that the samples do not pile up.
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.1.follow();
         self.0.news();
+        if ctx.input(|input| input.viewport().close_requested()) {
+            self.0.close_requested();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        self.0.ui(ui);
+        {
+            zone!("Draw the window");
+            self.0.ui(ui);
+        }
+        frame_mark!();
     }
 }

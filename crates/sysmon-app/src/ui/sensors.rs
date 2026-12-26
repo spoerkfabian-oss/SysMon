@@ -1,10 +1,11 @@
 //! Tables of sensors with value, minimum and maximum, sorted by device.
 
-use egui::{Align, CollapsingHeader, Color32, Label, Layout, RichText, Ui, vec2};
+use egui::{Align, CollapsingHeader, Label, Layout, RichText, Ui, vec2};
 use sysmon_sensors::{Disk, Sensor, SensorKind, Snapshot};
 
-use super::heat_color;
+use super::{heat_color, look};
 use crate::format;
+use crate::heat::device;
 use crate::state::{Action, HOT, Heat, State, sensor_heat};
 
 const ROW: f32 = 21.0;
@@ -42,10 +43,14 @@ pub(super) fn all(state: &State, sensors: &[Sensor], ui: &mut Ui, actions: &mut 
     devices.sort_by_key(|(_, sensors)| sensors.first().map(|sensor| rank(sensor)));
     for (id, sensors) in devices {
         let name = sensors.first().map_or("", |sensor| device(sensor));
-        CollapsingHeader::new(RichText::new(name).strong())
-            .id_salt(id)
-            .default_open(true)
-            .show_unindented(ui, |ui| kinds(state, &sensors, ui));
+        CollapsingHeader::new(
+            RichText::new(name)
+                .font(look::title_font(look::TITLE))
+                .strong(),
+        )
+        .id_salt(id)
+        .default_open(true)
+        .show_unindented(ui, |ui| kinds(state, &sensors, ui));
     }
 }
 
@@ -81,7 +86,7 @@ fn kinds(state: &State, sensors: &[&Sensor], ui: &mut Ui) {
         for (number, sensor) in sensors.enumerate() {
             if number == 0 {
                 ui.add_space(4.0);
-                ui.weak(RichText::new(title).size(11.0));
+                ui.weak(RichText::new(title).size(look::SMALL));
             }
             let range = state.range(sensor);
             let heat = sensor_heat(sensor);
@@ -112,8 +117,7 @@ fn row(ui: &mut Ui, striped: bool, name: impl FnOnce(&mut Ui), numbers: [RichTex
     let number_width = NUMBER.min(width / 4.5);
     let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), egui::Sense::hover());
     if striped {
-        ui.painter()
-            .rect_filled(rect, 2.0, Color32::from_white_alpha(7));
+        ui.painter().rect_filled(rect, 0.0, look::STRIPE);
     }
     let mut place = rect;
     place.max.x = (rect.right() - 3.0 * number_width).max(rect.left());
@@ -183,18 +187,4 @@ fn label(sensor: &Sensor) -> String {
         Some(format!("{name} {number}"))
     });
     numbered.unwrap_or_else(|| sensor.label.clone())
-}
-
-/// A name for the chip that says something to people.
-pub(super) fn device(sensor: &Sensor) -> &str {
-    match (sensor.chip.as_str(), &sensor.model) {
-        (_, Some(model)) => model,
-        ("coretemp" | "k10temp" | "zenpower", _) => "CPU",
-        ("amdgpu" | "radeon" | "nouveau" | "i915" | "xe", _) => "Graphics card",
-        ("nvme" | "drivetemp", _) => "Disk",
-        ("acpitz" | "thermal", _) => "System",
-        (chip, _) if chip.starts_with("iwlwifi") => "Wi-Fi",
-        (chip, _) if chip.starts_with("BAT") => "Battery",
-        (chip, _) => chip,
-    }
 }

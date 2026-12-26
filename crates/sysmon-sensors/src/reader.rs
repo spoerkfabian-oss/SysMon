@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::gpu::Gpus;
 use crate::parse::{self, CpuTime, DiskCounters, NetCounters};
 use crate::power::{Access, Sparing};
+use crate::process::Processes;
 use crate::snapshot::{Battery, Core, Cpu, Disk, Network, Sensor, SensorId, SensorKind, Snapshot};
 
 /// Where the system files are. Tests use their own folders.
@@ -56,6 +57,8 @@ pub struct Reader {
     /// Last values of chips that must not be asked all the time, by device and chip.
     held: HashMap<(String, String), Vec<Sensor>>,
     gpus: Gpus,
+    /// Only while somebody looks at them, because it takes the longest.
+    processes: Option<Processes>,
 }
 
 impl Reader {
@@ -67,6 +70,16 @@ impl Reader {
             sparing: Sparing::default(),
             held: HashMap::new(),
             gpus: Gpus::default(),
+            processes: None,
+        }
+    }
+
+    /// From now on, the samples have the running processes, or no longer.
+    pub fn watch_processes(&mut self, watch: bool) {
+        if !watch {
+            self.processes = None;
+        } else if self.processes.is_none() {
+            self.processes = Some(Processes::default());
         }
     }
 
@@ -87,6 +100,9 @@ impl Reader {
         if last.is_some_and(|last| now.saturating_sub(last) > PAUSE) {
             self.before = None;
             self.gpus.forget_energy();
+            if let Some(processes) = &mut self.processes {
+                processes.forget();
+            }
         }
         self.sparing.start(now);
         let sensors = self.sensors();
@@ -101,6 +117,9 @@ impl Reader {
                 .read(&self.roots, &mut self.sparing, &sensors, now),
             sensors,
             batteries: self.batteries(),
+            processes: self.processes.as_mut().map_or_else(Vec::new, |processes| {
+                processes.read(&self.roots.proc, now, after.cores.len())
+            }),
         };
         self.before = Some(after);
         snapshot

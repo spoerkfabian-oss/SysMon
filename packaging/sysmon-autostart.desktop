@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SysMon warnings
+Name[de]=SysMon-Warnungen
+Comment=Warns when something is too hot or almost full
+Comment[de]=Warnt, wenn etwas zu heiß oder fast voll ist
+Exec=/opt/sysmon-desktop/sysmon --background
+TryExec=/opt/sysmon-desktop/sysmon
+Icon=sysmon-desktop
+Terminal=false
