@@ -188,7 +188,15 @@ impl Processes {
             .map(|(_, before)| inherited(before, &times));
         for process in &mut processes {
             let of_others = ended.as_ref().and_then(|ended| ended.get(&process.id.pid));
-            let own = |bytes: f64| (bytes - of_others.map_or(0.0, |bytes| *bytes as f64)).max(0.0);
+            let of_others = of_others.map_or(0.0, |bytes| *bytes as f64);
+            // A program that does not wait for its children does not get their numbers.
+            let own = |bytes: f64| {
+                if bytes < of_others {
+                    bytes
+                } else {
+                    bytes - of_others
+                }
+            };
             process.disk = process.disk.and_then(|bytes| Some(own(bytes) / seconds?));
         }
         self.apps.retain(|id, _| times.contains_key(id));
@@ -340,7 +348,7 @@ mod tests {
             let text = text.replace(") S 1 ", &format!(") {state} {parent} "));
             fs::write(file, text).unwrap();
         };
-        for (pid, parent) in [(7, 1), (8, 7), (9, 8)] {
+        for (pid, parent) in [(7, 1), (8, 7), (9, 8), (20, 1), (21, 20)] {
             start(pid, parent, "S");
             io(pid, 1000);
         }
@@ -348,12 +356,19 @@ mod tests {
         read(1);
         // It has ended, but its parent does not know yet.
         start(9, 8, "Z");
-        assert_eq!(read(2).len(), 2);
+        assert_eq!(read(2).len(), 4);
+        fs::remove_dir_all(dir.path().join("21")).unwrap();
+        // Does not get the numbers of its child.
+        io(20, 1300);
         fs::remove_dir_all(dir.path().join("8")).unwrap();
         fs::remove_dir_all(dir.path().join("9")).unwrap();
         // 1000 of each child, and 50 of its own.
         io(7, 3050);
-        assert_eq!(read(3)[0].disk, Some(50.0));
+        let disks: Vec<_> = read(3)
+            .iter()
+            .map(|process| (process.id.pid, process.disk))
+            .collect();
+        assert!(disks.contains(&(7, Some(50.0))) && disks.contains(&(20, Some(300.0))));
     }
 
     #[test]
