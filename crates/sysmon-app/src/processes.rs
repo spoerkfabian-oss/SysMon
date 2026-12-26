@@ -64,6 +64,20 @@ impl Uses {
         all.gpu = loads.reduce(f32::max);
         all
     }
+
+    /// The value that this sorting looks at.
+    pub(crate) fn amount(&self, sorting: Sorting) -> Option<f64> {
+        let bytes = |value: Option<u64>| value.map(|bytes| bytes as f64);
+        match sorting {
+            Sorting::Name => None,
+            Sorting::Load => self.load.map(f64::from),
+            Sorting::Memory => bytes(self.memory),
+            Sorting::Swap => bytes(self.swap),
+            Sorting::Disk => self.disk,
+            Sorting::Gpu => self.gpu.map(f64::from),
+            Sorting::GpuMemory => bytes(self.gpu_memory),
+        }
+    }
 }
 
 fn add<T: Copy + Add<Output = T>>(sum: &mut Option<T>, value: Option<T>) {
@@ -186,15 +200,21 @@ pub(crate) fn programs<'a>(
     programs
 }
 
-/// The programs that use the most memory, the biggest first.
+/// The programs that use the most of something, the biggest first. Without those that use nothing.
 pub(crate) fn biggest<'a>(
     processes: &'a [Process],
     apps: &'a Apps,
+    sorting: Sorting,
     count: usize,
 ) -> Vec<Program<'a>> {
-    let mut programs = programs(processes, apps, "", Sorting::Memory);
-    programs.retain(|program| program.uses.memory.is_some());
-    programs.sort_by(|a, b| order(Sorting::Memory, &a.uses, &b.uses));
+    let mut programs = programs(processes, apps, "", sorting);
+    programs.retain(|program| {
+        program
+            .uses
+            .amount(sorting)
+            .is_some_and(|amount| amount > 0.0)
+    });
+    programs.sort_by(|a, b| order(sorting, &a.uses, &b.uses));
     programs.truncate(count);
     programs
 }

@@ -5,17 +5,18 @@ use std::cell::Cell;
 use egui::ecolor::Hsva;
 use egui::{CentralPanel, Color32, Frame, Id, Panel, Rect, RichText, ScrollArea, Sense, Ui, vec2};
 use sysmon_sensors::{
-    Battery, Core, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, SensorKind, Snapshot,
+    Battery, Core, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Process, Sensor, SensorKind, Snapshot,
 };
 
 use super::graph::{Graph, Line, Scale};
 use super::hardware::*;
 use super::look::{self, ACCENT, HOT, WARM};
 use super::{heat_color, sensors};
+use crate::drives::DriveInfo;
 use crate::format;
 use crate::heat::device;
 use crate::history::{Series, cpu_clock, cpu_temperature, sum};
-use crate::processes::{Sorting, biggest};
+use crate::processes::{Program, Sorting, Uses, biggest};
 use crate::state::{Action, Heat, Page, State, Tab, gpu_heat, sensor_heat};
 
 /// Lowest height of the most important graph of a page, and of the others.
@@ -257,7 +258,7 @@ impl View<'_> {
         match page {
             Page::Overview => self.overview(heights, ui),
             Page::Cpu => {
-                self.cpu(&snapshot.cpu, heights, ui);
+                self.cpu(&snapshot.cpu, heights, ui, actions);
                 let sensors = snapshot.sensors.iter();
                 belongs.extend(sensors.filter(|sensor| device(sensor) == "CPU"));
             }
@@ -270,8 +271,11 @@ impl View<'_> {
                 let busy = vec![line(Series::DiskBusy(name.clone()), DISK, "Active time")];
                 self.big(ui, heights, &percent("Active time", busy));
                 if let Some(disk) = self.disk(name) {
+                    self.drives_of(disk, ui);
                     belongs = sensors::of_disk(disk, snapshot);
                 }
+                let title = "Your programs that read and write the most, on all disks";
+                self.top(ui, (title, Sorting::Disk, DISK), None, actions);
                 let read = || line(Series::DiskRead(name.clone()), DISK, "Read");
                 let write = || line(Series::DiskWrite(name.clone()), SECOND, "Write");
                 let sensors = belongs.iter().copied();
@@ -296,7 +300,7 @@ impl View<'_> {
             }
             Page::Gpu(id) => {
                 if let Some(gpu) = snapshot.gpus.iter().find(|gpu| gpu.id == *id) {
-                    self.gpu(gpu, heights, ui);
+                    self.gpu(gpu, heights, ui, actions);
                     let address = format!("/{id}/");
                     let sensors = snapshot.sensors.iter();
                     belongs.extend(sensors.filter(|sensor| sensor.id.chip().contains(&address)));
@@ -568,6 +572,18 @@ impl View<'_> {
         if !sensors::shows_cpu_power(&self.snapshot.sensors) {
             hints.push("Linux shows the power of the CPU only to administrators.");
         }
+        let facts = &cpu.facts;
+        let mut details = Vec::new();
+        details.extend(facts.cores.map(|cores| ("Cores", cores.to_string())));
+        details.push(("Logical processors", cpu.cores.len().to_string()));
+        let most = facts.most_mhz.map(|mhz| clock(Some(f64::from(mhz))));
+        details.extend(most.map(|most| ("Highest speed", most)));
+        details.extend(facts.cache.map(|bytes| ("Cache", format::bytes(bytes))));
+        let running = self.snapshot.running.map(format::long);
+        details.extend(running.map(|time| ("Running for", time)));
+        if cpu.waiting.is_some() {
+            hints.push("Waiting is how much of the time programs had to wait for a free core.");
+        }
         About {
             title: "CPU".into(),
             product: cpu.name.clone(),
@@ -575,15 +591,18 @@ impl View<'_> {
                 value("Utilization", format::optional(cpu.load, 0, "%")).line(ACCENT),
                 value("Speed", clock(cpu_clock(cpu))),
                 value("Temperature", degrees.unwrap_or(format::MISSING.into())).heat(heat, ui),
+                value("Waiting", format::optional(cpu.waiting, 1, "%")),
             ],
-            details: vec![("Logical processors", cpu.cores.len().to_string())],
+            details,
             hints,
         }
     }
 
-    fn cpu(&self, cpu: &Cpu, heights: &Heights, ui: &mut Ui) {
+    fn cpu(&self, cpu: &Cpu, heights: &Heights, ui: &mut Ui, actions: &mut Vec<Action>) {
         let load = vec![line(Series::CpuLoad, ACCENT, "Utilization")];
         self.big(ui, heights, &percent("Utilization", load));
+        let title = ("Programs that work the most", Sorting::Load, ACCENT);
+        self.top(ui, title, Some(100.0), actions);
         let sensors = &self.snapshot.sensors;
         let heat = cpu_temperature(sensors).map_or(Heat::Normal, sensor_heat);
         let color = temperature_color(heat, ACCENT);
@@ -698,7 +717,8 @@ impl View<'_> {
         let used = vec![line(Series::Memory, MEMORY, "Memory")];
         self.big(ui, heights, &percent("Memory usage", used));
         parts_of_memory(memory, ui);
-        self.biggest_programs(memory, ui, actions);
+        let title = ("Programs with the most memory", Sorting::Memory, MEMORY);
+        self.top(ui, title, Some(memory.total as f64), actions);
         let mut charts = Vec::new();
         if memory.swap_total > 0 {
             charts.push(percent(
@@ -741,50 +761,81 @@ impl View<'_> {
         self.modules(ui);
     }
 
-    /// The programs that use the most memory, each with a bar.
-    fn biggest_programs(&self, memory: &Memory, ui: &mut Ui, actions: &mut Vec<Action>) {
-        const COUNT: usize = 8;
+    /// The programs that use the most of something, each with a bar that is full at `whole`, or else
+    /// at the biggest value.
+    fn top(
+        &self,
+        ui: &mut Ui,
+        (title, sorting, color): (&str, Sorting, Color32),
+        whole: Option<f64>,
+        actions: &mut Vec<Action>,
+    ) {
+        const COUNT: usize = 6;
+        const HEIGHT: f32 = 20.0;
         let processes = &self.snapshot.processes;
-        let programs = biggest(processes, &self.state.processes.apps, COUNT);
-        if programs.is_empty() {
+        // Nothing is known, for example with the driver of NVIDIA.
+        let known = |process: &Process| Uses::of([process]).amount(sorting).is_some();
+        if !processes.iter().any(known) {
             return;
         }
-        ends(ui, "Programs with the most memory", "");
+        let programs = biggest(processes, &self.state.processes.apps, sorting, COUNT);
+        let amount = |program: &Program| program.uses.amount(sorting).unwrap_or(0.0);
+        let most = whole.or_else(|| programs.first().map(amount));
+        ui.horizontal(|ui| {
+            ui.weak(RichText::new(title).size(look::SMALL));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Show all programs").clicked() {
+                    actions.push(Action::SelectTab(Tab::Processes));
+                    actions.push(Action::SortProcesses(sorting));
+                    actions.push(Action::SearchProcesses(String::new()));
+                }
+            });
+        });
         for program in &programs {
-            let used = program.uses.memory.unwrap_or(0);
-            let share = used as f32 / memory.total.max(1) as f32;
-            let size = vec2(ui.available_width(), 20.0);
-            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-            let percent = format::optional(Some(share * 100.0), 1, "%");
-            let numbers = format!("{}  {percent}", format::bytes(used));
-            let text = format!("{}  {numbers}", program.name);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
-            let painter = ui.painter().with_clip_rect(rect);
-            painter.rect_filled(rect, 0.0, look::SUNKEN);
-            let bar = rect.with_max_x(rect.left() + rect.width() * share.min(1.0));
-            painter.rect_filled(bar, 0.0, MEMORY.gamma_multiply(0.45));
-            let font = egui::FontId::proportional(look::BODY);
-            let color = ui.visuals().text_color();
-            let numbers = painter.layout_no_wrap(numbers, font.clone(), color);
-            let right = egui::pos2(
-                rect.right() - numbers.size().x - 6.0,
-                rect.center().y - numbers.size().y / 2.0,
-            );
-            // A long name ends before the numbers.
-            let room = Rect::from_min_max(rect.min, egui::pos2(right.x - 8.0, rect.bottom()));
-            painter.with_clip_rect(room).text(
-                rect.left_center() + vec2(6.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                program.name,
-                font,
-                color,
-            );
-            painter.galley(right, numbers, color);
+            let amount = amount(program);
+            let part = amount / most.unwrap_or(1.0).max(1.0);
+            let numbers = match sorting {
+                Sorting::Memory => {
+                    let percent = format::optional(Some(part * 100.0), 1, "%");
+                    format!("{}  {percent}", format::bytes(amount as u64))
+                }
+                Sorting::Disk => speed(Some(amount)),
+                _ => format::optional(Some(amount), 1, "%"),
+            };
+            bar(ui, HEIGHT, program.name, &numbers, (part as f32, color));
         }
-        if ui.button("Show all programs").clicked() {
-            actions.push(Action::SelectTab(Tab::Processes));
-            actions.push(Action::SortProcesses(Sorting::Memory));
-            actions.push(Action::SearchProcesses(String::new()));
+        // So that the graphs below stay where they are.
+        for _ in programs.len()..COUNT {
+            let size = vec2(ui.available_width(), HEIGHT);
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, look::SUNKEN);
+        }
+        ui.add_space(8.0);
+    }
+
+    /// How full the drives on a disk are.
+    fn drives_of(&self, disk: &Disk, ui: &mut Ui) {
+        let on_disk = |info: &&DriveInfo| {
+            let device = info.drive.source.strip_prefix("/dev/");
+            device.is_some_and(|device| disk.parts.iter().any(|part| part == device))
+        };
+        let drives = self.state.drives.iter().filter(on_disk);
+        let drives: Vec<_> = drives
+            .filter_map(|info| Some((info, info.space?)))
+            .collect();
+        if drives.is_empty() {
+            return;
+        }
+        ends(ui, "Drives on this disk", "");
+        for (info, space) in drives {
+            let part = space.used as f32 / space.total.max(1) as f32;
+            let name = format!("{}  ({})", info.drive.point.display(), info.drive.kind);
+            let numbers = format!(
+                "{} free of {}",
+                format::bytes(space.available),
+                format::bytes(space.total)
+            );
+            bar(ui, 20.0, &name, &numbers, (part, DISK));
         }
         ui.add_space(8.0);
     }
@@ -813,7 +864,7 @@ impl View<'_> {
         ui.add_space(8.0);
     }
 
-    fn gpu(&self, gpu: &Gpu, heights: &Heights, ui: &mut Ui) {
+    fn gpu(&self, gpu: &Gpu, heights: &Heights, ui: &mut Ui, actions: &mut Vec<Action>) {
         if gpu.asleep {
             ui.weak("Asleep right now to save power.");
             return;
@@ -826,6 +877,11 @@ impl View<'_> {
             let load = vec![line(Series::GpuLoad(gpu.id), GPU, "Utilization")];
             self.big(ui, heights, &percent("Utilization", load));
             charts.push(speed);
+        }
+        // With several cards, the programs of another one would be wrong here.
+        if self.snapshot.gpus.len() == 1 {
+            let title = "Your programs that use the graphics card the most";
+            self.top(ui, (title, Sorting::Gpu, GPU), Some(100.0), actions);
         }
         let video = vec![line(Series::GpuVideo(gpu.id), SECOND, "Video")];
         let used = vec![line(Series::GpuMemory(gpu.id), MEMORY, "Memory")];
@@ -883,6 +939,15 @@ const LEAST_GPU_MEMORY: f64 = 256.0 * 1024.0 * 1024.0;
 const LEAST_MEMORY: f64 = 16.0 * 1024.0 * 1024.0;
 
 fn about_disk(disk: &Disk) -> About {
+    let kind = disk.turning.map(|turning| match turning {
+        true => "Hard disk",
+        false => "SSD",
+    });
+    let mut details = Vec::new();
+    details.extend(disk.size.map(|bytes| ("Size", format::bytes(bytes))));
+    details.extend(kind.map(|kind| ("Kind", kind.to_owned())));
+    details.push(("Read since start", size(disk.total_read)));
+    details.push(("Written since start", size(disk.total_written)));
     About {
         title: format!("Disk ({})", disk.name),
         product: disk.model.clone(),
@@ -891,15 +956,26 @@ fn about_disk(disk: &Disk) -> About {
             value("Read speed", speed(disk.read)).line(DISK),
             value("Write speed", speed(disk.written)).line(SECOND),
         ],
-        details: vec![
-            ("Read since start", size(disk.total_read)),
-            ("Written since start", size(disk.total_written)),
-        ],
+        details,
         ..About::default()
     }
 }
 
 fn about_network(network: &Network) -> About {
+    let mut details = Vec::new();
+    let link = network.link.map(|speed| match speed {
+        1000.. => format!("{} Gbit/s", f64::from(speed) / 1000.0),
+        _ => format!("{speed} Mbit/s"),
+    });
+    details.extend(link.map(|link| ("Speed of the cable", link)));
+    let signal = network.signal.map(|dbm| format!("{dbm:.0} dBm"));
+    let mut hints = Vec::new();
+    if let Some(signal) = signal {
+        details.push(("Signal", signal));
+        hints.push("The closer the signal is to 0, the better. Below -75 it gets slow.");
+    }
+    details.push(("Received since start", size(network.total_received)));
+    details.push(("Sent since start", size(network.total_sent)));
     About {
         title: network_kind(network).into(),
         product: Some(network.name.clone()),
@@ -907,11 +983,8 @@ fn about_network(network: &Network) -> About {
             value("Receive", speed(network.received)).line(NETWORK),
             value("Send", speed(network.sent)).line(SECOND),
         ],
-        details: vec![
-            ("Received since start", size(network.total_received)),
-            ("Sent since start", size(network.total_sent)),
-        ],
-        ..About::default()
+        details,
+        hints,
     }
 }
 
@@ -1118,6 +1191,29 @@ fn meters(ui: &mut Ui, meters: &[Meter]) {
         });
     }
     ui.add_space(4.0);
+}
+
+/// A line with a name, a value at its right end, and a bar behind both.
+fn bar(ui: &mut Ui, height: f32, name: &str, numbers: &str, (part, color): (f32, Color32)) {
+    let size = vec2(ui.available_width(), height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let text = format!("{name}  {numbers}");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, look::SUNKEN);
+    let filled = rect.with_max_x(rect.left() + rect.width() * part.clamp(0.0, 1.0));
+    painter.rect_filled(filled, 0.0, color.gamma_multiply(0.45));
+    let font = egui::FontId::proportional(look::BODY);
+    let light = ui.visuals().text_color();
+    let numbers = painter.layout_no_wrap(numbers.to_owned(), font.clone(), light);
+    let corner = rect.right_center() - vec2(numbers.size().x + 6.0, numbers.size().y / 2.0);
+    // A long name ends before the numbers.
+    let room = rect.with_max_x(corner.x - 8.0);
+    let left = rect.left_center() + vec2(6.0, 0.0);
+    let middle = egui::Align2::LEFT_CENTER;
+    let names = painter.with_clip_rect(room);
+    names.text(left, middle, name, font, light);
+    painter.galley(corner, numbers, light);
 }
 
 /// A bar that shows what the memory is used for.

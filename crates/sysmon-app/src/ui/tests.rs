@@ -235,6 +235,7 @@ fn the_hardware_tab_shows_values_and_a_dash_for_missing_ones() {
                 load: None,
                 mhz: Some(3700.0),
             }],
+            ..Cpu::default()
         },
         memory: Some(Memory {
             total: 8 << 30,
@@ -491,7 +492,7 @@ fn a_hint_opens_its_folder() {
 /// A computer with everything, `second` seconds after the start.
 fn busy_computer(second: u32) -> Snapshot {
     use std::time::Duration;
-    use sysmon_sensors::{Disk, MemoryModule, MemoryModules, Network};
+    use sysmon_sensors::{CpuFacts, Disk, MemoryModule, MemoryModules, Network};
     let wave = (f64::from(second) / 6.0).sin() * 0.5 + 0.5;
     let percent = (wave * 90.0) as f32;
     Snapshot {
@@ -506,7 +507,14 @@ fn busy_computer(second: u32) -> Snapshot {
                     mhz: Some(800.0 + percent * 40.0),
                 })
                 .collect(),
+            facts: CpuFacts {
+                cores: Some(6),
+                most_mhz: Some(4800.0),
+                cache: Some(16 << 20),
+            },
+            waiting: Some(2.5),
         },
+        running: Some(Duration::from_secs(93_900)),
         memory: Some(Memory {
             total: 16 << 30,
             available: (10 << 30) - (u64::from(second) << 26),
@@ -539,6 +547,9 @@ fn busy_computer(second: u32) -> Snapshot {
         })),
         disks: vec![Disk {
             name: "nvme0n1".into(),
+            size: Some(512 << 30),
+            turning: Some(false),
+            parts: vec!["nvme0n1".into(), "nvme0n1p2".into()],
             model: None,
             read: Some(wave * 3e8),
             written: Some((1.0 - wave) * 1e8),
@@ -548,6 +559,8 @@ fn busy_computer(second: u32) -> Snapshot {
         }],
         networks: vec![Network {
             name: "enp5s0".into(),
+            link: Some(2500),
+            signal: None,
             wireless: false,
             // Pulled out for a while.
             received: (!(20..30).contains(&second)).then_some(wave * 1e7),
@@ -828,6 +841,16 @@ fn graph_picture() {
     }
     program.wait();
     crate::cli::save(&program.screenshot(), &folder.join("ram.png")).unwrap();
+    let gpu = busy_computer(3).gpus[0].id;
+    for (page, file) in [
+        (Page::Cpu, "cpu2.png"),
+        (Page::Disk("nvme0n1".into()), "disk2.png"),
+        (Page::Gpu(gpu), "gpu2.png"),
+    ] {
+        program.app.act(Action::SelectPage(page));
+        program.wait();
+        crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
+    }
     program.size = vec2(1280.0, 800.0);
     click(&mut program, "Processes");
     click(&mut program, "Expand: Web Browser");
@@ -877,7 +900,7 @@ fn a_small_window_shows_all_values_and_no_empty_graphs() {
     program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     let last = program.text("Logical processors").unwrap();
-    let first = program.text("Speed").unwrap();
+    let first = program.text("Waiting").unwrap();
     let graph = program.text("Core 0").unwrap();
     assert!(last.x < 580.0 && last.y > first.y, "{last:?} {first:?}");
     assert!(graph.y > last.y, "the numbers are above the graphs");
@@ -1133,6 +1156,63 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
     click(&mut program, "Processes");
     assert!(program.app.state.shows_processes());
     (program, ids)
+}
+
+#[test]
+fn pages_say_which_programs_use_a_part_and_what_it_is() {
+    let mut program = list_with_apps();
+    program.size = vec2(1280.0, 1500.0);
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let drive = |source: &str, point: &str| DriveInfo {
+        drive: sysmon_scan::Drive {
+            point: point.into(),
+            kind: "ext4".into(),
+            source: source.into(),
+        },
+        space: Some(sysmon_scan::Space {
+            total: 100 << 30,
+            used: 60 << 30,
+            available: 35 << 30,
+            read_only: false,
+        }),
+    };
+    let drives = vec![
+        drive("/dev/nvme0n1p2", "/"),
+        drive("/dev/sdb1", "/media/stick"),
+    ];
+    program.app.act(Action::Drives(drives));
+    let gpu = busy_computer(3).gpus[0].id;
+    let pages: [(Page, &[&str]); 4] = [
+        (
+            Page::Cpu,
+            &[
+                "Web Browser  57.0%",
+                "4.80 GHz",
+                "16.0 MB",
+                "1 d 2 h 5 min",
+                "2.5%",
+            ],
+        ),
+        (
+            Page::Disk("nvme0n1".into()),
+            &[
+                "Web Browser  1.9 MB/s",
+                "SSD",
+                "512.0 GB",
+                "/  (ext4)  35.0 GB free of 100.0 GB",
+            ],
+        ),
+        (Page::Network("enp5s0".into()), &["2.5 Gbit/s"]),
+        (Page::Gpu(gpu), &["Web Browser  "]),
+    ];
+    for (page, parts) in pages {
+        program.app.act(Action::SelectPage(page));
+        program.wait();
+        for part in parts {
+            assert!(shows(&program, part), "{part}: {:?}", program.texts());
+        }
+        assert!(!shows(&program, "/media/stick"), "not on this disk");
+    }
 }
 
 #[test]

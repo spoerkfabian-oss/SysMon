@@ -3,6 +3,8 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Hardware: the pages for processor, disks and graphics card show which programs use them the most.
+- Hardware: more about the processor (cores, cache, running time), disks (size, kind, free space) and network.
 - Memory: which programs use the most, every module with maker and part number, and many more values.
 - Hardware: graphs are straight lines again, with corners that are further apart.
 - Window: own buttons at the top right instead of the title bar. Drag the top row to move the window; "Settings …" brings the usual one back.

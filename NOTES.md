@@ -23,7 +23,9 @@
 - 2026-12-26: Ideas from Mission Center and the system monitor of GNOME: more and better graphs over the
   whole height with the numbers at the right, an overview, more about the memory, the load of Intel
   graphics, and processes sorted into apps and the rest. Every release says what is new.
-- 2026-12-26: More about the memory. The page also reads the running programs, but only while it is open. The
+- 2026-12-26: The pages of processor, memory, disks and graphics cards read the running programs, but only
+  while they are open. With several graphics cards the list is left out, because it is not known per card.
+- 2026-12-26: More about the memory. The
   modules come from the notes of the device manager, because the firmware's table is only for administrators.
 - 2026-12-26: The window has its own buttons like Musiton, the same for all apps of the owner. The title bar
   of the system stays as a setting.

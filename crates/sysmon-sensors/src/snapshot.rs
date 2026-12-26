@@ -10,6 +10,8 @@ use crate::process::Process;
 pub struct Snapshot {
     /// When it was measured, since the same fixed moment for all snapshots.
     pub time: Duration,
+    /// How long the computer has been running.
+    pub running: Option<Duration>,
     /// The processor.
     pub cpu: Cpu,
     /// Main memory and swap.
@@ -40,6 +42,21 @@ pub struct Cpu {
     pub load: Option<f32>,
     /// Every logical core that is switched on.
     pub cores: Vec<Core>,
+    /// What never changes.
+    pub facts: CpuFacts,
+    /// How much of the last ten seconds some program had to wait for a free core, in percent.
+    pub waiting: Option<f32>,
+}
+
+/// What a processor can do.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CpuFacts {
+    /// Real cores. Each can work as several logical ones.
+    pub cores: Option<u32>,
+    /// The highest clock of the fastest core in MHz.
+    pub most_mhz: Option<f32>,
+    /// The last and biggest cache in bytes, all of its parts together.
+    pub cache: Option<u64>,
 }
 
 /// One logical processor core.
@@ -133,6 +150,13 @@ pub struct Disk {
     pub name: String,
     /// The name of the product.
     pub model: Option<String>,
+    /// In bytes.
+    pub size: Option<u64>,
+    /// Whether it has turning platters. SSDs do not.
+    pub turning: Option<bool>,
+    /// Its partitions, and the encrypted or joined ones that are made of them, as they are called
+    /// in `/dev`, for example `nvme0n1p2` or `mapper/vg-root`.
+    pub parts: Vec<String>,
     /// Bytes read per second.
     pub read: Option<f64>,
     /// Bytes written per second.
@@ -152,6 +176,10 @@ pub struct Network {
     pub name: String,
     /// Whether it works without a cable.
     pub wireless: bool,
+    /// The speed of the cable in million bits per second.
+    pub link: Option<u32>,
+    /// Strength of the radio signal in dBm, always below 0. Closer to 0 is better.
+    pub signal: Option<f32>,
     /// Bytes received per second.
     pub received: Option<f64>,
     /// Bytes sent per second.

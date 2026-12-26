@@ -1,9 +1,11 @@
 //! Turns the text of system files into numbers. No function here reads a file.
 
+use std::time::Duration;
+
 use crate::snapshot::{Gpu, GpuId, GpuMaker, Memory, MemoryModule, MemoryModules};
 
 /// The kernel counts disk sectors of this size, whatever the disk uses.
-const SECTOR: u64 = 512;
+pub(crate) const SECTOR: u64 = 512;
 
 /// How much time a processor has spent, in ticks since the start of the computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +106,39 @@ pub fn pressure(text: &str) -> Option<f32> {
     let mut fields = some.split_ascii_whitespace();
     let value = fields.find_map(|field| field.strip_prefix("avg10="))?;
     value.parse().ok().filter(|value: &f32| value.is_finite())
+}
+
+/// `/proc/uptime`: how long the computer has been running.
+pub fn uptime(text: &str) -> Option<Duration> {
+    let seconds = text.split_ascii_whitespace().next()?.parse().ok()?;
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
+/// `/proc/net/wireless`: the signal of each radio network device in dBm.
+pub fn wireless(text: &str) -> Vec<(String, f32)> {
+    let line = |line: &str| {
+        let (name, values) = line.split_once(':')?;
+        let level = values.split_ascii_whitespace().nth(2)?;
+        // Some drivers give a number without a known unit instead. Then it is not below 0.
+        let level: f32 = level.trim_end_matches('.').parse().ok()?;
+        (-150.0..0.0)
+            .contains(&level)
+            .then(|| (name.trim().to_owned(), level))
+    };
+    text.lines().filter_map(line).collect()
+}
+
+/// A size as in the folders of the caches, for example `32768K`, in bytes.
+pub fn cache_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (number, unit) = match text.strip_suffix('K') {
+        Some(number) => (number, 1 << 10),
+        None => match text.strip_suffix('M') {
+            Some(number) => (number, 1 << 20),
+            None => (text, 1),
+        },
+    };
+    number.parse::<u64>().ok()?.checked_mul(unit)
 }
 
 /// `/proc/vmstat`: how many pages came back from the swap space and went there since the start.
@@ -590,6 +625,25 @@ Hugepagesize:       2048 kB
             meminfo("MemTotal: 1 kB\nMemFree: 1 kB").unwrap().cached,
             None
         );
+    }
+
+    #[test]
+    fn running_time_signal_and_cache() {
+        assert_eq!(
+            uptime("703.50 2407.45\n"),
+            Some(Duration::from_millis(703_500))
+        );
+        assert_eq!(uptime("-1 2"), None);
+        let text = "\
+Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
+ face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22
+wlp3s0: 0000   58.  -52.  -256        0      0      0      0      9        0
+wlp4s0: 0000   58.   40.  0        0      0      0      0      9        0
+";
+        assert_eq!(wireless(text), [("wlp3s0".to_owned(), -52.0)]);
+        assert_eq!(cache_size("32768K\n"), Some(32 << 20));
+        assert_eq!(cache_size("8M"), Some(8 << 20));
+        assert_eq!(cache_size("much"), None);
     }
 
     #[test]

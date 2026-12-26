@@ -83,6 +83,7 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 - [x] Load of Intel graphics, video units, more about the memory
 - [x] Own window buttons, bigger overview, more graphs for each part
 - [x] Memory: the biggest programs, every module, swap traffic, waiting
+- [x] The programs that use a part the most, and more facts about processor, disks and network
 - [x] Processes sorted into apps with icons and the rest, with disk, graphics card and swap
 - [x] Every release says what is new, also in the update window
 - [ ] Checked on the owner's real computer

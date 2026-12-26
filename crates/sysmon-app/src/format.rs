@@ -48,6 +48,17 @@ pub(crate) fn files(number: u64) -> String {
     format!("{} {word}", count(number))
 }
 
+/// A long time, for example `2 d 3 h 4 min`.
+pub(crate) fn long(time: std::time::Duration) -> String {
+    let minutes = time.as_secs() / 60;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    match (days, hours) {
+        (0, 0) => format!("{minutes} min"),
+        (0, _) => format!("{hours} h {minutes} min"),
+        _ => format!("{days} d {hours} h {minutes} min"),
+    }
+}
+
 /// A value with its unit, or a dash.
 pub(crate) fn optional(value: Option<impl Into<f64>>, digits: usize, unit: &str) -> String {
     value.map_or(MISSING.into(), |value| {
@@ -81,6 +92,14 @@ pub(crate) fn name(name: &std::ffi::OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_times() {
+        let long = |minutes: u64| long(std::time::Duration::from_secs(minutes * 60 + 59));
+        assert_eq!(long(4), "4 min");
+        assert_eq!(long(64), "1 h 4 min");
+        assert_eq!(long(1440 * 2 + 5), "2 d 0 h 5 min");
+    }
 
     #[test]
     fn bytes_get_a_fitting_unit() {

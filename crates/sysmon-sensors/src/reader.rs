@@ -12,7 +12,7 @@ use crate::parse::{self, CpuTime, DiskCounters, NetCounters};
 use crate::power::{Access, Sparing};
 use crate::process::Processes;
 use crate::snapshot::{
-    Battery, Core, Cpu, Disk, GpuMaker, Memory, MemoryModules, Network, Sensor, SensorId,
+    Battery, Core, Cpu, CpuFacts, Disk, GpuMaker, Memory, MemoryModules, Network, Sensor, SensorId,
     SensorKind, Snapshot,
 };
 
@@ -73,6 +73,8 @@ pub struct Reader {
     clients: Option<Clients>,
     /// Nobody changes it while the computer runs.
     memory_modules: Option<Arc<MemoryModules>>,
+    /// With the number of cores then, because cores can be switched off and on.
+    cpu_facts: Option<(usize, CpuFacts)>,
 }
 
 impl Reader {
@@ -83,6 +85,7 @@ impl Reader {
             memory_modules: notes
                 .ok()
                 .and_then(|text| Some(Arc::new(parse::memory_modules(&text)?))),
+            cpu_facts: None,
             clients: None,
             roots,
             before: None,
@@ -136,6 +139,7 @@ impl Reader {
         let sensors = self.sensors();
         let mut snapshot = Snapshot {
             time: now,
+            running: parse::uptime(&self.proc("uptime")),
             cpu: self.cpu(&after),
             memory: self.memory(&after),
             memory_modules: self.memory_modules.clone(),
@@ -175,7 +179,47 @@ impl Reader {
         fs::read_to_string(self.roots.proc.join(name)).unwrap_or_default()
     }
 
-    fn cpu(&self, after: &Counters) -> Cpu {
+    fn cpu_facts(&mut self, cores: &[Core]) -> CpuFacts {
+        if let Some((count, facts)) = self.cpu_facts
+            && count == cores.len()
+        {
+            return facts;
+        }
+        let mut real = HashSet::new();
+        let mut caches = HashMap::new();
+        let mut most_khz = None;
+        for core in cores {
+            let folder = format!("devices/system/cpu/cpu{}", core.number);
+            let folder = self.roots.sys.join(folder);
+            let id = |name: &str| read_number(&folder.join("topology").join(name));
+            real.extend(id("physical_package_id").zip(id("core_id")));
+            let khz = read_number(&folder.join("cpufreq/cpuinfo_max_freq"));
+            most_khz = most_khz.max(khz);
+            for cache in folders(&folder.join("cache")) {
+                let level = read_number(&cache.join("level"));
+                let size = read_text(&cache.join("size")).and_then(|s| parse::cache_size(&s));
+                // Several cores share one.
+                let shared = read_text(&cache.join("shared_cpu_list"));
+                if let (Some(level), Some(size), Some(shared)) = (level, size, shared) {
+                    caches.insert((level, shared), size);
+                }
+            }
+        }
+        let last = caches.keys().map(|(level, _)| *level).max();
+        let sizes = caches.iter().filter(|((level, _), _)| Some(*level) == last);
+        let facts = CpuFacts {
+            cores: (!real.is_empty()).then_some(real.len() as u32),
+            most_mhz: most_khz.map(|khz| khz as f32 / 1000.0),
+            // A first level has separate ones for programs and data. It is not worth telling.
+            cache: last
+                .filter(|level| *level > 1)
+                .map(|_| sizes.map(|(_, size)| size).sum()),
+        };
+        self.cpu_facts = Some((cores.len(), facts));
+        facts
+    }
+
+    fn cpu(&mut self, after: &Counters) -> Cpu {
         let (name, clocks) = parse::cpuinfo(&self.proc("cpuinfo"));
         let clocks: HashMap<_, _> = clocks.into_iter().collect();
         let before = self.before.as_ref();
@@ -196,11 +240,14 @@ impl Reader {
             })
             .collect();
         cores.sort_by_key(|core| core.number);
+        let load = after
+            .all
+            .and_then(|time| load(time, before.and_then(|c| c.all)));
         Cpu {
             name,
-            load: after
-                .all
-                .and_then(|time| load(time, before.and_then(|c| c.all))),
+            load,
+            facts: self.cpu_facts(&cores),
+            waiting: parse::pressure(&self.proc("pressure/cpu")),
             cores,
         }
     }
@@ -213,6 +260,7 @@ impl Reader {
 
     fn networks(&self, after: &Counters) -> Vec<Network> {
         let seconds = self.seconds_until(after);
+        let signals = parse::wireless(&self.proc("net/wireless"));
         let mut networks = Vec::new();
         for folder in folders(&self.roots.sys.join("class/net")) {
             // Only real devices have one; VPNs, bridges and containers do not.
@@ -228,7 +276,11 @@ impl Reader {
                 let difference = value(now?).checked_sub(value(before?))?;
                 Some(difference as f64 / seconds?)
             };
+            let link = read_number(&folder.join("speed")).filter(|speed| *speed > 0);
+            let signal = signals.iter().find(|(device, _)| *device == name);
             networks.push(Network {
+                link: link.and_then(|speed| speed.try_into().ok()),
+                signal: signal.map(|(_, signal)| *signal),
                 wireless: folder.join("wireless").exists() || folder.join("phy80211").exists(),
                 received: rate(|network| network.received),
                 sent: rate(|network| network.sent),
@@ -269,7 +321,11 @@ impl Reader {
                 let difference = value(now?).checked_sub(value(before?))?;
                 Some(difference as f64 / seconds?)
             };
+            let sectors = read_number(&folder.join("size")).filter(|size| *size > 0);
             disks.push(Disk {
+                size: sectors.and_then(|size| u64::try_from(size).ok()?.checked_mul(parse::SECTOR)),
+                turning: read_number(&folder.join("queue/rotational")).map(|turning| turning == 1),
+                parts: self.parts(&folder, &name),
                 model: read_text(&folder.join("device/model")),
                 read: rate(|disk| disk.read),
                 written: rate(|disk| disk.written),
@@ -281,6 +337,33 @@ impl Reader {
             });
         }
         disks
+    }
+
+    /// Everything that a disk contains, by its name in `/dev`.
+    fn parts(&self, disk: &Path, name: &str) -> Vec<String> {
+        let blocks = self.roots.sys.join("block");
+        let mut parts = vec![name.to_owned()];
+        let mut open = vec![disk.to_path_buf()];
+        for folder in folders(disk) {
+            if folder.join("partition").exists() {
+                parts.push(file_name(&folder));
+                open.push(folder);
+            }
+        }
+        // Encrypted partitions and groups of partitions are devices of their own.
+        while let Some(folder) = open.pop() {
+            for holder in entries(&folder.join("holders")) {
+                let holder = file_name(&holder);
+                let folder = blocks.join(&holder);
+                let name = read_text(&folder.join("dm/name"));
+                let name = name.map_or(holder, |name| format!("mapper/{name}"));
+                if !parts.contains(&name) {
+                    parts.push(name);
+                    open.push(folder);
+                }
+            }
+        }
+        parts
     }
 
     fn sensors(&mut self) -> Vec<Sensor> {
@@ -619,6 +702,72 @@ mod tests {
         assert_eq!(second.swapped_in, Some(2.0 * page));
         assert_eq!(second.swapped_out, Some(0.0));
         assert_eq!(second.waiting, Some(1.5));
+    }
+
+    #[test]
+    fn facts_about_the_processor() {
+        let fake = Fake::new();
+        fake.write(
+            "proc/stat",
+            "cpu 9 0 0 9\ncpu0 3 0 0 3 0 0 0 0\ncpu1 3 0 0 3 0 0 0 0\ncpu2 3 0 0 3 0 0 0 0\n",
+        );
+        // Two logical ones on the first core.
+        for (cpu, core, shared, khz) in [
+            (0, 0, "0-1", 4_000_000),
+            (1, 0, "0-1", 4_000_000),
+            (2, 1, "2", 5_000_000),
+        ] {
+            let cpu = format!("sys/devices/system/cpu/cpu{cpu}");
+            fake.write(&format!("{cpu}/topology/physical_package_id"), "0\n");
+            fake.write(&format!("{cpu}/topology/core_id"), &format!("{core}\n"));
+            fake.write(
+                &format!("{cpu}/cpufreq/cpuinfo_max_freq"),
+                &format!("{khz}\n"),
+            );
+            for (index, level, size) in [(0, 1, "32K"), (3, 3, "16384K")] {
+                let cache = format!("{cpu}/cache/index{index}");
+                fake.write(&format!("{cache}/level"), &format!("{level}\n"));
+                fake.write(&format!("{cache}/size"), size);
+                fake.write(&format!("{cache}/shared_cpu_list"), shared);
+            }
+        }
+        fake.write("proc/pressure/cpu", "some avg10=3.00 avg60=0 total=1\n");
+        fake.write("proc/uptime", "90.00 100.00\n");
+        let snapshot = fake.sample();
+        let expected = CpuFacts {
+            cores: Some(2),
+            most_mhz: Some(5000.0),
+            cache: Some(32 << 20),
+        };
+        assert_eq!(snapshot.cpu.facts, expected);
+        assert_eq!(snapshot.cpu.waiting, Some(3.0));
+        assert_eq!(snapshot.running, Some(Duration::from_secs(90)));
+    }
+
+    #[test]
+    fn what_a_disk_contains() {
+        let fake = Fake::new();
+        fake.write("sys/block/sda/device/model", "Disk\n");
+        fake.write("sys/block/sda/size", "1000\n");
+        fake.write("sys/block/sda/queue/rotational", "1\n");
+        fake.write("sys/block/sda/sda1/partition", "1\n");
+        fake.write("sys/block/sda/sda2/partition", "2\n");
+        fake.write("sys/block/sda/sda2/holders/dm-0/x", "");
+        fake.write("sys/block/dm-0/dm/name", "secret\n");
+        fake.write("sys/block/dm-0/holders/dm-1/x", "");
+        fake.write("sys/block/dm-1/dm/name", "vg-root\n");
+        let disks = fake.sample().disks;
+        assert_eq!(disks.len(), 1);
+        assert_eq!(
+            (disks[0].size, disks[0].turning),
+            (Some(512_000), Some(true))
+        );
+        let mut parts = disks[0].parts.clone();
+        parts.sort();
+        assert_eq!(
+            parts,
+            ["mapper/secret", "mapper/vg-root", "sda", "sda1", "sda2"]
+        );
     }
 
     fn cpu_chip(fake: &Fake, number: u32) {

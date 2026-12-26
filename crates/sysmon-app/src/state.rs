@@ -872,9 +872,13 @@ impl State {
         None
     }
 
-    /// Whether the running programs are on the screen. The page about the memory has the biggest.
+    /// Whether the running programs are on the screen. Some pages have those that use a part the most.
     pub(crate) fn shows_processes(&self) -> bool {
-        self.tab == Tab::Processes || self.tab == Tab::Hardware && self.page == Page::Memory
+        let page = matches!(
+            self.page,
+            Page::Cpu | Page::Memory | Page::Disk(_) | Page::Gpu(_)
+        );
+        self.tab == Tab::Processes || self.tab == Tab::Hardware && page
     }
 
     fn ask_end(&mut self) {
