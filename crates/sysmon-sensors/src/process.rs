@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::parse;
 use crate::reader::{entries, file_name};
+use crate::snapshot::GpuId;
 
 /// One run of a program. Linux uses the numbers again, so the start time belongs to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -36,6 +37,18 @@ impl ProcessId {
     }
 }
 
+/// How much of one unit of a graphics card a process uses. Units work side by side, so only shares of
+/// the same one can be added up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GpuShare {
+    /// The card.
+    pub card: GpuId,
+    /// The driver's name for the unit, for example for 3D or for video.
+    pub unit: String,
+    /// Percent of what the unit can do.
+    pub load: f32,
+}
+
 /// A running process.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Process {
@@ -51,8 +64,8 @@ pub struct Process {
     pub swap: Option<u64>,
     /// Bytes per second read from and written to disks. Only known for the user's own.
     pub disk: Option<f64>,
-    /// Share of a graphics card in percent. Only known for the user's own, and not for NVIDIA.
-    pub gpu: Option<f32>,
+    /// What it uses of the graphics cards. Only known for the user's own, and not for NVIDIA.
+    pub gpu: Vec<GpuShare>,
     /// Graphics memory in bytes, known like `gpu`.
     pub gpu_memory: Option<u64>,
     /// The desktop's name for the app that it was started for, for example `org.gnome.Nautilus`.
@@ -71,14 +84,18 @@ struct Counters {
     ticks: u64,
     /// Bytes read from and written to disks.
     disk: Option<u64>,
+    parent: u32,
 }
+
+/// Desktops move a new process into the group of its app only a moment after its start.
+const LOOKS: u8 = 5;
 
 /// Reads processes and remembers how much processor time each one had used.
 #[derive(Default)]
 pub(crate) struct Processes {
     before: Option<(Duration, HashMap<ProcessId, Counters>)>,
-    /// Does not change while a process runs.
-    apps: HashMap<ProcessId, Option<String>>,
+    /// The app, or else how often it was looked for.
+    apps: HashMap<ProcessId, Result<String, u8>>,
 }
 
 impl Processes {
@@ -111,28 +128,41 @@ impl Processes {
             let Some(stat) = stat(&folder) else {
                 continue;
             };
-            if stat.kernel || stat.ended {
+            if stat.kernel {
                 continue;
             }
             let started = stat.started;
             let id = ProcessId { pid, started };
+            let before = self.before.as_ref().and_then(|(_, all)| all.get(&id));
+            if stat.ended {
+                // Its parent gets its numbers only when it asks for them.
+                times.extend(before.map(|before| (id, *before)));
+                continue;
+            }
             let read = |file: &str| fs::read(folder.join(file)).ok();
             let text = |file: &str| Some(String::from_utf8_lossy(&read(file)?).into_owned());
             let ticks = stat.ticks;
             let disk = text("io").and_then(|text| parse::process_io(&text));
-            let before = self.before.as_ref().and_then(|(_, all)| all.get(&id));
             let load = || {
                 let used = stat.ticks.checked_sub(before?.ticks)? as f64;
                 Some((used / possible? * 100.0).min(100.0) as f32)
             };
             let load = load();
-            let moved = || Some(disk?.checked_sub(before?.disk?)? as f64 / seconds?);
+            let moved = || Some(disk?.checked_sub(before?.disk?)? as f64);
             let moved = moved();
-            times.insert(id, Counters { ticks, disk });
-            let app = self.apps.entry(id).or_insert_with(|| {
-                let group = text("cgroup")?;
-                parse::cgroup_app(&group)
-            });
+            let counters = Counters {
+                ticks,
+                disk: disk.or(before.and_then(|before| before.disk)),
+                parent: stat.parent,
+            };
+            times.insert(id, counters);
+            let app = self.apps.entry(id).or_insert(Err(0));
+            if let Err(looks) = *app
+                && looks < LOOKS
+            {
+                let found = text("cgroup").and_then(|group| parse::cgroup_app(&group));
+                *app = found.ok_or(looks + 1);
+            }
             let pages = text("statm");
             let program = fs::read_link(folder.join("exe")).ok();
             let program = program.map(|path| file_name(&path));
@@ -146,16 +176,48 @@ impl Processes {
                 memory: pages.and_then(|text| Some(parse::statm(&text)? * page)),
                 swap: text("status").and_then(|text| parse::process_swap(&text)),
                 disk: moved,
-                gpu: None,
+                gpu: Vec::new(),
                 gpu_memory: None,
-                app: app.clone(),
+                app: app.clone().ok(),
                 own: fs::metadata(&folder).is_ok_and(|folder| folder.uid() == user),
             });
+        }
+        let ended = self
+            .before
+            .as_ref()
+            .map(|(_, before)| inherited(before, &times));
+        for process in &mut processes {
+            let of_others = ended.as_ref().and_then(|ended| ended.get(&process.id.pid));
+            let own = |bytes: f64| (bytes - of_others.map_or(0.0, |bytes| *bytes as f64)).max(0.0);
+            process.disk = process.disk.and_then(|bytes| Some(own(bytes) / seconds?));
         }
         self.apps.retain(|id, _| times.contains_key(id));
         self.before = Some((now, times));
         processes
     }
+}
+
+/// Linux adds what an ended process has moved to and from disks to the one that started it. These are
+/// the bytes that were already told for the ended ones, by the number of the process that got them.
+fn inherited(
+    before: &HashMap<ProcessId, Counters>,
+    now: &HashMap<ProcessId, Counters>,
+) -> HashMap<u32, u64> {
+    let ended = before.iter().filter(|(id, _)| !now.contains_key(id));
+    let ended: HashMap<u32, &Counters> = ended.map(|(id, last)| (id.pid, last)).collect();
+    let mut bytes = HashMap::new();
+    for last in ended.values() {
+        let mut parent = last.parent;
+        // The parent may have ended as well. Not endless, because numbers are used again.
+        for _ in 0..ended.len() {
+            match ended.get(&parent) {
+                Some(next) => parent = next.parent,
+                None => break,
+            }
+        }
+        *bytes.entry(parent).or_default() += last.disk.unwrap_or(0);
+    }
+    bytes
 }
 
 fn stat(folder: &Path) -> Option<parse::ProcessStat> {
@@ -261,6 +323,52 @@ mod tests {
         assert_eq!(second[0].disk, Some(4096.0));
         let other = (second[1].swap, second[1].disk, &second[1].app);
         assert_eq!(other, (None, None, &None), "not told, so not 0");
+    }
+
+    #[test]
+    fn what_an_ended_child_has_written_is_not_told_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut processes = Processes::default();
+        let io = |pid: u32, bytes: u32| {
+            let text = format!("read_bytes: 0\nwrite_bytes: {bytes}\n");
+            fs::write(dir.path().join(format!("{pid}/io")), text).unwrap();
+        };
+        let start = |pid: u32, parent: u32, state: &str| {
+            write(dir.path(), pid, "a", 0, 0, 1);
+            let file = dir.path().join(format!("{pid}/stat"));
+            let text = fs::read_to_string(&file).unwrap();
+            let text = text.replace(") S 1 ", &format!(") {state} {parent} "));
+            fs::write(file, text).unwrap();
+        };
+        for (pid, parent) in [(7, 1), (8, 7), (9, 8)] {
+            start(pid, parent, "S");
+            io(pid, 1000);
+        }
+        let mut read = |second| processes.read(dir.path(), Duration::from_secs(second), 1);
+        read(1);
+        // It has ended, but its parent does not know yet.
+        start(9, 8, "Z");
+        assert_eq!(read(2).len(), 2);
+        fs::remove_dir_all(dir.path().join("8")).unwrap();
+        fs::remove_dir_all(dir.path().join("9")).unwrap();
+        // 1000 of each child, and 50 of its own.
+        io(7, 3050);
+        assert_eq!(read(3)[0].disk, Some(50.0));
+    }
+
+    #[test]
+    fn the_app_is_also_found_a_moment_after_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut processes = Processes::default();
+        write(dir.path(), 7, "a", 0, 0, 1);
+        let mut app = |second| {
+            let mut all = processes.read(dir.path(), Duration::from_secs(second), 1);
+            all.remove(0).app
+        };
+        assert_eq!(app(1), None);
+        let group = "0::/app.slice/app-gnome-org.a-7.scope\n";
+        fs::write(dir.path().join("7/cgroup"), group).unwrap();
+        assert_eq!(app(2).as_deref(), Some("org.a"));
     }
 
     #[test]

@@ -160,7 +160,7 @@ impl Reader {
             }
             for process in &mut snapshot.processes {
                 if let Some(used) = uses.processes.get(&process.id.pid) {
-                    process.gpu = used.load;
+                    process.gpu = used.units.clone();
                     process.gpu_memory = used.memory;
                 }
             }

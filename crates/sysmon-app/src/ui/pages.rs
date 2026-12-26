@@ -352,7 +352,10 @@ impl View<'_> {
             let percent = format::optional(part(used, total), 0, "%");
             format!("{name}  {} ({percent})", used_of(used, total))
         };
-        let mut legend = vec![(MEMORY, text("Memory", memory.used(), memory.total))];
+        let mut legend = Vec::new();
+        if memory.total > 0 {
+            legend.push((MEMORY, text("Memory", memory.used(), memory.total)));
+        }
         if memory.swap_total > 0 {
             lines.push(line(Series::Swap, SWAP, "Swap"));
             let text = text("Swap", memory.swap_used(), memory.swap_total);

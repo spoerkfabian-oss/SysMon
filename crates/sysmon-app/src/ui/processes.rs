@@ -178,7 +178,7 @@ impl Columns {
         if has(|process| process.disk.is_some()) {
             numbers.push(Sorting::Disk);
         }
-        if has(|process| process.gpu.is_some()) {
+        if has(|process| !process.gpu.is_empty()) {
             numbers.push(Sorting::Gpu);
         }
         if memory.swap_total > 0 && has(|process| process.swap.is_some()) {

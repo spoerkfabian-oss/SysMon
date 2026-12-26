@@ -238,6 +238,8 @@ pub struct ProcessStat {
     pub kernel: bool,
     /// Whether it has ended and only its number is left.
     pub ended: bool,
+    /// The process that started it.
+    pub parent: u32,
     /// Processor time in clock ticks.
     pub ticks: u64,
     /// Start in clock ticks since the start of the computer.
@@ -257,6 +259,7 @@ pub fn process_stat(text: &str) -> Option<ProcessStat> {
         name: name.to_owned(),
         kernel: number(9)? & KERNEL != 0,
         ended: matches!(*fields.first()?, "Z" | "X"),
+        parent: number(4)?.try_into().ok()?,
         ticks: number(14)?.checked_add(number(15)?)?,
         started: number(22)?,
     })

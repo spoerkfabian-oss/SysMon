@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::parse::{self, GpuClient, GpuEngine};
+use crate::process::GpuShare;
 use crate::reader::{entries, file_name};
 use crate::snapshot::GpuId;
 
@@ -32,7 +33,15 @@ pub(crate) struct Use {
 pub(crate) struct Uses {
     pub(crate) cards: HashMap<GpuId, Use>,
     /// By process number.
-    pub(crate) processes: HashMap<u32, Use>,
+    pub(crate) processes: HashMap<u32, Shares>,
+}
+
+/// What one process uses.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Shares {
+    pub(crate) units: Vec<GpuShare>,
+    /// Graphics memory in bytes.
+    pub(crate) memory: Option<u64>,
 }
 
 /// What every connection had used of the units of a card.
@@ -94,9 +103,12 @@ impl Clients {
                 seen.insert(key, client.engines);
             }
             if let Some(process) = uses.processes.get_mut(&pid) {
-                for ((_, name), load) in &own {
-                    process.raise(name, *load);
-                }
+                let units = own.into_iter().map(|((card, unit), load)| GpuShare {
+                    card,
+                    unit,
+                    load: load.min(100.0) as f32,
+                });
+                process.units = units.collect();
             }
         }
         for ((id, name), load) in &all {
@@ -221,24 +233,19 @@ mod tests {
         }
         fake.write(8, 5, 2, 200_000_000, 800_000_000);
         let second = clients.read(fake.0.path(), Duration::from_secs(11));
-        let (load, video) = (Some(30.0), Some(0.0));
-        assert_eq!(
-            second.processes[&7],
-            Use {
-                load,
-                video,
-                memory
-            }
-        );
-        let video = Some(40.0);
-        let expected = Use {
-            load: video,
-            video,
-            memory,
+        let units = |pid| {
+            let units = second.processes[&pid].units.iter();
+            let mut units: Vec<_> = units.map(|unit| (unit.unit.as_str(), unit.load)).collect();
+            units.sort_by_key(|unit| unit.0);
+            units
         };
-        assert_eq!(second.processes[&8], expected, "two units for video");
+        assert_eq!(units(7), [("render", 30.0), ("video", 0.0)]);
+        // There are two units for video.
+        assert_eq!(units(8), [("render", 20.0), ("video", 40.0)]);
+        assert_eq!(second.processes[&7].memory, memory);
+        assert_eq!(second.processes[&8].memory, memory);
         assert_eq!(second.cards[&card].load, Some(50.0));
-        assert_eq!(second.cards[&card].video, video);
+        assert_eq!(second.cards[&card].video, Some(40.0));
     }
 
     #[test]

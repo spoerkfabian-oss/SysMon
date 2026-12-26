@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
-use sysmon_sensors::{Process, ProcessId};
+use sysmon_sensors::{GpuShare, Process, ProcessId};
 
 use crate::apps::Apps;
 
@@ -43,14 +43,25 @@ pub(crate) struct Uses {
 impl Uses {
     pub(crate) fn of<'a>(processes: impl IntoIterator<Item = &'a Process>) -> Self {
         let mut all = Self::default();
+        // The units of a card work side by side, so the busiest one counts, not all together.
+        let mut units: Vec<GpuShare> = Vec::new();
         for process in processes {
             add(&mut all.load, process.load);
             add(&mut all.memory, process.memory);
             add(&mut all.swap, process.swap);
             add(&mut all.disk, process.disk);
-            add(&mut all.gpu, process.gpu);
+            for share in &process.gpu {
+                let same =
+                    |unit: &&mut GpuShare| unit.card == share.card && unit.unit == share.unit;
+                match units.iter_mut().find(same) {
+                    Some(unit) => unit.load += share.load,
+                    None => units.push(share.clone()),
+                }
+            }
             add(&mut all.gpu_memory, process.gpu_memory);
         }
+        let loads = units.iter().map(|unit| unit.load.min(100.0));
+        all.gpu = loads.reduce(f32::max);
         all
     }
 }
@@ -360,7 +371,7 @@ mod tests {
             runner: false,
             swap: None,
             disk: None,
-            gpu: None,
+            gpu: Vec::new(),
             gpu_memory: None,
             app: None,
         }
@@ -391,6 +402,20 @@ mod tests {
         assert_eq!(lines("", Sorting::Memory), by_load);
         assert_eq!(lines("", Sorting::Name), [editor.clone(), web, system]);
         assert_eq!(lines(" EDIT", Sorting::Load), [editor]);
+    }
+
+    #[test]
+    fn units_of_a_graphics_card_are_not_added_up() {
+        let share = |unit: &str, load| GpuShare {
+            card: Default::default(),
+            unit: unit.into(),
+            load,
+        };
+        let mut all = [1, 2].map(|pid| process("web", pid, None, 0, true));
+        assert_eq!(Uses::of(&all).gpu, None);
+        all[0].gpu = vec![share("render", 60.0)];
+        all[1].gpu = vec![share("video", 70.0), share("render", 20.0)];
+        assert_eq!(Uses::of(&all).gpu, Some(80.0));
     }
 
     #[test]

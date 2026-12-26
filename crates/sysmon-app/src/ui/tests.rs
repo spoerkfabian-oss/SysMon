@@ -6,7 +6,8 @@ use std::time::Duration;
 use egui::{Color32, Event, Key, vec2};
 use sysmon_scan::{Drive, Found, Hint, Kind, Reason, Tree};
 use sysmon_sensors::{
-    Battery, Core, Cpu, Gpu, GpuId, GpuMaker, Memory, Process, ProcessId, Reader, Roots, Snapshot,
+    Battery, Core, Cpu, Gpu, GpuId, GpuMaker, GpuShare, Memory, Process, ProcessId, Reader, Roots,
+    Snapshot,
 };
 use tempfile::TempDir;
 
@@ -630,6 +631,15 @@ fn the_overview_shows_all_parts_with_their_totals() {
 }
 
 #[test]
+fn the_overview_does_not_invent_a_memory() {
+    let mut program = program();
+    click(&mut program, "Hardware");
+    program.app.act(Action::Sample(Snapshot::default()));
+    program.wait();
+    assert!(shows(&program, "Memory –") && !shows(&program, "0 B of"));
+}
+
+#[test]
 fn graphs_use_the_whole_window_and_have_numbers_beside_them() {
     let mut program = Headless::new(vec2(1280.0, 900.0), 1.0);
     program.app.act(Action::SelectTab(Tab::Hardware));
@@ -992,7 +1002,7 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
         runner: false,
         swap: None,
         disk: None,
-        gpu: None,
+        gpu: Vec::new(),
         gpu_memory: None,
         app: None,
     };
@@ -1040,7 +1050,11 @@ fn list_with_apps() -> Headless {
     helper.name = "helper".into();
     helper.app = Some("org.Web".into());
     helper.disk = Some(2e6);
-    helper.gpu = Some(12.0);
+    helper.gpu = vec![GpuShare {
+        card: GpuId::default(),
+        unit: "render".into(),
+        load: 12.0,
+    }];
     program.app.act(Action::Sample(sample));
     program.app.finish_jobs();
     program.wait();
