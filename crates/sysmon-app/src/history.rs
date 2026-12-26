@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use sysmon_sensors::{Cpu, GpuId, Sensor, SensorKind, Snapshot};
+use sysmon_sensors::{Cpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
 
 /// How far the graphs go back.
 pub(crate) const LENGTH: Duration = Duration::from_secs(60);
@@ -21,10 +21,16 @@ pub(crate) enum Series {
     CpuTemperature,
     /// Percent.
     Core(u32),
+    /// MHz.
+    CoreClock(u32),
     /// Percent.
     Memory,
     /// Percent.
     Swap,
+    /// Bytes, as the next two.
+    Free,
+    Cached,
+    Reserved,
     /// Percent of the time.
     DiskBusy(String),
     /// Bytes per second, as the next three.
@@ -47,6 +53,12 @@ pub(crate) enum Series {
     GpuClock(GpuId),
     /// Degrees Celsius.
     GpuTemperature(GpuId),
+    /// Watts.
+    GpuPower(GpuId),
+    /// Turns per minute, or else percent.
+    GpuFan(GpuId),
+    /// In the unit of its kind.
+    Sensor(SensorId),
     /// Percent.
     Charge(String),
     /// Watts.
@@ -64,11 +76,22 @@ fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
     ];
     for core in &cpu.cores {
         values.push((Series::Core(core.number), core.load.map(f64::from)));
+        values.push((Series::CoreClock(core.number), core.mhz.map(f64::from)));
     }
     let part = |used: u64, total: u64| (total > 0).then(|| used as f64 / total as f64 * 100.0);
     let memory = snapshot.memory.unwrap_or_default();
     values.push((Series::Memory, part(memory.used(), memory.total)));
     values.push((Series::Swap, part(memory.swap_used(), memory.swap_total)));
+    for (series, bytes) in [
+        (Series::Free, memory.free),
+        (Series::Cached, memory.cached),
+        (Series::Reserved, memory.committed),
+    ] {
+        values.push((series, bytes.map(|bytes| bytes as f64)));
+    }
+    for sensor in &snapshot.sensors {
+        values.push((Series::Sensor(sensor.id.clone()), Some(sensor.value)));
+    }
     values.extend([
         (Series::AllRead, sum(snapshot.disks.iter().map(|d| d.read))),
         (
@@ -102,6 +125,9 @@ fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
         values.push((Series::GpuClock(gpu.id), gpu.mhz.map(f64::from)));
         let temperature = gpu.temperature.map(f64::from);
         values.push((Series::GpuTemperature(gpu.id), temperature));
+        values.push((Series::GpuPower(gpu.id), gpu.power.map(f64::from)));
+        let fan = gpu.fan_rpm.or(gpu.fan);
+        values.push((Series::GpuFan(gpu.id), fan.map(f64::from)));
     }
     for battery in &snapshot.batteries {
         let name = || battery.name.clone();
@@ -175,6 +201,11 @@ impl History {
         }
         self.0
             .retain(|_, points| points.iter().any(|(_, value)| value.is_some()));
+    }
+
+    /// Whether there is any value to draw.
+    pub(crate) fn knows(&self, series: &Series) -> bool {
+        self.0.contains_key(series)
     }
 
     /// The unbroken pieces of a line, each with at least one point.

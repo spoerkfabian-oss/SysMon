@@ -640,17 +640,61 @@ fn the_overview_does_not_invent_a_memory() {
 }
 
 #[test]
+fn parts_have_many_graphs_but_none_without_values() {
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.app.act(Action::Sample(busy_computer(3)));
+    let gpu = busy_computer(3).gpus[0].id;
+    for (page, names, missing) in [
+        (Page::Cpu, vec!["Speed of every core"], "Fans"),
+        (Page::Memory, vec!["Swap usage", "Reserved"], "Fans"),
+        (
+            Page::Disk("nvme0n1".into()),
+            vec!["Read", "Write"],
+            "Temperature",
+        ),
+        (
+            Page::Network("enp5s0".into()),
+            vec!["Receive", "Send"],
+            "Fans",
+        ),
+        (Page::Gpu(gpu), vec!["Power", "Fan"], "Voltage"),
+    ] {
+        program.app.act(Action::SelectPage(page));
+        program.wait();
+        let texts = program.texts();
+        for name in names {
+            assert!(texts.contains(&name), "{name}: {texts:?}");
+        }
+        assert!(!texts.contains(&missing), "{missing}");
+    }
+}
+
+#[test]
 fn graphs_use_the_whole_window_and_have_numbers_beside_them() {
     let mut program = Headless::new(vec2(1280.0, 900.0), 1.0);
     program.app.act(Action::SelectTab(Tab::Hardware));
     program.app.act(Action::Sample(busy_computer(3)));
-    for (page, lowest) in [(Page::Overview, "Read  "), (Page::Memory, "Free  1.0 GB")] {
+    for (page, lowest) in [
+        (Page::Overview, "Radeon RX 6800  "),
+        (Page::Memory, "Free  1.0 GB"),
+    ] {
+        // The overview has more graphs than fit into a usual window.
+        let height = if page == Page::Overview {
+            1700.0
+        } else {
+            900.0
+        };
+        program.size = vec2(1280.0, height);
         program.app.act(Action::SelectPage(page));
         program.wait();
         let texts = program.texts();
         let lowest = texts.iter().find(|text| text.starts_with(lowest)).unwrap();
         let place = program.text(lowest).unwrap();
-        assert!((860.0..895.0).contains(&place.y), "{lowest}: {place:?}");
+        assert!(
+            (height - 40.0..height - 5.0).contains(&place.y),
+            "{lowest}: {place:?}"
+        );
     }
     assert!(program.text("In use").unwrap().x > 1060.0);
     // The mouse on the last measurement.
@@ -695,6 +739,33 @@ fn graph_picture() {
     for second in 0..70 {
         let mut sample = busy_computer(second);
         sample.sensors = reader.sample(sample.time).sensors;
+        // As restless as in real life.
+        let noise = |row: u32| (second * 7919 + row * 104_729).wrapping_mul(2_654_435_761) >> 16;
+        let restless = |row: u32, wave: f32| (noise(row) % 45) as f32 + wave * 0.5;
+        for core in &mut sample.cpu.cores {
+            let load = restless(core.number, core.load.unwrap());
+            core.load = Some(load);
+            core.mhz = Some(900.0 + load * 35.0);
+        }
+        sample.cpu.load = sample.cpu.load.map(|load| restless(20, load));
+        for (sensor, row) in sample.sensors.iter_mut().zip(30..) {
+            sensor.value -= f64::from(noise(row) % 6);
+        }
+        let disk = &mut sample.disks[0];
+        disk.busy = disk.busy.map(|busy| restless(21, busy));
+        disk.read = disk
+            .read
+            .map(|read| read * f64::from(noise(22) % 100) / 100.0);
+        disk.written = disk
+            .written
+            .map(|read| read * f64::from(noise(23) % 100) / 100.0);
+        let gpu = &mut sample.gpus[0];
+        gpu.load = gpu.load.map(|load| restless(24, load));
+        gpu.power = Some(80.0 + restless(25, 0.0));
+        let network = &mut sample.networks[0];
+        network.received = network
+            .received
+            .map(|r| r * f64::from(noise(26) % 100) / 100.0);
         program.app.act(Action::Sample(sample));
     }
     program.wait();

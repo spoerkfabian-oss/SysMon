@@ -23,6 +23,8 @@
 - 2026-12-26: Ideas from Mission Center and the system monitor of GNOME: more and better graphs over the
   whole height with the numbers at the right, an overview, more about the memory, the load of Intel
   graphics, and processes sorted into apps and the rest. Every release says what is new.
+- 2026-12-26: Graphs are drawn as stairs with corners, not as slanted lines. Big graphs in the overview, even if
+  they do not all fit into the window, and more graphs for each part.
 - 2026-12-26: The session on `claude/affectionate-gauss-si8e8j` works on SysMon until Monday 2026-12-28,
   because the other one has reached its limit. Then `claude/fervent-babbage-0ba6gl` goes on.
 

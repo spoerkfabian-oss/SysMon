@@ -4,7 +4,9 @@ use std::cell::Cell;
 
 use egui::ecolor::Hsva;
 use egui::{CentralPanel, Color32, Frame, Id, Panel, Rect, RichText, ScrollArea, Sense, Ui, vec2};
-use sysmon_sensors::{Battery, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, Snapshot};
+use sysmon_sensors::{
+    Battery, Core, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Sensor, SensorKind, Snapshot,
+};
 
 use super::graph::{Graph, Line, Scale};
 use super::hardware::*;
@@ -17,7 +19,11 @@ use crate::state::{Action, Heat, Page, State, gpu_heat, sensor_heat};
 
 /// Lowest height of the most important graph of a page, and of the others.
 const BIG: f32 = 170.0;
-const SMALL: f32 = 72.0;
+const SMALL: f32 = 100.0;
+/// Lowest height of the graphs that show everything at a glance.
+const GLANCE: f32 = 170.0;
+/// Smaller graphs stand side by side if each gets this width.
+const COLUMN: f32 = 260.0;
 /// Width of the numbers beside the graphs.
 const NUMBERS: f32 = 212.0;
 /// Narrower pages have the numbers above the graphs.
@@ -54,6 +60,82 @@ impl Value {
     fn heat(self, heat: Heat, ui: &Ui) -> Self {
         let color = (heat != Heat::Normal).then(|| heat_color(heat, ui));
         Self { color, ..self }
+    }
+}
+
+/// A graph before it is drawn.
+struct Chart {
+    name: String,
+    lines: Vec<Line>,
+    scale: Scale,
+    /// Writes a value with its unit.
+    label: fn(f64) -> String,
+}
+
+fn chart(name: &str, lines: Vec<Line>, scale: Scale, label: fn(f64) -> String) -> Chart {
+    Chart {
+        name: name.to_owned(),
+        lines,
+        scale,
+        label,
+    }
+}
+
+fn percent(name: &str, lines: Vec<Line>) -> Chart {
+    chart(name, lines, Scale::Fixed(100.0), |value| {
+        format::optional(Some(value), 0, "%")
+    })
+}
+
+/// One line for reading or receiving, one for writing or sending.
+fn speeds(name: &str, lines: Vec<Line>) -> Chart {
+    let scale = Scale::Highest(LEAST_SPEED);
+    chart(name, lines, scale, |value| speed(Some(value)))
+}
+
+fn degrees(name: &str, lines: Vec<Line>) -> Chart {
+    chart(name, lines, Scale::Fixed(100.0), |value| {
+        format::optional(Some(value), 0, "°C")
+    })
+}
+
+fn clocks(name: &str, lines: Vec<Line>) -> Chart {
+    let scale = Scale::Highest(LEAST_CLOCK);
+    chart(name, lines, scale, |value| clock(Some(value)))
+}
+
+fn watts(name: &str, lines: Vec<Line>) -> Chart {
+    chart(name, lines, Scale::Highest(5.0), |value| {
+        format::optional(Some(value), 1, "W")
+    })
+}
+
+fn turns(name: &str, lines: Vec<Line>) -> Chart {
+    chart(name, lines, Scale::Highest(1000.0), |value| {
+        format::optional(Some(value), 0, "rpm")
+    })
+}
+
+fn memory(name: &str, lines: Vec<Line>, scale: Scale) -> Chart {
+    chart(name, lines, scale, |bytes| format::bytes(bytes as u64))
+}
+
+/// One line for each of these sensors that has this kind.
+fn sensor_lines<'a>(sensors: impl Iterator<Item = &'a Sensor>, kind: SensorKind) -> Vec<Line> {
+    let sensors: Vec<_> = sensors.filter(|sensor| sensor.kind == kind).collect();
+    let line = |(place, sensor): (usize, &&Sensor)| Line {
+        series: Series::Sensor(sensor.id.clone()),
+        color: rainbow(place, sensors.len()),
+        name: sensor.label.clone(),
+    };
+    sensors.iter().enumerate().map(line).collect()
+}
+
+fn temperature_color(heat: Heat, usual: Color32) -> Color32 {
+    match heat {
+        Heat::Normal => usual,
+        Heat::Warm => WARM,
+        Heat::Hot => HOT,
     }
 }
 
@@ -184,23 +266,32 @@ impl View<'_> {
                 }
             }
             Page::Disk(name) => {
-                let busy = [line(Series::DiskBusy(name.clone()), DISK, "Active time")];
-                self.percent(ui, "Active time", heights.take(3.0, BIG), &busy);
-                let lines = [
-                    line(Series::DiskRead(name.clone()), DISK, "Read"),
-                    line(Series::DiskWrite(name.clone()), SECOND, "Write"),
-                ];
-                self.speeds(ui, "Transfer rate", heights.take(2.0, SMALL), &lines);
+                let busy = vec![line(Series::DiskBusy(name.clone()), DISK, "Active time")];
+                self.big(ui, heights, &percent("Active time", busy));
                 if let Some(disk) = self.disk(name) {
                     belongs = sensors::of_disk(disk, snapshot);
                 }
+                let read = || line(Series::DiskRead(name.clone()), DISK, "Read");
+                let write = || line(Series::DiskWrite(name.clone()), SECOND, "Write");
+                let sensors = belongs.iter().copied();
+                let temperatures = sensor_lines(sensors, SensorKind::Temperature);
+                let charts = [
+                    speeds("Transfer rate", vec![read(), write()]),
+                    degrees("Temperature", temperatures),
+                    speeds("Read", vec![read()]),
+                    speeds("Write", vec![write()]),
+                ];
+                self.grid(ui, heights, &charts);
             }
             Page::Network(name) => {
-                let lines = [
-                    line(Series::NetIn(name.clone()), NETWORK, "Receive"),
-                    line(Series::NetOut(name.clone()), SECOND, "Send"),
+                let receive = || line(Series::NetIn(name.clone()), NETWORK, "Receive");
+                let send = || line(Series::NetOut(name.clone()), SECOND, "Send");
+                self.big(ui, heights, &speeds("Throughput", vec![receive(), send()]));
+                let charts = [
+                    speeds("Receive", vec![receive()]),
+                    speeds("Send", vec![send()]),
                 ];
-                self.speeds(ui, "Throughput", heights.take(1.0, BIG), &lines);
+                self.grid(ui, heights, &charts);
             }
             Page::Gpu(id) => {
                 if let Some(gpu) = snapshot.gpus.iter().find(|gpu| gpu.id == *id) {
@@ -211,17 +302,29 @@ impl View<'_> {
                 }
             }
             Page::Battery(name) => {
-                let charge = [line(Series::Charge(name.clone()), BATTERY, "Charge")];
-                self.percent(ui, "Charge", heights.take(3.0, BIG), &charge);
+                let charge = vec![line(Series::Charge(name.clone()), BATTERY, "Charge")];
+                self.big(ui, heights, &percent("Charge", charge));
                 if let Some(battery) = self.battery(name) {
                     let power = self.power_name(battery);
-                    let lines = [line(Series::BatteryPower(name.clone()), BATTERY, power)];
-                    let label = |top| format::optional(Some(top), 1, "W");
-                    let height = heights.take(2.0, SMALL);
-                    self.graph(ui, power, height, &lines, &Scale::Highest(5.0), label);
+                    let line = line(Series::BatteryPower(name.clone()), BATTERY, power);
+                    let sensors = snapshot.sensors.iter();
+                    let sensors = sensors.filter(|sensor| sensor.chip == *name);
+                    let voltage = sensor_lines(sensors, SensorKind::Voltage);
+                    let volts = |value| format::sensor(SensorKind::Voltage, value);
+                    let voltage = chart("Voltage", voltage, Scale::Highest(5.0), volts);
+                    self.grid(ui, heights, &[watts(power, vec![line]), voltage]);
                 }
             }
-            Page::Sensors => sensors::all(self.state, &snapshot.sensors, ui, actions),
+            Page::Sensors => {
+                let lines = |kind| sensor_lines(snapshot.sensors.iter(), kind);
+                let charts = [
+                    degrees("Temperatures", lines(SensorKind::Temperature)),
+                    turns("Fans", lines(SensorKind::Fan)),
+                    watts("Power", lines(SensorKind::Power)),
+                ];
+                self.grid(ui, heights, &charts);
+                sensors::all(self.state, &snapshot.sensors, ui, actions);
+            }
         }
         if !belongs.is_empty() {
             ui.add_space(4.0);
@@ -244,57 +347,46 @@ impl View<'_> {
     }
 
     /// A graph with its name and its highest value above it.
-    fn graph(
-        &self,
-        ui: &mut Ui,
-        name: &str,
-        height: f32,
-        lines: &[Line],
-        scale: &Scale,
-        label: impl Fn(f64) -> String,
-    ) {
-        let graph = Graph::new(&self.state.history, self.snapshot.time, lines, scale);
+    fn graph(&self, ui: &mut Ui, height: f32, chart: &Chart) {
+        let (now, lines) = (self.snapshot.time, &chart.lines);
+        let graph = Graph::new(&self.state.history, now, lines, &chart.scale);
         ui.spacing_mut().item_spacing.y = 3.0;
-        ends(ui, name, &label(graph.top));
+        ends(ui, &chart.name, &(chart.label)(graph.top));
         let size = vec2(ui.available_width(), height);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         if ui.is_rect_visible(rect) {
-            let rows = if height > 140.0 { 4 } else { 2 };
-            graph.paint(ui.painter(), rect, (12, rows));
-            graph.explain(ui, &response, label);
+            let columns = if size.x > 400.0 { 12 } else { 6 };
+            graph.paint(ui.painter(), rect, (columns, 4));
+            graph.explain(ui, &response, chart.label);
         }
         ui.add_space(6.0);
     }
 
-    fn percent(&self, ui: &mut Ui, name: &str, height: f32, lines: &[Line]) {
-        self.graph(ui, name, height, lines, &Scale::Fixed(100.0), |top| {
-            format::optional(Some(top), 0, "%")
-        });
+    /// The most important graph of a page.
+    fn big(&self, ui: &mut Ui, heights: &Heights, chart: &Chart) {
+        self.graph(ui, heights.take(2.0, BIG), chart);
     }
 
-    /// One line for reading or receiving, one for writing or sending.
-    fn speeds(&self, ui: &mut Ui, name: &str, height: f32, lines: &[Line]) {
-        let scale = Scale::Highest(LEAST_SPEED);
-        self.graph(ui, name, height, lines, &scale, |top| speed(Some(top)));
-    }
-
-    fn degrees(&self, ui: &mut Ui, height: f32, series: Series, color: Color32, heat: Heat) {
-        let color = match heat {
-            Heat::Normal => color,
-            Heat::Warm => WARM,
-            Heat::Hot => HOT,
+    /// Smaller graphs side by side. Those without any value are left out, because their scale alone
+    /// would look like a value.
+    fn grid(&self, ui: &mut Ui, heights: &Heights, charts: &[Chart]) {
+        let history = &self.state.history;
+        let known = |chart: &&Chart| chart.lines.iter().any(|line| history.knows(&line.series));
+        let charts: Vec<_> = charts.iter().filter(known).collect();
+        let most = ((ui.available_width() / COLUMN) as usize).clamp(1, 3);
+        // Three in a row only if that fills all rows.
+        let count = match charts.len() {
+            4 => most.min(2),
+            _ => most,
         };
-        let lines = [line(series, color, "Temperature")];
-        let scale = Scale::Fixed(100.0);
-        self.graph(ui, "Temperature", height, &lines, &scale, |top| {
-            format::optional(Some(top), 0, "°C")
-        });
-    }
-
-    fn clock(&self, ui: &mut Ui, height: f32, series: Series, color: Color32) {
-        let scale = Scale::Highest(LEAST_CLOCK);
-        let lines = [line(series, color, "Speed")];
-        self.graph(ui, "Speed", height, &lines, &scale, |top| clock(Some(top)));
+        for row in charts.chunks(count) {
+            let height = heights.take(1.0, SMALL);
+            ui.columns(row.len(), |columns| {
+                for (ui, chart) in columns.iter_mut().zip(row) {
+                    self.graph(ui, height, chart);
+                }
+            });
+        }
     }
 
     /// Everything at one glance.
@@ -302,21 +394,17 @@ impl View<'_> {
         let snapshot = self.snapshot;
         let memory = snapshot.memory.unwrap_or_default();
         let sensor = cpu_temperature(&snapshot.sensors);
-        let mut rings = vec![ring("CPU", snapshot.cpu.load, "%", ACCENT)];
+        let mut tiles = vec![meter("CPU", snapshot.cpu.load, "%", ACCENT)];
         if let Some(sensor) = sensor {
-            let color = match sensor_heat(sensor) {
-                Heat::Normal => ACCENT,
-                Heat::Warm => WARM,
-                Heat::Hot => HOT,
-            };
-            rings.push(ring(
+            let color = temperature_color(sensor_heat(sensor), ACCENT);
+            tiles.push(meter(
                 "CPU temperature",
                 Some(sensor.value as f32),
                 "°C",
                 color,
             ));
         }
-        rings.push(ring(
+        tiles.push(meter(
             "Memory",
             part(memory.used(), memory.total),
             "%",
@@ -324,15 +412,15 @@ impl View<'_> {
         ));
         if memory.swap_total > 0 {
             let used = part(memory.swap_used(), memory.swap_total);
-            rings.push(ring("Swap", used, "%", SWAP));
+            tiles.push(meter("Swap", used, "%", SWAP));
         }
         for gpu in snapshot.gpus.iter().filter(|gpu| gpu.load.is_some()) {
-            rings.push(ring("GPU", gpu.load, "%", GPU));
+            tiles.push(meter("GPU", gpu.load, "%", GPU));
         }
         for disk in &snapshot.disks {
-            rings.push(ring(&disk.name, disk.busy, "%", DISK));
+            tiles.push(meter(&disk.name, disk.busy, "%", DISK));
         }
-        rings_row(ui, &rings);
+        meters(ui, &tiles);
 
         let count = snapshot.cpu.cores.len();
         let mut cores = Vec::new();
@@ -344,7 +432,8 @@ impl View<'_> {
             legend.push((color, format!("{name}  {load}")));
             cores.push(line(Series::Core(core.number), color, &name));
         }
-        self.percent(ui, "CPU, every core", heights.take(1.0, SMALL), &cores);
+        let height = heights.take(1.0, GLANCE);
+        self.graph(ui, height, &percent("CPU, every core", cores));
         legends(ui, &legend);
 
         let mut lines = vec![line(Series::Memory, MEMORY, "Memory")];
@@ -361,15 +450,17 @@ impl View<'_> {
             let text = text("Swap", memory.swap_used(), memory.swap_total);
             legend.push((SWAP, text));
         }
-        self.percent(ui, "Memory and swap", heights.take(1.0, SMALL), &lines);
+        let height = heights.take(1.0, GLANCE);
+        self.graph(ui, height, &percent("Memory and swap", lines));
         legends(ui, &legend);
 
         let networks = &snapshot.networks;
-        let lines = [
+        let lines = vec![
             line(Series::AllReceived, NETWORK, "Receive"),
             line(Series::AllSent, SECOND, "Send"),
         ];
-        self.speeds(ui, "Network", heights.take(1.0, SMALL), &lines);
+        let height = heights.take(1.0, GLANCE);
+        self.graph(ui, height, &speeds("Network", lines));
         let text = |name: &str, now: Option<f64>, all: Option<u64>| {
             format!("{name}  {}, {} in total", speed(now), size(all))
         };
@@ -386,11 +477,12 @@ impl View<'_> {
         );
 
         let disks = &snapshot.disks;
-        let lines = [
+        let lines = vec![
             line(Series::AllRead, DISK, "Read"),
             line(Series::AllWritten, SECOND, "Write"),
         ];
-        self.speeds(ui, "Disks", heights.take(1.0, SMALL), &lines);
+        let height = heights.take(1.0, GLANCE);
+        self.graph(ui, height, &speeds("Disks", lines));
         let read = sum(disks.iter().map(|d| d.read));
         let written = sum(disks.iter().map(|d| d.written));
         let all_read = sum(disks.iter().map(|d| d.total_read));
@@ -402,6 +494,69 @@ impl View<'_> {
                 (SECOND, text("Write", written, all_written)),
             ],
         );
+        self.overview_of_gpus(heights, ui);
+        self.overview_of_temperatures(heights, ui);
+    }
+
+    fn overview_of_gpus(&self, heights: &Heights, ui: &mut Ui) {
+        let several = self.snapshot.gpus.len() > 1;
+        for gpu in &self.snapshot.gpus {
+            if gpu.load.is_none() {
+                continue;
+            }
+            let name = match several {
+                true => format!("GPU ({})", gpu_name(gpu)),
+                false => "GPU".to_owned(),
+            };
+            let load = format::optional(gpu.load, 0, "%");
+            let mut lines = vec![line(Series::GpuLoad(gpu.id), GPU, "Utilization")];
+            let mut legend = vec![(GPU, format!("Utilization  {load}"))];
+            if gpu.video.is_some() {
+                lines.push(line(Series::GpuVideo(gpu.id), SECOND, "Video"));
+                let video = format::optional(gpu.video, 0, "%");
+                legend.push((SECOND, format!("Video  {video}")));
+            }
+            self.graph(ui, heights.take(1.0, GLANCE), &percent(&name, lines));
+            legends(ui, &legend);
+        }
+    }
+
+    /// One line for each part of the computer, not for each of its sensors.
+    fn overview_of_temperatures(&self, heights: &Heights, ui: &mut Ui) {
+        let snapshot = self.snapshot;
+        let mut parts = Vec::new();
+        if let Some(sensor) = cpu_temperature(&snapshot.sensors) {
+            parts.push((Series::CpuTemperature, "CPU".to_owned(), sensor.value));
+        }
+        for gpu in &snapshot.gpus {
+            if let Some(degrees) = gpu.temperature {
+                let name = gpu_name(gpu).to_owned();
+                parts.push((Series::GpuTemperature(gpu.id), name, degrees.into()));
+            }
+        }
+        for disk in &snapshot.disks {
+            let mut sensors = sensors::of_disk(disk, snapshot).into_iter();
+            // The first one stands for the whole disk.
+            if let Some(sensor) = sensors.find(|sensor| sensor.kind == SensorKind::Temperature) {
+                let series = Series::Sensor(sensor.id.clone());
+                parts.push((series, disk.name.clone(), sensor.value));
+            }
+        }
+        if parts.is_empty() {
+            return;
+        }
+        let count = parts.len();
+        let mut lines = Vec::new();
+        let mut legend = Vec::new();
+        for (place, (series, name, value)) in parts.into_iter().enumerate() {
+            let color = rainbow(place, count);
+            let value = format::sensor(SensorKind::Temperature, value);
+            legend.push((color, format!("{name}  {value}")));
+            lines.push(line(series, color, &name));
+        }
+        let height = heights.take(1.0, GLANCE);
+        self.graph(ui, height, &degrees("Temperatures", lines));
+        legends(ui, &legend);
     }
 
     fn about_cpu(&self, cpu: &Cpu, ui: &Ui) -> About {
@@ -426,26 +581,29 @@ impl View<'_> {
     }
 
     fn cpu(&self, cpu: &Cpu, heights: &Heights, ui: &mut Ui) {
-        let load = [line(Series::CpuLoad, ACCENT, "Utilization")];
-        self.percent(ui, "Utilization", heights.take(3.0, BIG), &load);
-        let temperature = cpu_temperature(&self.snapshot.sensors);
-        let heat = temperature.map_or(Heat::Normal, sensor_heat);
-        // An empty graph would only show its scale, which looks like a value.
-        let (speed, degrees) = (cpu_clock(cpu).is_some(), temperature.is_some());
-        if speed || degrees {
-            let height = heights.take(1.0, SMALL);
-            ui.columns(usize::from(speed) + usize::from(degrees), |columns| {
-                let mut columns = columns.iter_mut();
-                if let Some(ui) = columns.next().filter(|_| speed) {
-                    self.clock(ui, height, Series::CpuClock, ACCENT);
-                } else if let Some(ui) = columns.next() {
-                    self.degrees(ui, height, Series::CpuTemperature, ACCENT, heat);
-                }
-                if let Some(ui) = columns.next().filter(|_| speed && degrees) {
-                    self.degrees(ui, height, Series::CpuTemperature, ACCENT, heat);
-                }
-            });
-        }
+        let load = vec![line(Series::CpuLoad, ACCENT, "Utilization")];
+        self.big(ui, heights, &percent("Utilization", load));
+        let sensors = &self.snapshot.sensors;
+        let heat = cpu_temperature(sensors).map_or(Heat::Normal, sensor_heat);
+        let color = temperature_color(heat, ACCENT);
+        let clock_of = |(place, core): (usize, &Core)| {
+            let color = rainbow(place, cpu.cores.len());
+            let name = format!("Core {}", core.number);
+            line(Series::CoreClock(core.number), color, &name)
+        };
+        let own = |kind| sensor_lines(sensors.iter().filter(|s| device(s) == "CPU"), kind);
+        let temperature = line(Series::CpuTemperature, color, "Temperature");
+        let speed = line(Series::CpuClock, ACCENT, "Speed");
+        let speeds = cpu.cores.iter().enumerate().map(clock_of).collect();
+        let charts = [
+            clocks("Speed", vec![speed]),
+            degrees("Temperature", vec![temperature]),
+            clocks("Speed of every core", speeds),
+            degrees("All temperatures", own(SensorKind::Temperature)),
+            watts("Power", own(SensorKind::Power)),
+            turns("Fans", sensor_lines(sensors.iter(), SensorKind::Fan)),
+        ];
+        self.grid(ui, heights, &charts);
         const WIDTH: f32 = 150.0;
         let count = ((ui.available_width() / WIDTH) as usize).clamp(1, 8);
         // No row with only one or two in it if that can be avoided.
@@ -515,12 +673,26 @@ impl View<'_> {
     }
 
     fn memory(&self, memory: &Memory, heights: &Heights, ui: &mut Ui) {
-        let lines = [line(Series::Memory, MEMORY, "Memory")];
-        self.percent(ui, "Memory usage", heights.take(3.0, BIG), &lines);
+        let used = vec![line(Series::Memory, MEMORY, "Memory")];
+        self.big(ui, heights, &percent("Memory usage", used));
+        let mut charts = Vec::new();
         if memory.swap_total > 0 {
-            let lines = [line(Series::Swap, SWAP, "Swap")];
-            self.percent(ui, "Swap usage", heights.take(2.0, SMALL), &lines);
+            charts.push(percent(
+                "Swap usage",
+                vec![line(Series::Swap, SWAP, "Swap")],
+            ));
         }
+        for (series, name) in [
+            (Series::Cached, "Cached files"),
+            (Series::Free, "Free"),
+            (Series::Reserved, "Reserved"),
+        ] {
+            let lines = vec![line(series, MEMORY, name)];
+            // More than there is can be reserved.
+            let scale = Scale::Highest(memory.total as f64);
+            charts.push(self::memory(name, lines, scale));
+        }
+        self.grid(ui, heights, &charts);
         let Some(free) = memory.free.filter(|free| *free <= memory.available) else {
             return;
         };
@@ -554,34 +726,35 @@ impl View<'_> {
             ui.weak("Asleep right now to save power.");
             return;
         }
+        let speed = clocks("Speed", vec![line(Series::GpuClock(gpu.id), GPU, "Speed")]);
+        let mut charts = Vec::new();
         if hides_load(gpu) {
-            let height = heights.take(3.0, BIG);
-            self.clock(ui, height, Series::GpuClock(gpu.id), GPU);
+            self.big(ui, heights, &speed);
         } else {
-            let lines = [line(Series::GpuLoad(gpu.id), GPU, "Utilization")];
-            self.percent(ui, "Utilization", heights.take(3.0, BIG), &lines);
+            let load = vec![line(Series::GpuLoad(gpu.id), GPU, "Utilization")];
+            self.big(ui, heights, &percent("Utilization", load));
+            charts.push(speed);
         }
-        if gpu.video.is_some() {
-            let lines = [line(Series::GpuVideo(gpu.id), SECOND, "Video")];
-            let name = "Watching and recording video";
-            self.percent(ui, name, heights.take(1.0, SMALL), &lines);
-        }
-        if gpu.memory_used.is_some() {
-            let lines = [line(Series::GpuMemory(gpu.id), MEMORY, "Memory")];
-            let scale = match gpu.memory_total {
-                Some(total) => Scale::Fixed(total as f64),
-                None => Scale::Highest(LEAST_GPU_MEMORY),
-            };
-            let height = heights.take(1.0, SMALL);
-            self.graph(ui, "Memory", height, &lines, &scale, |bytes| {
-                format::bytes(bytes as u64)
-            });
-        }
-        if gpu.temperature.is_some() {
-            let height = heights.take(1.0, SMALL);
-            let series = Series::GpuTemperature(gpu.id);
-            self.degrees(ui, height, series, GPU, gpu_heat(gpu));
-        }
+        let video = vec![line(Series::GpuVideo(gpu.id), SECOND, "Video")];
+        let used = vec![line(Series::GpuMemory(gpu.id), MEMORY, "Memory")];
+        let scale = match gpu.memory_total {
+            Some(total) => Scale::Fixed(total as f64),
+            None => Scale::Highest(LEAST_GPU_MEMORY),
+        };
+        let color = temperature_color(gpu_heat(gpu), GPU);
+        let temperature = line(Series::GpuTemperature(gpu.id), color, "Temperature");
+        let fan = vec![line(Series::GpuFan(gpu.id), GPU, "Fan")];
+        charts.extend([
+            percent("Watching and recording video", video),
+            memory("Memory", used, scale),
+            degrees("Temperature", vec![temperature]),
+            watts("Power", vec![line(Series::GpuPower(gpu.id), GPU, "Power")]),
+            match gpu.fan_rpm {
+                Some(_) => turns("Fan", fan),
+                None => percent("Fan", fan),
+            },
+        ]);
+        self.grid(ui, heights, &charts);
     }
 
     fn power_name(&self, battery: &Battery) -> &'static str {
@@ -778,61 +951,78 @@ fn line(series: Series, color: Color32, name: &str) -> Line {
 
 /// Clearly different colours for many lines.
 fn rainbow(place: usize, count: usize) -> Color32 {
-    let hue = place as f32 / count.max(1) as f32;
+    // Starts with blue, because red alone looks like a warning.
+    let hue = (0.55 + place as f32 / count.max(1) as f32).fract();
     // Neighbours differ in brightness as well.
     let light = if place.is_multiple_of(2) { 0.95 } else { 0.72 };
     Hsva::new(hue, 0.62, light, 1.0).into()
 }
 
-struct Ring {
+/// A number with a bar, for values from 0 to 100.
+struct Meter {
     name: String,
     part: Option<f32>,
     text: String,
     color: Color32,
 }
 
-fn ring(name: &str, value: Option<f32>, unit: &str, color: Color32) -> Ring {
-    Ring {
+fn meter(name: &str, value: Option<f32>, unit: &str, color: Color32) -> Meter {
+    Meter {
         name: name.to_owned(),
-        // 100 degrees are a full ring, too.
+        // 100 degrees are a full bar, too.
         part: value.map(|value| (value / 100.0).clamp(0.0, 1.0)),
         text: format::optional(value, 0, unit),
         color,
     }
 }
 
-fn rings_row(ui: &mut Ui, rings: &[Ring]) {
-    use egui::{Align2, FontId, Shape, Stroke};
-    const SIZE: egui::Vec2 = vec2(94.0, 92.0);
-    ui.horizontal_wrapped(|ui| {
-        for ring in rings {
-            let (rect, response) = ui.allocate_exact_size(SIZE, Sense::hover());
-            let label = format!("{} {}", ring.name, ring.text);
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label.as_str()));
-            let center = rect.center_top() + vec2(0.0, 38.0);
-            // Open at the bottom, like the dial of a car.
-            let arc = |part: f32, color| {
-                let points = (0..=60u8).map(|step| {
-                    let angle = 0.75 + 1.5 * part * f32::from(step) / 60.0;
-                    center + 32.0 * egui::Vec2::angled(angle * std::f32::consts::PI)
+fn meters(ui: &mut Ui, meters: &[Meter]) {
+    use egui::{Align2, FontId};
+    const HEIGHT: f32 = 58.0;
+    const LEAST: f32 = 118.0;
+    const GAP: f32 = 6.0;
+    /// Of the bar.
+    const BLOCKS: u8 = 16;
+    let width = ui.available_width();
+    let per_row = (((width + GAP) / (LEAST + GAP)) as usize).max(1);
+    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+    for row in meters.chunks(per_row) {
+        // The last row has the same width of parts as the others.
+        let count = meters.len().min(per_row) as f32;
+        let size = vec2((width - GAP * (count - 1.0)) / count, HEIGHT);
+        ui.horizontal(|ui| {
+            for meter in row {
+                let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+                let label = format!("{} {}", meter.name, meter.text);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, label.as_str())
                 });
-                Shape::line(points.collect(), Stroke::new(6.0, color))
-            };
-            ui.painter().add(arc(1.0, look::HOVERED));
-            if let Some(part) = ring.part.filter(|part| *part > 0.0) {
-                ui.painter().add(arc(part, ring.color));
+                ui.painter().rect_filled(rect, 0.0, look::RAISED);
+                let inner = rect.shrink2(vec2(8.0, 7.0));
+                let painter = ui.painter().with_clip_rect(inner.intersect(ui.clip_rect()));
+                let (top, small) = (inner.min, FontId::proportional(look::SMALL));
+                let weak = ui.visuals().text_color();
+                painter.text(top, Align2::LEFT_TOP, &meter.name, small, weak);
+                let strong = ui.visuals().strong_text_color();
+                let font = look::title_font(look::HEADING);
+                let at = inner.left_center() + vec2(0.0, 2.0);
+                painter.text(at, Align2::LEFT_CENTER, &meter.text, font, strong);
+                let block = inner.width() / f32::from(BLOCKS);
+                for number in 0..BLOCKS {
+                    let left = inner.left() + block * f32::from(number);
+                    let place = Rect::from_min_max(
+                        egui::pos2(left, inner.bottom() - 6.0),
+                        egui::pos2(left + block - 2.0, inner.bottom()),
+                    );
+                    // A value above 0 always lights the first block.
+                    let from = f32::from(number) / f32::from(BLOCKS);
+                    let lit = meter.part.is_some_and(|part| part > from);
+                    let color = if lit { meter.color } else { look::HOVERED };
+                    painter.rect_filled(place, 0.0, color);
+                }
             }
-            let strong = ui.visuals().strong_text_color();
-            let font = look::title_font(look::HEADING);
-            let (middle, text) = (Align2::CENTER_CENTER, &ring.text);
-            ui.painter().text(center, middle, text, font, strong);
-            let below = rect.center_bottom() - vec2(0.0, 12.0);
-            let font = FontId::proportional(look::SMALL);
-            let weak = ui.visuals().text_color();
-            ui.painter().text(below, middle, &ring.name, font, weak);
-        }
-    });
+        });
+    }
     ui.add_space(4.0);
 }
 

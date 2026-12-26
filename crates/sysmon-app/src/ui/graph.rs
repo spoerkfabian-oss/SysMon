@@ -91,8 +91,9 @@ impl Graph {
                     })
                     .collect();
                 if let [point] = points[..] {
-                    painter.circle_filled(point, 1.5, *color);
+                    painter.rect_filled(square(point, 3.0), 0.0, *color);
                 } else {
+                    let points = steps(&points);
                     if filled {
                         painter.add(Shape::mesh(below(&points, rect, *color)));
                     }
@@ -121,7 +122,8 @@ impl Graph {
         let x = place(rect, age, 0.0).x;
         painter.vline(x, rect.y_range(), Stroke::new(1.0, Color32::from_gray(150)));
         for (value, color, _) in &values {
-            painter.circle_filled(place(rect, age, value / self.top), 3.0, *color);
+            let point = place(rect, age, value / self.top);
+            painter.rect_filled(square(point, 6.0), 0.0, *color);
         }
         if values.len() > MOST {
             values.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -165,6 +167,20 @@ impl Graph {
     }
 }
 
+fn square(middle: Pos2, size: f32) -> Rect {
+    Rect::from_center_size(middle, egui::Vec2::splat(size))
+}
+
+/// Turns a line into stairs. Each value was measured since the one before, so it counts for all of
+/// that time.
+fn steps(points: &[Pos2]) -> Vec<Pos2> {
+    let mut stairs: Vec<_> = points.first().copied().into_iter().collect();
+    for (before, point) in points.iter().zip(points.iter().skip(1)) {
+        stairs.extend([pos2(before.x, point.y), *point]);
+    }
+    stairs
+}
+
 /// The area under a line. It fades towards the bottom of the graph.
 fn below(points: &[Pos2], rect: Rect, color: Color32) -> Mesh {
     let mut mesh = Mesh::default();
@@ -205,6 +221,15 @@ mod tests {
         assert_eq!(place(rect, Duration::ZERO, 1.0), pos2(60.0, 1.5));
         assert_eq!(place(rect, LENGTH, 0.0), pos2(0.0, 101.5));
         assert_eq!(place(rect, LENGTH / 2, 7.0), pos2(30.0, 1.5));
+    }
+
+    #[test]
+    fn lines_have_corners() {
+        let points = [pos2(0.0, 5.0), pos2(1.0, 6.0), pos2(2.0, 7.0)];
+        let corners = [pos2(0.0, 6.0), pos2(1.0, 7.0)];
+        let stairs = [points[0], corners[0], points[1], corners[1], points[2]];
+        assert_eq!(steps(&points), stairs);
+        assert!(steps(&[]).is_empty());
     }
 
     #[test]
