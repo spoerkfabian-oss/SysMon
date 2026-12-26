@@ -1,0 +1,12 @@
+# What is new
+
+New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
+A release shows the lines that were added since the one before.
+
+- Hardware: a new page "Overview" shows the whole computer at a glance.
+- Hardware: bigger graphs with the numbers beside them. Move the mouse over a graph to see earlier values.
+- Hardware: the load of Intel graphics, added up from your programs, and how busy the card is with video.
+- Hardware: the memory page shows cached and reserved memory, swap, and the type and speed of the modules.
+- Processes: apps come first, with their icon and everything that belongs to them.
+- Processes: new columns for disk, graphics card and swap.
+- Updates: this list of news.

@@ -76,6 +76,15 @@ jobs:
       GH_REPO: ${{ github.repository }}
       BUILD: ${{ github.run_number }}
     steps:
+      # For the news. See ci.yml for why this is not actions/checkout.
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" clone --no-checkout \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git checkout --detach "$GITHUB_SHA"
       - uses: actions/download-artifact@v6
         with:
           name: SysMon-linux
@@ -95,13 +104,16 @@ jobs:
           newest="$(numbers | head -n 1)"
           latest=true
           if [ "${newest:-0}" -gt "$BUILD" ]; then latest=false; fi
+          # Without the news a release is still better than none.
+          if [ -n "$newest" ]; then before="build-$newest"; else before=""; fi
+          notes="$(scripts/news.sh "$before" || scripts/news.sh)"
           # The tag marks the commit of this build, even if `main` has moved on.
           gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/build-$BUILD" -f sha="$GITHUB_SHA" \
             > /dev/null || echo "::warning::no exact tag; the release marks the newest commit"
           # Stays invisible until both files are uploaded.
           gh release create "build-$BUILD" packages/* --target main --latest="$latest" \
             --title "SysMon build $BUILD" \
-            --notes "For 64-bit Zorin OS 17, Ubuntu 22.04, Debian 12 and newer. Download the .deb and open it."
+            --notes "$notes"
           # Only the five newest stay.
           numbers | tail -n +6 | while read -r old; do
             gh release delete "build-$old" --yes --cleanup-tag ||

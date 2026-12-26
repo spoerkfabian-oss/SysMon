@@ -923,6 +923,7 @@ fn an_update_is_installed_only_after_a_question() {
     assert!(!shows(&program, "Install the update?"));
     click(&mut program, "Update available");
     assert!(shows(&program, "SysMon build 12 (9.0 MB)"));
+    assert!(shows(&program, "What is new") && shows(&program, "The first news"));
     // The Enter key must not install anything by accident.
     program.key(Key::Enter);
     assert!(!shows(&program, "Install the update?"));

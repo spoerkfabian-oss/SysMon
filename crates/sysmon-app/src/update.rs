@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use ureq::Agent;
 
+use crate::format;
+
 const LATEST: &str = "https://api.github.com/repos/spoerkfabian-oss/SysMon/releases/latest";
 /// Files from anywhere else are not downloaded.
 const FILES: &str = "https://github.com/spoerkfabian-oss/SysMon/releases/download/";
@@ -64,6 +66,8 @@ pub(crate) struct Release {
     pub(crate) build: u32,
     /// Size of the package in bytes.
     pub(crate) size: u64,
+    /// What is new, one line each.
+    pub(crate) news: Vec<String>,
     url: String,
     sha256: String,
 }
@@ -90,6 +94,7 @@ impl Release {
         Self {
             build,
             size: 9 * 1024 * 1024,
+            news: vec!["The first news".into()],
             url: "http://127.0.0.1:1/".into(),
             sha256: String::new(),
         }
@@ -128,11 +133,25 @@ fn parse_release(json: &str, own: u32) -> Result<Option<Release>, UpdateError> {
         valid.then(|| Release {
             build,
             size,
+            news: news(answer["body"].as_str().unwrap_or_default()),
             url: url.into(),
             sha256: sha256.to_ascii_lowercase(),
         })
     });
     release.map(Some).ok_or(UpdateError::NoPackage)
+}
+
+/// The lines of a list in the notes of a release.
+fn news(notes: &str) -> Vec<String> {
+    /// More would not fit into the window.
+    const LINES: usize = 12;
+    const LETTERS: usize = 200;
+    let lines = notes.lines().filter_map(|line| line.strip_prefix("- "));
+    let short = |line: &str| {
+        let text: String = line.trim().chars().take(LETTERS).collect();
+        format::name(text.as_ref())
+    };
+    lines.map(short).take(LINES).collect()
 }
 
 fn agent(https_only: bool) -> Agent {
@@ -285,6 +304,19 @@ mod tests {
     }
 
     #[test]
+    fn the_news_come_from_the_list_in_the_notes() {
+        let news = |notes: &str| {
+            let release = answer(|json| json["body"] = notes.into());
+            release.unwrap().unwrap().news
+        };
+        let notes = "What is new:\r\n- One\r\n- Two\r\n\r\nDownload the .deb.";
+        assert_eq!(news(notes), ["One", "Two"]);
+        assert!(news("Only a sentence").is_empty());
+        let long = news(&format!("- {}\n", "ä".repeat(500)).repeat(50));
+        assert_eq!((long.len(), long[0].chars().count()), (12, 200));
+    }
+
+    #[test]
     fn the_same_or_an_older_release_is_not_offered() {
         for tag in ["build-11", "build-3"] {
             assert_eq!(answer(|json| json["tag_name"] = tag.into()).unwrap(), None);
@@ -349,6 +381,7 @@ mod tests {
         let release = Release {
             build: 12,
             size: 3,
+            news: Vec::new(),
             url: serve(body, announced),
             sha256: DIGEST.into(),
         };

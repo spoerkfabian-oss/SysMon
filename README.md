@@ -77,7 +77,7 @@ cargo run --release
   (or `--tab hardware`, `--tab processes`; `--help` shows all options). It never overwrites a file.
 - Speed and memory: `SCAN=/usr cargo test --release -p sysmon-scan -- --ignored --nocapture`
 - Packages: `packaging/README.md`. Every push to `main` that changes more than documentation
-  publishes a release.
+  publishes a release. Write what is new for the user into `NEWS.md`; the update window shows it.
 - Structure: `ARCHITECTURE.md`. Plan: `ROADMAP.md`. Decisions: `NOTES.md`.
 
 ## Licence

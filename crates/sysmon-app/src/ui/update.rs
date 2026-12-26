@@ -58,6 +58,20 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         let size = format::bytes(release.size);
         ui.label(format!("SysMon build {} ({size})", release.build));
         ui.add_space(6.0);
+        if !release.news.is_empty() {
+            ui.strong("What is new");
+            let height = ui.ctx().content_rect().height() / 3.0;
+            let area = egui::ScrollArea::vertical().max_height(height);
+            area.show(ui, |ui| {
+                for line in &release.news {
+                    ui.horizontal_top(|ui| {
+                        ui.label("•");
+                        ui.add(egui::Label::new(line).wrap());
+                    });
+                }
+            });
+            ui.add_space(6.0);
+        }
         ui.label(
             "SysMon downloads the update, closes and asks for your password. The installation \
              takes about a minute, then SysMon starts again.",

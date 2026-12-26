@@ -119,6 +119,11 @@
   program has its turn every 5 seconds, new ones at once. The background process never does it.
 - 2026-12-26: Type and speed of the memory come from `/run/udev/data/+dmi:id`, because the table of the
   firmware itself is only for administrators.
+- 2026-12-26: A process belongs to an app if the desktop started it for that app (name of its cgroup), or
+  else if it has the name of the app's program. Ending an app ends everything in its line.
+- 2026-12-26: Icons are drawn with `resvg`, without fonts and photos, so that it stays small.
+- 2026-12-26: News are lines in `NEWS.md`. The workflow puts those that are new since the last release into
+  its notes, and the update window reads them from there.
 
 ## Open questions for the owner
 - None.
@@ -144,8 +149,13 @@
   of one processor core on the build machine, which has no sensors.
 - 2026-12-24, phase 8: largest files, duplicates, recording, values of the last days, small display, tab
   for the processes. Recording, background and display were played through in real windows.
+- 2026-12-26, phase 9: overview, bigger graphs, load of Intel graphics, apps, news. Reading 419 processes
+  with the new values takes 11 ms per second, still only while the list is open.
 
 ## Known issues
+- The load of Intel graphics, the apps with their icons, and the type of the memory are tested only with
+  made-up files and with a few apps on the build machine, not on Zorin OS yet.
+- Icons that only wrap a photo in an SVG file, and old `.xpm` icons, are shown as a grey square.
 - The window for saving a table comes from the system, like the folder window. It is not tested on a real
   desktop yet, only the saving itself.
 - How warnings look on Zorin OS, and whether the background process lets a second graphics card fall
