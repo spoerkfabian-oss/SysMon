@@ -87,3 +87,17 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 - [x] Processes sorted into apps with icons and the rest, with disk, graphics card and swap
 - [x] Every release says what is new, also in the update window
 - [ ] Checked on the owner's real computer
+
+## Phase 10 – Handbook and finer settings (proposed, details to be agreed with the owner)
+Relayed on 2026-12-26 by the session that works on Musiton, as a wish of the owner for all apps.
+- [ ] A page "Handbook" in the window, built like a small book: chapters at the left, short text and pictures at
+      the right, with search. Works without the internet.
+- [ ] Chapters: first steps, disk space, each page of the hardware tab, processes, warnings, recording, updates,
+      and what the values mean ("What is a good temperature?", "Cached or used?")
+- [ ] A small "?" on each page of the hardware tab opens its chapter
+- [ ] Settings in groups with a list at the left, each with a sentence that says what it does
+- [ ] Warnings: own limits for temperature, free space and memory, and how long they must last
+- [ ] Graphs: length of time, distance of the corners, filled or not, and which ones a page shows
+- [ ] Look: size of the text, °C or °F, which tab and page SysMon starts with
+- [ ] Small display: which values, size and corner of the screen
+- [ ] A button that brings back all usual settings
