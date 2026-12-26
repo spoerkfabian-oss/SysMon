@@ -1,6 +1,7 @@
 //! The pages of the hardware tab: graphs over the whole height, the numbers to their right.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 
 use egui::ecolor::Hsva;
 use egui::{CentralPanel, Color32, Frame, Id, Panel, Rect, RichText, ScrollArea, Sense, Ui, vec2};
@@ -773,9 +774,10 @@ impl View<'_> {
         const COUNT: usize = 6;
         const HEIGHT: f32 = 20.0;
         let processes = &self.snapshot.processes;
-        // Nothing is known, for example with the driver of NVIDIA.
+        // Loads are known after two samples. Until then the lines are empty, so that nothing jumps.
+        let measured = processes.iter().any(|process| process.load.is_some());
         let known = |process: &Process| Uses::of([process]).amount(sorting).is_some();
-        if !processes.iter().any(known) {
+        if measured && !processes.iter().any(known) {
             return;
         }
         let programs = biggest(processes, &self.state.processes.apps, sorting, COUNT);
@@ -822,6 +824,12 @@ impl View<'_> {
         let drives = self.state.drives.iter().filter(on_disk);
         let drives: Vec<_> = drives
             .filter_map(|info| Some((info, info.space?)))
+            .collect();
+        // Parts of one btrfs share their space, so they count once.
+        let mut seen = HashSet::new();
+        let drives: Vec<_> = drives
+            .into_iter()
+            .filter(|(info, _)| seen.insert(&info.drive.source))
             .collect();
         if drives.is_empty() {
             return;
@@ -879,7 +887,8 @@ impl View<'_> {
             charts.push(speed);
         }
         // With several cards, the programs of another one would be wrong here.
-        if self.snapshot.gpus.len() == 1 {
+        // The driver of NVIDIA does not tell about programs.
+        if self.snapshot.gpus.len() == 1 && gpu.maker != GpuMaker::Nvidia {
             let title = "Your programs that use the graphics card the most";
             self.top(ui, (title, Sorting::Gpu, GPU), Some(100.0), actions);
         }

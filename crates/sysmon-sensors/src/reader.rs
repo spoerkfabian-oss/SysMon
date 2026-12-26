@@ -321,10 +321,12 @@ impl Reader {
                 let difference = value(now?).checked_sub(value(before?))?;
                 Some(difference as f64 / seconds?)
             };
-            let sectors = read_number(&folder.join("size")).filter(|size| *size > 0);
+            // An empty drive for discs still tells a size.
+            let sectors = read_number(&folder.join("size"))
+                .filter(|size| *size > 0 && !name.starts_with("sr"));
             disks.push(Disk {
                 size: sectors.and_then(|size| u64::try_from(size).ok()?.checked_mul(parse::SECTOR)),
-                turning: read_number(&folder.join("queue/rotational")).map(|turning| turning == 1),
+                turning: turning(&folder, &name),
                 parts: self.parts(&folder, &name),
                 model: read_text(&folder.join("device/model")),
                 read: rate(|disk| disk.read),
@@ -574,6 +576,23 @@ pub(crate) fn entries(folder: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// Whether a disk has turning platters. `None` where the kernel only guesses: it calls most USB sticks
+/// turning, and memory cards are neither.
+fn turning(disk: &Path, name: &str) -> Option<bool> {
+    if name.starts_with("nvme") {
+        return Some(false);
+    }
+    let device = fs::canonicalize(disk.join("device")).ok()?;
+    let usb = device.components().any(|part| {
+        let part = part.as_os_str().to_string_lossy();
+        part.starts_with("usb")
+    });
+    if usb || !name.starts_with("sd") {
+        return None;
+    }
+    read_number(&disk.join("queue/rotational")).map(|turning| turning == 1)
+}
+
 /// The folders in a folder, also through links, sorted by name.
 pub(crate) fn folders(folder: &Path) -> Vec<PathBuf> {
     let mut paths = entries(folder);
@@ -742,6 +761,33 @@ mod tests {
         assert_eq!(snapshot.cpu.facts, expected);
         assert_eq!(snapshot.cpu.waiting, Some(3.0));
         assert_eq!(snapshot.running, Some(Duration::from_secs(90)));
+    }
+
+    #[test]
+    fn the_kind_and_size_of_a_disk_only_if_they_are_known() {
+        let fake = Fake::new();
+        for name in ["mmcblk0", "nvme0n1", "sda", "sr0"] {
+            fake.write(&format!("sys/block/{name}/device/model"), "Disk\n");
+        }
+        fake.write("sys/devices/usb1/1-1/model", "Stick\n");
+        fake.link("sys/block/sdb/device", "sys/devices/usb1/1-1");
+        for name in ["mmcblk0", "nvme0n1", "sda", "sdb", "sr0"] {
+            fake.write(&format!("sys/block/{name}/size"), "2097151\n");
+            fake.write(&format!("sys/block/{name}/queue/rotational"), "1\n");
+        }
+        let disks = fake.sample().disks;
+        let kinds: Vec<_> = disks
+            .iter()
+            .map(|disk| (disk.name.as_str(), disk.turning, disk.size.is_some()))
+            .collect();
+        let expected = [
+            ("mmcblk0", None, true),
+            ("nvme0n1", Some(false), true),
+            ("sda", Some(true), true),
+            ("sdb", None, true),
+            ("sr0", None, false),
+        ];
+        assert_eq!(kinds, expected);
     }
 
     #[test]

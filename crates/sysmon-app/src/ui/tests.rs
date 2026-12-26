@@ -1178,6 +1178,7 @@ fn pages_say_which_programs_use_a_part_and_what_it_is() {
     };
     let drives = vec![
         drive("/dev/nvme0n1p2", "/"),
+        drive("/dev/nvme0n1p2", "/home"),
         drive("/dev/sdb1", "/media/stick"),
     ];
     program.app.act(Action::Drives(drives));
@@ -1212,7 +1213,14 @@ fn pages_say_which_programs_use_a_part_and_what_it_is() {
             assert!(shows(&program, part), "{part}: {:?}", program.texts());
         }
         assert!(!shows(&program, "/media/stick"), "not on this disk");
+        assert!(!shows(&program, "/home  "), "the same space again");
     }
+    // Before anything is measured, its place is already there.
+    program.app.act(Action::SelectPage(Page::Cpu));
+    let empty = Snapshot::default();
+    program.app.act(Action::Sample(Box::new(empty)));
+    program.wait();
+    assert!(shows(&program, "Programs that work the most"));
 }
 
 #[test]
