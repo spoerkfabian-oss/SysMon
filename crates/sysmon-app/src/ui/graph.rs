@@ -148,8 +148,8 @@ impl Graph {
         tooltip.show(|ui| {
             ui.weak(match age.as_secs_f32().round() as u32 {
                 0 => "now".to_owned(),
-                1 => "1 second ago".to_owned(),
-                seconds => format!("{seconds} seconds ago"),
+                1 => "1 second ago, on average".to_owned(),
+                seconds => format!("{seconds} seconds ago, on average"),
             });
             for (value, color, name) in values {
                 ui.horizontal(|ui| {
@@ -185,7 +185,8 @@ fn square(middle: Pos2, size: f32) -> Rect {
 }
 
 /// Takes the average of some values for each corner of a line, so that the corners are far enough apart
-/// to be seen. Each stands where its last value was measured.
+/// to be seen. Each stands where its last value was measured. The newest corner is the last value itself,
+/// so that the line ends at the number beside the graph.
 fn corners(piece: &[(Duration, f64)]) -> Vec<(Duration, f64)> {
     // By the clock and not by the count, so that corners do not change while they move to the left.
     let turn = |(time, _): &(Duration, f64)| time.as_millis() / APART.as_millis();
@@ -195,7 +196,11 @@ fn corners(piece: &[(Duration, f64)]) -> Vec<(Duration, f64)> {
         let sum: f64 = group.iter().map(|(_, value)| value).sum();
         Some((*last, sum / group.len() as f64))
     };
-    groups.filter_map(corner).collect()
+    let mut corners: Vec<_> = groups.filter_map(corner).collect();
+    if let (Some(corner), Some(newest)) = (corners.last_mut(), piece.last()) {
+        *corner = *newest;
+    }
+    corners
 }
 
 /// The area under a line. It fades towards the bottom of the graph.
@@ -243,8 +248,11 @@ mod tests {
     #[test]
     fn corners_are_averages_and_far_apart() {
         let at = |second, value| (Duration::from_secs(second), value);
-        let piece = [at(2, 9.0), at(3, 1.0), at(4, 2.0), at(5, 6.0), at(6, 4.0)];
-        assert_eq!(corners(&piece), [at(2, 9.0), at(5, 3.0), at(6, 4.0)]);
+        let piece = [2, 3, 4, 5, 6, 7]
+            .map(|second| at(second, f64::from(second as u32 * second as u32 % 7)));
+        // 4 | 2 2 4 | 1 0, and the newest is not an average.
+        let average = 8.0 / 3.0;
+        assert_eq!(corners(&piece), [at(2, 4.0), at(5, average), at(7, 0.0)]);
         assert!(corners(&[]).is_empty());
     }
 

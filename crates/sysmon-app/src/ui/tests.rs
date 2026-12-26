@@ -1154,10 +1154,13 @@ fn the_memory_page_shows_who_uses_it_and_what_is_plugged_in() {
         "300.0 MB",
         "Swap traffic",
         "Programs wait for memory",
+        "5.0%",
     ] {
         assert!(shows(&program, part), "{part}: {:?}", program.texts());
     }
+    program.app.act(Action::SearchProcesses("web".into()));
     click(&mut program, "Show all programs");
+    assert!(program.button("service").is_some(), "really all");
     assert_eq!(program.app.state.tab, Tab::Processes);
     assert_eq!(
         program.app.state.processes.sorting,

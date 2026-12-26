@@ -731,7 +731,12 @@ impl View<'_> {
             charts.push(self::memory(name, lines, Scale::Highest(LEAST_MEMORY)));
         }
         let waiting = line(Series::WaitingForMemory, MEMORY, "Waiting");
-        charts.push(percent("Programs wait for memory", vec![waiting]));
+        // Even a little is bad, so it must be seen.
+        let scale = Scale::Highest(5.0);
+        let name = "Programs wait for memory";
+        charts.push(chart(name, vec![waiting], scale, |value| {
+            format::optional(Some(value), 1, "%")
+        }));
         self.grid(ui, heights, &charts);
         self.modules(ui);
     }
@@ -779,6 +784,7 @@ impl View<'_> {
         if ui.button("Show all programs").clicked() {
             actions.push(Action::SelectTab(Tab::Processes));
             actions.push(Action::SortProcesses(Sorting::Memory));
+            actions.push(Action::SearchProcesses(String::new()));
         }
         ui.add_space(8.0);
     }
