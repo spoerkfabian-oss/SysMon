@@ -35,6 +35,9 @@ update itself.
 - "Large folders" lists folders that take up unusually much space. A click goes there.
 - Right-click a file or folder to show it in the file manager, copy its path or move it to the trash.
   The space is free only after you empty the trash.
+- The top row is also the title bar: drag it to move the window, double-click it for full size, pull at the
+  edges of the window to change its size. The three buttons at its right end minimize, maximize and close.
+  "Settings …" → "Title bar of the system" brings the usual frame back.
 - Click "Hardware" for the live values. "Overview" shows everything at a glance. Click a part on the
   left to see its graphs with the numbers beside them. Move the mouse over a graph to see what was
   measured at that moment. "All sensors"

@@ -16,6 +16,10 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.heading("Settings");
         ui.add_space(6.0);
         let mut settings = state.settings;
+        // On a small screen the buttons below must stay reachable.
+        let height = (ui.ctx().content_rect().height() - 150.0).max(100.0);
+        let area = egui::ScrollArea::vertical().max_height(height);
+        area.show(ui, |ui| {
         ui.checkbox(&mut settings.warn, "Warn me, also when SysMon is closed");
         ui.indent("kinds", |ui| {
             ui.add_enabled_ui(settings.warn, |ui| {
@@ -67,6 +71,10 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             "Timesaver is our tool for finding slow places. While it shows “Live” on this computer, \
              SysMon tells it how long its own work takes, and nothing else.",
         );
+        ui.add_space(10.0);
+        ui.checkbox(&mut settings.system_bar, "Title bar of the system");
+        ui.weak("The usual frame around the window, instead of SysMon's own buttons at the top right.");
+        });
         if settings != state.settings {
             actions.push(Action::ChangeSettings(settings));
         }

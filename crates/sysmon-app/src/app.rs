@@ -177,7 +177,12 @@ impl App {
     }
 
     pub(crate) fn act(&mut self, action: Action) {
+        let system_bar = self.state.settings.system_bar;
         let effect = self.state.apply(action);
+        if self.state.settings.system_bar != system_bar {
+            let command = egui::ViewportCommand::Decorations(!system_bar);
+            self.ctx.send_viewport_cmd(command);
+        }
         let shown = self.state.shows_processes();
         self.wants_processes.store(shown, Ordering::Relaxed);
         if let Some(effect) = effect {

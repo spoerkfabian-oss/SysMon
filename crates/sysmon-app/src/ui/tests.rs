@@ -138,7 +138,7 @@ fn a_click_in_the_treemap_scrolls_the_list() {
     let view = program.app.state.view.as_ref().unwrap();
     let name = view.scan.tree.name(view.selected.unwrap());
     let place = program.button(&name.to_string_lossy()).unwrap();
-    assert!((100.0..640.0).contains(&place.y), "{place:?}");
+    assert!((100.0..660.0).contains(&place.y), "{place:?}");
 }
 
 #[test]
@@ -1537,6 +1537,62 @@ fn the_small_display_starts_when_it_is_switched_on() {
         "Saved, but the small display could not be started (no X11)"
     ));
     assert_eq!(Settings::load(&file), settings);
+}
+
+#[test]
+fn the_settings_can_be_closed_in_the_smallest_window() {
+    let mut program = Headless::new(vec2(640.0, 400.0), 1.0);
+    click(&mut program, "Settings …");
+    assert!(program.button("Close").unwrap().y < 395.0);
+}
+
+#[test]
+fn the_window_has_its_own_buttons() {
+    use egui::ViewportCommand::{BeginResize, Close, Decorations, Maximized, Minimized, StartDrag};
+    let mut program = Headless::new(vec2(1000.0, 600.0), 1.0);
+    let orders = |program: &mut Headless| std::mem::take(&mut program.commands);
+    orders(&mut program);
+    click(&mut program, "Minimize the window");
+    click(&mut program, "Maximize the window");
+    click(&mut program, "Close the window");
+    assert_eq!(
+        orders(&mut program),
+        [Minimized(true), Maximized(true), Close]
+    );
+
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let handle = program.text("Settings …").unwrap() - vec2(120.0, 0.0);
+    let twice = [true, false, true, false].map(|pressed| press(handle, pressed));
+    program.input([Event::PointerMoved(handle)]);
+    program.input(twice);
+    assert_eq!(orders(&mut program), [Maximized(true)]);
+
+    // The system keeps the release of the mouse for itself.
+    let drag = |from: egui::Pos2, way| {
+        let to = Event::PointerMoved(from + way);
+        [Event::PointerMoved(from), press(from, true), to]
+    };
+    program.input(drag(handle, vec2(20.0, 5.0)));
+    assert_eq!(orders(&mut program), [StartDrag]);
+    program.input(drag(egui::pos2(500.0, 598.0), vec2(0.0, 9.0)));
+    let south = BeginResize(egui::ResizeDirection::South);
+    assert_eq!(orders(&mut program), [south]);
+    click(&mut program, "Hardware");
+    assert_eq!(program.app.state.tab, Tab::Hardware, "the next click works");
+
+    program.size = vec2(1000.0, 900.0);
+    program.wait();
+    click(&mut program, "Settings …");
+    let switch = program.text("Title bar of the system").unwrap();
+    program.click(switch);
+    click(&mut program, "Close");
+    assert_eq!(orders(&mut program), [Decorations(true)]);
+    assert!(program.button("Close the window").is_none());
 }
 
 #[test]

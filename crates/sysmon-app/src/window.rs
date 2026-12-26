@@ -19,7 +19,11 @@ const TITLE: &str = "SysMon";
 
 /// Opens the window and returns when it is closed.
 pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>) -> Result<()> {
+    let file = Settings::file();
+    // Already now, so that the window does not appear with the wrong frame.
+    let settings = file.as_deref().map(Settings::load).unwrap_or_default();
     let viewport = egui::ViewportBuilder::default()
+        .with_decorations(settings.system_bar)
         .with_title(TITLE)
         // Must be the name of the desktop file, so that the system finds the icon.
         .with_app_id("sysmon")
@@ -43,7 +47,7 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>)
             app.watch_drives(drives::start(creation.egui_ctx.clone()));
             app.act(Action::SelectTab(tab));
             app.state.origin = update::origin();
-            app.use_settings(Settings::file());
+            app.use_settings(file);
             app.act(Action::CheckUpdate(Asked::Automatically));
             if let Some(code) = update_result {
                 app.act(Action::UpdateEnded(code));

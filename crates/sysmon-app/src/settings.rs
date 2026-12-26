@@ -35,7 +35,7 @@ impl Corner {
     }
 }
 
-/// Everything except the small display is on until it is switched off.
+/// Everything except the small display and the system's title bar is on until it is switched off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// All warnings together.
@@ -49,6 +49,8 @@ pub(crate) struct Settings {
     pub(crate) overlay: Option<Corner>,
     /// Whether Timesaver may measure SysMon.
     pub(crate) timesaver: bool,
+    /// Whether the system draws the frame of the window.
+    pub(crate) system_bar: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             history: true,
             overlay: None,
             timesaver: true,
+            system_bar: false,
         }
     }
 }
@@ -100,12 +103,13 @@ impl Settings {
                 .into_iter()
                 .find(|c| json["overlay"] == c.name()),
             timesaver: is_on(&json["timesaver"]),
+            system_bar: json["system title bar"] == true,
         }
     }
 
     /// Replaces the file in one step, so that nobody ever reads half of it.
     fn save(self, file: &Path) -> io::Result<()> {
-        let json = json!({ "history": self.history, "overlay": self.overlay.map(Corner::name), "timesaver": self.timesaver, "warnings": {
+        let json = json!({ "history": self.history, "overlay": self.overlay.map(Corner::name), "timesaver": self.timesaver, "system title bar": self.system_bar, "warnings": {
             "on": self.warn,
             "heat": self.heat,
             "drives": self.drives,
@@ -185,6 +189,10 @@ mod tests {
             },
             Settings {
                 memory: false,
+                ..Settings::default()
+            },
+            Settings {
+                system_bar: true,
                 ..Settings::default()
             },
             Settings {

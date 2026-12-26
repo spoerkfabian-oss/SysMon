@@ -172,9 +172,9 @@ fn square(middle: Pos2, size: f32) -> Rect {
 }
 
 /// Turns a line into stairs. Each value was measured since the one before, so it counts for all of
-/// that time.
+/// that time. When the first one began is not known, so the stairs start with the second.
 fn steps(points: &[Pos2]) -> Vec<Pos2> {
-    let mut stairs: Vec<_> = points.first().copied().into_iter().collect();
+    let mut stairs = Vec::new();
     for (before, point) in points.iter().zip(points.iter().skip(1)) {
         stairs.extend([pos2(before.x, point.y), *point]);
     }
@@ -227,7 +227,7 @@ mod tests {
     fn lines_have_corners() {
         let points = [pos2(0.0, 5.0), pos2(1.0, 6.0), pos2(2.0, 7.0)];
         let corners = [pos2(0.0, 6.0), pos2(1.0, 7.0)];
-        let stairs = [points[0], corners[0], points[1], corners[1], points[2]];
+        let stairs = [corners[0], points[1], corners[1], points[2]];
         assert_eq!(steps(&points), stairs);
         assert!(steps(&[]).is_empty());
     }

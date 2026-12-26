@@ -12,6 +12,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod update;
+mod window_bar;
 
 use egui::{Align, Color32, Layout, Panel, RichText, Ui, vec2};
 
@@ -27,8 +28,13 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
     let mut actions = Vec::new();
     ui.painter().rect_filled(ui.max_rect(), 0.0, look::BACK);
     let tabs = Panel::top("tabs").show_separator_line(false);
-    tabs.frame(look::bare()).show(ui, |ui| {
-        ui.horizontal(|ui| {
+    // Without a title bar of the system, this row is the title bar.
+    let own_bar = !state.settings.system_bar;
+    tabs.frame(egui::Frame::NONE).show(ui, |ui| {
+        let size = vec2(ui.available_width(), window_bar::HEIGHT);
+        let row = Layout::left_to_right(Align::Center);
+        ui.allocate_ui_with_layout(size, row, |ui| {
+            ui.add_space(9.0);
             for (tab, text) in [
                 (Tab::Disk, "Disk space"),
                 (Tab::Hardware, "Hardware"),
@@ -47,13 +53,23 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if own_bar {
+                    window_bar::buttons(ui);
+                } else {
+                    ui.add_space(3.0);
+                }
                 update::button(state, ui, &mut actions);
                 if ui.button("Settings …").clicked() {
                     actions.push(Action::OpenSettings);
                 }
+                if own_bar {
+                    window_bar::handle(ui);
+                }
             });
         });
-        update::message(state, ui, &mut actions);
+        if state.update_message.is_some() {
+            look::bare().show(ui, |ui| update::message(state, ui, &mut actions));
+        }
     });
     match state.tab {
         Tab::Disk => disk::show(state, cache, ui, &mut actions),
@@ -63,6 +79,9 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
     update::dialog(state, ui, &mut actions);
     settings::dialog(state, ui, &mut actions);
     recording::dialog(state, ui, &mut actions);
+    if own_bar {
+        window_bar::frame(ui);
+    }
     actions
 }
 

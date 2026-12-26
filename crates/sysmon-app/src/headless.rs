@@ -26,6 +26,9 @@ pub(crate) struct Headless {
     /// The last text that was copied.
     #[cfg(test)]
     pub(crate) copied: Option<String>,
+    /// What the window was told to do.
+    #[cfg(test)]
+    pub(crate) commands: Vec<egui::ViewportCommand>,
     /// What a screen reader would see.
     nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
 }
@@ -45,6 +48,8 @@ impl Headless {
             nodes: Vec::new(),
             #[cfg(test)]
             copied: None,
+            #[cfg(test)]
+            commands: Vec::new(),
         };
         headless.settle();
         headless
@@ -77,6 +82,10 @@ impl Headless {
             self.nodes = update.nodes;
         }
         let root = output.viewport_output.get(&ViewportId::ROOT);
+        #[cfg(test)]
+        if let Some(viewport) = root {
+            self.commands.extend(viewport.commands.iter().cloned());
+        }
         root.is_some_and(|viewport| viewport.repaint_delay.is_zero())
     }
 

@@ -25,7 +25,7 @@ pub(super) fn button(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         Update::Checking => busy(ui, "Looking for updates …"),
         Update::Downloading(_) => busy(ui, "Downloading the update …"),
         Update::Ready(_) if state.recording != Recording::Off => {
-            ui.weak("The update waits until the recording is saved or discarded");
+            ui.weak("The update waits for the recording");
         }
         Update::Ready(_) | Update::Installing => busy(ui, "SysMon closes for the update …"),
     }

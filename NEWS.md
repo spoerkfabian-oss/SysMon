@@ -3,6 +3,7 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Window: own buttons at the top right instead of the title bar. Drag the top row to move the window; "Settings …" brings the usual one back.
 - Hardware: a new page "Overview" shows the whole computer at a glance.
 - Hardware: many more graphs for each part, for example fans, power, and the speed of every core.
 - Hardware: bigger graphs with the numbers beside them. Move the mouse over a graph to see earlier values.
