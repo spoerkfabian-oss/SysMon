@@ -12,8 +12,8 @@ use crate::parse::{self, CpuTime, DiskCounters, NetCounters};
 use crate::power::{Access, Sparing};
 use crate::process::Processes;
 use crate::snapshot::{
-    Battery, Core, Cpu, Disk, GpuMaker, MemoryModules, Network, Sensor, SensorId, SensorKind,
-    Snapshot,
+    Battery, Core, Cpu, Disk, GpuMaker, Memory, MemoryModules, Network, Sensor, SensorId,
+    SensorKind, Snapshot,
 };
 
 /// Where the system files are. Tests use their own folders.
@@ -47,6 +47,8 @@ struct Counters {
     cores: HashMap<u32, CpuTime>,
     disks: HashMap<String, DiskCounters>,
     networks: HashMap<String, NetCounters>,
+    /// Pages from the swap space and to it.
+    swapped: Option<(u64, u64)>,
 }
 
 /// After a longer pause the computer was in standby. An average over that time says nothing.
@@ -117,6 +119,7 @@ impl Reader {
             cores: cores.into_iter().collect(),
             disks: disks.into_iter().collect(),
             networks: networks.into_iter().collect(),
+            swapped: parse::swapped_pages(&self.proc("vmstat")),
         };
         let last = self.before.as_ref().map(|before| before.time);
         if last.is_some_and(|last| now.saturating_sub(last) > PAUSE) {
@@ -134,7 +137,7 @@ impl Reader {
         let mut snapshot = Snapshot {
             time: now,
             cpu: self.cpu(&after),
-            memory: parse::meminfo(&self.proc("meminfo")),
+            memory: self.memory(&after),
             memory_modules: self.memory_modules.clone(),
             disks: self.disks(&after),
             networks: self.networks(&after),
@@ -235,6 +238,20 @@ impl Reader {
             });
         }
         networks
+    }
+
+    fn memory(&self, after: &Counters) -> Option<Memory> {
+        let mut memory = parse::meminfo(&self.proc("meminfo"))?;
+        memory.waiting = parse::pressure(&self.proc("pressure/memory"));
+        let seconds = self.seconds_until(after);
+        let before = self.before.as_ref().and_then(|before| before.swapped);
+        let rate = |value: fn((u64, u64)) -> u64| {
+            let pages = value(after.swapped?).checked_sub(value(before?))?;
+            Some(pages as f64 * rustix::param::page_size() as f64 / seconds?)
+        };
+        memory.swapped_in = rate(|(from, _)| from);
+        memory.swapped_out = rate(|(_, to)| to);
+        Some(memory)
     }
 
     fn disks(&self, after: &Counters) -> Vec<Disk> {
@@ -583,6 +600,25 @@ mod tests {
         assert_eq!(disk.busy, Some(50.0));
         // No time has passed.
         assert_eq!(reader.sample(Duration::from_secs(12)).disks[0].read, None);
+    }
+
+    #[test]
+    fn swapping_is_a_speed_and_waiting_comes_from_the_kernel() {
+        let fake = Fake::new();
+        fake.write("proc/meminfo", "MemTotal: 100 kB\nMemAvailable: 40 kB\n");
+        fake.write("proc/vmstat", "pswpin 10\npswpout 100\n");
+        let mut reader = fake.reader();
+        let first = reader.sample(Duration::from_secs(1)).memory.unwrap();
+        assert_eq!((first.swapped_in, first.waiting), (None, None));
+
+        fake.write("proc/vmstat", "pswpin 14\npswpout 100\n");
+        let pressure = "some avg10=1.50 avg60=0.00 avg300=0.00 total=1\n";
+        fake.write("proc/pressure/memory", pressure);
+        let second = reader.sample(Duration::from_secs(3)).memory.unwrap();
+        let page = rustix::param::page_size() as f64;
+        assert_eq!(second.swapped_in, Some(2.0 * page));
+        assert_eq!(second.swapped_out, Some(0.0));
+        assert_eq!(second.waiting, Some(1.5));
     }
 
     fn cpu_chip(fake: &Fake, number: u32) {

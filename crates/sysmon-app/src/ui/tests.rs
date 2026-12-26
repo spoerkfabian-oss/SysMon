@@ -226,7 +226,7 @@ fn the_hardware_tab_shows_values_and_a_dash_for_missing_ones() {
         temperature: Some(61.0),
         ..Gpu::default()
     };
-    program.app.act(Action::Sample(Snapshot {
+    program.app.act(Action::Sample(Box::new(Snapshot {
         cpu: Cpu {
             name: Some("Test CPU".into()),
             load: Some(42.0),
@@ -245,7 +245,7 @@ fn the_hardware_tab_shows_values_and_a_dash_for_missing_ones() {
         }),
         gpus: vec![gpu],
         ..Snapshot::default()
-    }));
+    })));
     program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     for part in ["Test CPU", "42%", "Core 3", "–  3.70 GHz"] {
@@ -283,7 +283,7 @@ fn lowest_and_highest_values_can_be_reset() {
     for value in ["30000", "80000", "50000"] {
         fs::write(chip.join("temp1_input"), value).unwrap();
         let sample = reader.sample(Duration::ZERO);
-        program.app.act(Action::Sample(sample));
+        program.app.act(Action::Sample(Box::new(sample)));
     }
     program.wait();
     for text in ["30 °C", "50 °C", "80 °C"] {
@@ -491,7 +491,7 @@ fn a_hint_opens_its_folder() {
 /// A computer with everything, `second` seconds after the start.
 fn busy_computer(second: u32) -> Snapshot {
     use std::time::Duration;
-    use sysmon_sensors::{Disk, MemoryModules, Network};
+    use sysmon_sensors::{Disk, MemoryModule, MemoryModules, Network};
     let wave = (f64::from(second) / 6.0).sin() * 0.5 + 0.5;
     let percent = (wave * 90.0) as f32;
     Snapshot {
@@ -515,13 +515,27 @@ fn busy_computer(second: u32) -> Snapshot {
             free: Some(1 << 30),
             cached: Some(5 << 30),
             committed: Some(39 << 30),
+            shared: Some(300 << 20),
+            system: Some((500 + u64::from(second % 7) * 9) << 20),
+            unwritten: Some(u64::from(second % 5) << 21),
+            waiting: Some(1.5),
+            swapped_in: Some(wave * 2e6),
+            swapped_out: Some(0.0),
         }),
         memory_modules: Some(std::sync::Arc::new(MemoryModules {
             kind: Some("DDR4".into()),
             form: Some("SODIMM".into()),
             speed: Some(2667),
-            used: 2,
+            modules: ["DIMM A", "DIMM B"]
+                .map(|place| MemoryModule {
+                    place: Some(place.into()),
+                    size: 8 << 30,
+                    maker: Some("Samsung".into()),
+                    part: Some("M471A1K43DB1".into()),
+                })
+                .into(),
             slots: Some(2),
+            most: Some(64 << 30),
         })),
         disks: vec![Disk {
             name: "nvme0n1".into(),
@@ -575,7 +589,7 @@ fn one_of_two_batteries_is_not_the_whole_computer() {
     let mut second = snapshot.batteries[0].clone();
     second.name = "BAT1".into();
     snapshot.batteries.push(second);
-    program.app.act(Action::Sample(snapshot));
+    program.app.act(Action::Sample(Box::new(snapshot)));
     program.wait();
     click(&mut program, "Battery (BAT1)");
     assert!(shows(&program, "Supplies") && shows(&program, "18.0 W"));
@@ -587,12 +601,14 @@ fn graphs_show_their_highest_value_and_the_network() {
     let mut program = program();
     click(&mut program, "Hardware");
     for second in 0..70 {
-        program.app.act(Action::Sample(busy_computer(second)));
+        program
+            .app
+            .act(Action::Sample(Box::new(busy_computer(second))));
     }
     program.wait();
     let pages: [(&str, &[&str]); 5] = [
         ("CPU", &["Test CPU", "12", "Core 11"]),
-        ("Disk (nvme0n1)", &["Active time", "286.1 MB/s"]),
+        ("Disk (nvme0n1)", &["Active time", "284.1 MB/s"]),
         ("Ethernet (enp5s0)", &["195.3 KB/s", "9.5 MB/s"]),
         ("GPU", &["Radeon RX 6800", "1210 rpm", "120.5 W"]),
         ("Battery (BAT0)", &["Computer uses", "18.0 W", "91%"]),
@@ -604,10 +620,10 @@ fn graphs_show_their_highest_value_and_the_network() {
         }
     }
     // The part is gone, for example unplugged.
-    program.app.act(Action::Sample(Snapshot {
+    program.app.act(Action::Sample(Box::new(Snapshot {
         time: Duration::from_secs(70),
         ..Snapshot::default()
-    }));
+    })));
     program.wait();
     assert!(program.button("Battery (BAT0)").is_none());
     assert!(program.button("CPU").is_some());
@@ -617,7 +633,7 @@ fn graphs_show_their_highest_value_and_the_network() {
 fn the_overview_shows_all_parts_with_their_totals() {
     let mut program = program();
     click(&mut program, "Hardware");
-    program.app.act(Action::Sample(busy_computer(3)));
+    program.app.act(Action::Sample(Box::new(busy_computer(3))));
     program.wait();
     for part in [
         "Core 11  ",
@@ -634,7 +650,7 @@ fn the_overview_shows_all_parts_with_their_totals() {
 fn the_overview_does_not_invent_a_memory() {
     let mut program = program();
     click(&mut program, "Hardware");
-    program.app.act(Action::Sample(Snapshot::default()));
+    program.app.act(Action::Sample(Box::default()));
     program.wait();
     assert!(shows(&program, "Memory –") && !shows(&program, "0 B of"));
 }
@@ -648,7 +664,7 @@ fn a_line_does_not_start_with_a_value_that_is_not_drawn() {
     for (second, received) in [(1, 5e8), (2, 0.0), (3, 0.0)] {
         let mut sample = busy_computer(second);
         sample.networks[0].received = Some(received);
-        program.app.act(Action::Sample(sample));
+        program.app.act(Action::Sample(Box::new(sample)));
     }
     program.wait();
     assert!(!shows(&program, "476.8 MB/s"), "{:?}", program.texts());
@@ -658,7 +674,7 @@ fn a_line_does_not_start_with_a_value_that_is_not_drawn() {
 fn parts_have_many_graphs_but_none_without_values() {
     let mut program = program();
     program.app.act(Action::SelectTab(Tab::Hardware));
-    program.app.act(Action::Sample(busy_computer(3)));
+    program.app.act(Action::Sample(Box::new(busy_computer(3))));
     let gpu = busy_computer(3).gpus[0].id;
     for (page, names, missing) in [
         (Page::Cpu, vec!["Speed of every core"], "Fans"),
@@ -689,17 +705,13 @@ fn parts_have_many_graphs_but_none_without_values() {
 fn graphs_use_the_whole_window_and_have_numbers_beside_them() {
     let mut program = Headless::new(vec2(1280.0, 900.0), 1.0);
     program.app.act(Action::SelectTab(Tab::Hardware));
-    program.app.act(Action::Sample(busy_computer(3)));
+    program.app.act(Action::Sample(Box::new(busy_computer(3))));
     for (page, lowest) in [
         (Page::Overview, "Radeon RX 6800  "),
-        (Page::Memory, "Free  1.0 GB"),
+        (Page::Memory, "DIMM B"),
     ] {
-        // The overview has more graphs than fit into a usual window.
-        let height = if page == Page::Overview {
-            1700.0
-        } else {
-            900.0
-        };
+        // These pages have more graphs than fit into a usual window.
+        let height = 1700.0;
         program.size = vec2(1280.0, height);
         program.app.act(Action::SelectPage(page));
         program.wait();
@@ -733,10 +745,10 @@ fn the_load_of_intel_is_explained() {
         (None, "only to administrators"),
         (Some(7.0), "Added up from your own programs"),
     ] {
-        program.app.act(Action::Sample(Snapshot {
+        program.app.act(Action::Sample(Box::new(Snapshot {
             gpus: vec![gpu(load)],
             ..Snapshot::default()
-        }));
+        })));
         program.wait();
         assert!(shows(&program, hint), "{:?}", program.texts());
         assert_eq!(shows(&program, "Utilization"), load.is_some());
@@ -781,7 +793,7 @@ fn graph_picture() {
         network.received = network
             .received
             .map(|r| r * f64::from(noise(26) % 100) / 100.0);
-        program.app.act(Action::Sample(sample));
+        program.app.act(Action::Sample(Box::new(sample)));
     }
     program.wait();
     let before = std::time::Instant::now();
@@ -806,6 +818,18 @@ fn graph_picture() {
         crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
     }
     let mut program = list_with_apps();
+    program.size = vec2(1280.0, 1300.0);
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.app.act(Action::SelectPage(Page::Memory));
+    for second in 4..70 {
+        let mut sample = busy_computer(second);
+        sample.processes = program.app.state.snapshot.take().unwrap().processes;
+        program.app.act(Action::Sample(Box::new(sample)));
+    }
+    program.wait();
+    crate::cli::save(&program.screenshot(), &folder.join("ram.png")).unwrap();
+    program.size = vec2(1280.0, 800.0);
+    click(&mut program, "Processes");
     click(&mut program, "Expand: Web Browser");
     crate::cli::save(&program.screenshot(), &folder.join("apps.png")).unwrap();
 }
@@ -849,7 +873,7 @@ fn laptop(sys: &TempDir) -> Reader {
 fn a_small_window_shows_all_values_and_no_empty_graphs() {
     let mut program = Headless::new(vec2(640.0, 400.0), 1.0);
     program.app.act(Action::SelectTab(Tab::Hardware));
-    program.app.act(Action::Sample(busy_computer(1)));
+    program.app.act(Action::Sample(Box::new(busy_computer(1))));
     program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     let last = program.text("Logical processors").unwrap();
@@ -869,7 +893,7 @@ fn sensors_are_sorted_by_device() {
     let mut program = program();
     program.app.act(Action::SelectTab(Tab::Hardware));
     let sample = laptop(&sys).sample(Duration::ZERO);
-    program.app.act(Action::Sample(sample));
+    program.app.act(Action::Sample(Box::new(sample)));
     program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     // The page of the CPU has only its own sensors.
@@ -913,10 +937,10 @@ fn hot_parts_are_named_and_sleeping_cards_show_no_values() {
         ..Gpu::default()
     };
     let sample = |gpu| {
-        Action::Sample(Snapshot {
+        Action::Sample(Box::new(Snapshot {
             gpus: vec![gpu],
             ..Snapshot::default()
-        })
+        }))
     };
     program
         .app
@@ -955,9 +979,9 @@ fn a_hot_processor_is_named_once() {
     });
     let mut program = program();
     click(&mut program, "Hardware");
-    program
-        .app
-        .act(Action::Sample(reader.sample(std::time::Duration::ZERO)));
+    program.app.act(Action::Sample(Box::new(
+        reader.sample(std::time::Duration::ZERO),
+    )));
     program.app.act(Action::SelectPage(Page::Cpu));
     program.wait();
     assert!(program.texts().contains(&"Hot: CPU (97 °C)"));
@@ -1099,16 +1123,46 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
         process("game", 904, 50.0, true),
     ];
     let ids = processes.iter().map(|process| process.id).collect();
-    program.app.act(Action::Sample(Snapshot {
+    program.app.act(Action::Sample(Box::new(Snapshot {
         processes,
         ..Snapshot::default()
-    }));
+    })));
     click(&mut program, "Hardware");
     assert!(!program.app.state.shows_processes());
     assert!(!shows(&program, "End program"));
     click(&mut program, "Processes");
     assert!(program.app.state.shows_processes());
     (program, ids)
+}
+
+#[test]
+fn the_memory_page_shows_who_uses_it_and_what_is_plugged_in() {
+    let mut program = list_with_apps();
+    program.size = vec2(1280.0, 1500.0);
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    assert!(!program.app.state.shows_processes(), "that takes time");
+    program.app.act(Action::SelectPage(Page::Memory));
+    assert!(program.app.state.shows_processes());
+    program.wait();
+    for part in [
+        "Web Browser  2.2 GB  14.1%",
+        "service  768.0 MB  4.7%",
+        "DIMM B",
+        "Samsung",
+        "M471A1K43DB1",
+        "64.0 GB",
+        "300.0 MB",
+        "Swap traffic",
+        "Programs wait for memory",
+    ] {
+        assert!(shows(&program, part), "{part}: {:?}", program.texts());
+    }
+    click(&mut program, "Show all programs");
+    assert_eq!(program.app.state.tab, Tab::Processes);
+    assert_eq!(
+        program.app.state.processes.sorting,
+        crate::processes::Sorting::Memory
+    );
 }
 
 #[test]
@@ -1141,7 +1195,7 @@ fn list_with_apps() -> Headless {
         unit: "render".into(),
         load: 12.0,
     }];
-    program.app.act(Action::Sample(sample));
+    program.app.act(Action::Sample(Box::new(sample)));
     program.app.finish_jobs();
     program.wait();
     program
@@ -1422,7 +1476,9 @@ fn a_recording_is_only_gone_when_it_is_saved_or_discarded() {
     let mut program = program();
     program.app.act(Action::SelectTab(Tab::Hardware));
     let sample = |program: &mut Headless, second| {
-        program.app.act(Action::Sample(busy_computer(second)));
+        program
+            .app
+            .act(Action::Sample(Box::new(busy_computer(second))));
         program.wait();
     };
     sample(&mut program, 1);
@@ -1471,10 +1527,10 @@ fn a_recording_ends_after_a_day() {
     let mut state = crate::state::State::new(None);
     state.apply(Action::StartRecording);
     let sample = |second| {
-        Action::Sample(Snapshot {
+        Action::Sample(Box::new(Snapshot {
             time: Duration::from_secs(second),
             ..Snapshot::default()
-        })
+        }))
     };
     for second in 1..24 * 60 * 60 {
         assert_eq!(state.apply(sample(second)), None);
@@ -1489,7 +1545,7 @@ fn the_values_of_the_last_days_can_be_saved_and_deleted() {
     let mut program = program();
     program.app.archive = Some(dir.path().into());
     program.app.act(Action::SelectTab(Tab::Hardware));
-    program.app.act(Action::Sample(busy_computer(1)));
+    program.app.act(Action::Sample(Box::new(busy_computer(1))));
     program.wait();
     program.app.save_table = |table| {
         assert_eq!(table.len(), 1);
@@ -1626,7 +1682,7 @@ fn closing_the_window_asks_about_a_recording() {
     program.app.close_requested();
     assert!(!program.app.state.closing, "nothing to lose");
     program.app.act(Action::StartRecording);
-    program.app.act(Action::Sample(busy_computer(1)));
+    program.app.act(Action::Sample(Box::new(busy_computer(1))));
     program.app.close_requested();
     program.wait();
     assert!(shows(&program, "Close without saving"));

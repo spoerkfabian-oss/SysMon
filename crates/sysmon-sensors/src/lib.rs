@@ -16,6 +16,6 @@ pub use nvidia::NvidiaWatcher;
 pub use process::{GpuShare, Process, ProcessId};
 pub use reader::{Reader, Roots};
 pub use snapshot::{
-    Battery, Core, Cpu, Disk, Gpu, GpuId, GpuMaker, Memory, MemoryModules, Network, Sensor,
-    SensorId, SensorKind, Snapshot,
+    Battery, Core, Cpu, Disk, Gpu, GpuId, GpuMaker, Memory, MemoryModule, MemoryModules, Network,
+    Sensor, SensorId, SensorKind, Snapshot,
 };

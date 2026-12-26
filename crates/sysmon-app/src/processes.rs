@@ -186,6 +186,19 @@ pub(crate) fn programs<'a>(
     programs
 }
 
+/// The programs that use the most memory, the biggest first.
+pub(crate) fn biggest<'a>(
+    processes: &'a [Process],
+    apps: &'a Apps,
+    count: usize,
+) -> Vec<Program<'a>> {
+    let mut programs = programs(processes, apps, "", Sorting::Memory);
+    programs.retain(|program| program.uses.memory.is_some());
+    programs.sort_by(|a, b| order(Sorting::Memory, &a.uses, &b.uses));
+    programs.truncate(count);
+    programs
+}
+
 /// The biggest first. Missing values come last.
 fn order(sorting: Sorting, a: &Uses, b: &Uses) -> Ordering {
     // Steps as fine as on the screen, so that lines with the same number do not jump around.

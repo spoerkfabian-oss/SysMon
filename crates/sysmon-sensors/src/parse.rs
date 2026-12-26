@@ -1,6 +1,6 @@
 //! Turns the text of system files into numbers. No function here reads a file.
 
-use crate::snapshot::{Gpu, GpuId, GpuMaker, Memory, MemoryModules};
+use crate::snapshot::{Gpu, GpuId, GpuMaker, Memory, MemoryModule, MemoryModules};
 
 /// The kernel counts disk sectors of this size, whatever the disk uses.
 const SECTOR: u64 = 512;
@@ -84,9 +84,35 @@ pub fn meminfo(text: &str) -> Option<Memory> {
             Some(all.saturating_sub(bytes("Shmem").unwrap_or(0)))
         }),
         committed: bytes("Committed_AS"),
+        shared: bytes("Shmem"),
+        system: ["SUnreclaim", "KernelStack", "PageTables", "Percpu"]
+            .into_iter()
+            .filter_map(bytes)
+            .reduce(u64::saturating_add),
+        unwritten: bytes("Dirty"),
+        waiting: None,
+        swapped_in: None,
+        swapped_out: None,
         swap_total: bytes("SwapTotal").unwrap_or(0),
         swap_free: bytes("SwapFree").unwrap_or(0),
     })
+}
+
+/// `/proc/pressure/memory`: how much of the last ten seconds some program had to wait, in percent.
+pub fn pressure(text: &str) -> Option<f32> {
+    let some = text.lines().find_map(|line| line.strip_prefix("some "))?;
+    let mut fields = some.split_ascii_whitespace();
+    let value = fields.find_map(|field| field.strip_prefix("avg10="))?;
+    value.parse().ok().filter(|value: &f32| value.is_finite())
+}
+
+/// `/proc/vmstat`: how many pages came back from the swap space and went there since the start.
+pub fn swapped_pages(text: &str) -> Option<(u64, u64)> {
+    let value = |name: &str| {
+        let mut lines = text.lines();
+        lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+    };
+    Some((value("pswpin")?, value("pswpout")?))
 }
 
 /// What a disk has done since the start of the computer.
@@ -469,14 +495,29 @@ pub fn memory_modules(text: &str) -> Option<MemoryModules> {
         .filter(filled)
         .collect();
     let first = *filled.first()?;
-    let text = |what| of(first, what).filter(|value| *value != "Unknown");
+    let text = |place, what| {
+        let value = of(place, what)?.trim();
+        let known = !["", "Unknown", "Not Specified", "None"].contains(&value);
+        known.then(|| value.to_owned())
+    };
+    let module = |place: &u32| MemoryModule {
+        place: text(*place, "LOCATOR"),
+        size: of(*place, "SIZE")
+            .and_then(|size| size.parse().ok())
+            .unwrap_or(0),
+        maker: text(*place, "MANUFACTURER"),
+        part: text(*place, "PART_NUMBER"),
+    };
     let speed = of(first, "CONFIGURED_SPEED_MTS").or_else(|| of(first, "SPEED_MTS"));
     Some(MemoryModules {
-        kind: text("TYPE").map(str::to_owned),
-        form: text("FORM_FACTOR").map(str::to_owned),
+        kind: text(first, "TYPE"),
+        form: text(first, "FORM_FACTOR"),
         speed: speed.and_then(|speed| speed.parse().ok()),
-        used: filled.len() as u32,
+        modules: filled.iter().map(module).collect(),
         slots,
+        most: field("MEMORY_ARRAY_MAX_CAPACITY")
+            .and_then(|size| size.parse().ok())
+            .filter(|size| *size > 0),
     })
 }
 
@@ -536,15 +577,30 @@ Hugepagesize:       2048 kB
     #[test]
     fn the_parts_of_the_memory() {
         let text = "MemTotal: 100 kB\nMemFree: 10 kB\nMemAvailable: 40 kB\nCached: 30 kB\n\
-                    SwapCached: 9 kB\nShmem: 5 kB\nSReclaimable: 7 kB\nCommitted_AS: 250 kB\n";
+                    SwapCached: 9 kB\nShmem: 5 kB\nSReclaimable: 7 kB\nCommitted_AS: 250 kB\n\
+                    SUnreclaim: 3 kB\nPageTables: 2 kB\nDirty: 6 kB\n";
         let memory = meminfo(text).unwrap();
         assert_eq!(memory.free, Some(10 << 10));
         assert_eq!(memory.cached, Some(32 << 10));
         assert_eq!(memory.committed, Some(250 << 10));
+        assert_eq!(memory.shared, Some(5 << 10));
+        assert_eq!(memory.system, Some(5 << 10));
+        assert_eq!(memory.unwritten, Some(6 << 10));
         assert_eq!(
             meminfo("MemTotal: 1 kB\nMemFree: 1 kB").unwrap().cached,
             None
         );
+    }
+
+    #[test]
+    fn waiting_for_memory_and_swapping() {
+        let text = "some avg10=2.35 avg60=1.10 avg300=0.40 total=123\n\
+                    full avg10=0.90 avg60=0.00 avg300=0.00 total=99\n";
+        assert_eq!(pressure(text), Some(2.35));
+        assert_eq!(pressure("full avg10=0.90"), None);
+        let text = "pgpgin 9\npswpin 12\npswpout 40\npswpout_zero 7\n";
+        assert_eq!(swapped_pages(text), Some((12, 40)));
+        assert_eq!(swapped_pages("pswpin 12\n"), None);
     }
 
     #[test]
@@ -624,13 +680,22 @@ Hugepagesize:       2048 kB
                     E:MEMORY_DEVICE_0_SIZE=8589934592\nE:MEMORY_DEVICE_0_FORM_FACTOR=SODIMM\n\
                     E:MEMORY_DEVICE_0_TYPE=DDR4\nE:MEMORY_DEVICE_0_SPEED_MTS=3200\n\
                     E:MEMORY_DEVICE_0_CONFIGURED_SPEED_MTS=2667\n\
+                    E:MEMORY_DEVICE_0_LOCATOR=DIMM A\nE:MEMORY_DEVICE_0_MANUFACTURER=Samsung \n\
+                    E:MEMORY_DEVICE_0_PART_NUMBER=Not Specified\n\
+                    E:MEMORY_ARRAY_MAX_CAPACITY=68719476736\n\
                     E:MEMORY_DEVICE_1_PRESENT=0\n";
         let expected = MemoryModules {
             kind: Some("DDR4".into()),
             form: Some("SODIMM".into()),
             speed: Some(2667),
-            used: 1,
+            modules: vec![MemoryModule {
+                place: Some("DIMM A".into()),
+                size: 8 << 30,
+                maker: Some("Samsung".into()),
+                part: None,
+            }],
             slots: Some(2),
+            most: Some(64 << 30),
         };
         assert_eq!(memory_modules(text), Some(expected));
         assert_eq!(memory_modules("E:ID_VENDOR=LENOVO\n"), None);

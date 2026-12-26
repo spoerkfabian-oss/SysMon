@@ -23,9 +23,12 @@
 - 2026-12-26: Ideas from Mission Center and the system monitor of GNOME: more and better graphs over the
   whole height with the numbers at the right, an overview, more about the memory, the load of Intel
   graphics, and processes sorted into apps and the rest. Every release says what is new.
+- 2026-12-26: More about the memory. The page also reads the running programs, but only while it is open. The
+  modules come from the notes of the device manager, because the firmware's table is only for administrators.
 - 2026-12-26: The window has its own buttons like Musiton, the same for all apps of the owner. The title bar
   of the system stays as a setting.
-- 2026-12-26: Graphs are drawn as stairs with corners, not as slanted lines. Big graphs in the overview, even if
+- 2026-12-26: Graphs are straight lines from corner to corner, one corner for the average of 3 seconds, not
+  round and (after a try) not as stairs. Big graphs in the overview, even if
   they do not all fit into the window, and more graphs for each part.
 - 2026-12-26: The session on `claude/affectionate-gauss-si8e8j` works on SysMon until Monday 2026-12-28,
   because the other one has reached its limit. Then `claude/fervent-babbage-0ba6gl` goes on.

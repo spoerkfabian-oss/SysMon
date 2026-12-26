@@ -122,7 +122,7 @@ fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
     program.app.act(Action::SelectTab(arguments.tab));
     if arguments.tab != Tab::Disk {
         for snapshot in monitor::two_samples() {
-            program.app.act(Action::Sample(snapshot));
+            program.app.act(Action::Sample(Box::new(snapshot)));
         }
     }
     program.app.act(Action::Drives(drives::once()));

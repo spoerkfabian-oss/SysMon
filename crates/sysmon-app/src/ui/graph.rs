@@ -26,6 +26,9 @@ pub(super) enum Scale {
     Highest(f64),
 }
 
+/// Time between two corners of a line.
+const APART: Duration = Duration::from_secs(3);
+
 /// The unbroken pieces of one line.
 type Pieces = Vec<Vec<(Duration, f64)>>;
 
@@ -49,14 +52,8 @@ impl Graph {
         let lines: Vec<_> = lines
             .iter()
             .map(|line| {
-                let mut pieces = history.pieces(&line.series);
-                for piece in &mut pieces {
-                    // Each value was measured since the one before. When the first one began is not
-                    // known, so a line starts with the second.
-                    if let [(_, first), (_, second), ..] = piece.as_mut_slice() {
-                        *first = *second;
-                    }
-                }
+                let pieces = history.pieces(&line.series);
+                let pieces: Vec<_> = pieces.iter().map(|piece| corners(piece)).collect();
                 (pieces, line.color, line.name.clone())
             })
             .collect();
@@ -92,6 +89,8 @@ impl Graph {
         }
         // Many areas over each other would only be mud.
         let filled = self.lines.len() <= 2;
+        // In small graphs they would hide the line.
+        let marked = filled && rect.width() > 180.0 && rect.height() > 60.0;
         for (pieces, color, _) in &self.lines {
             for piece in pieces {
                 let points: Vec<_> = piece
@@ -103,11 +102,15 @@ impl Graph {
                 if let [point] = points[..] {
                     painter.rect_filled(square(point, 3.0), 0.0, *color);
                 } else {
-                    let points = steps(&points);
                     if filled {
                         painter.add(Shape::mesh(below(&points, rect, *color)));
                     }
-                    painter.add(Shape::line(points, Stroke::new(1.5, *color)));
+                    painter.add(Shape::line(points.clone(), Stroke::new(1.5, *color)));
+                    if marked {
+                        for point in points {
+                            painter.rect_filled(square(point, 4.0), 0.0, *color);
+                        }
+                    }
                 }
             }
         }
@@ -163,7 +166,7 @@ impl Graph {
         let all = self.lines.iter().flat_map(|(pieces, ..)| points(pieces));
         let (nearest, _) = all.min_by_key(|(at, _)| at.abs_diff(time))?;
         // Where nothing was measured, there is nothing to tell.
-        if nearest.abs_diff(time) > GAP {
+        if nearest.abs_diff(time) > GAP.max(APART) {
             return None;
         }
         let mut values = Vec::new();
@@ -181,14 +184,18 @@ fn square(middle: Pos2, size: f32) -> Rect {
     Rect::from_center_size(middle, egui::Vec2::splat(size))
 }
 
-/// Turns a line into stairs. Each value was measured since the one before, so it counts for all of
-/// that time.
-fn steps(points: &[Pos2]) -> Vec<Pos2> {
-    let mut stairs: Vec<_> = points.first().copied().into_iter().collect();
-    for (before, point) in points.iter().zip(points.iter().skip(1)) {
-        stairs.extend([pos2(before.x, point.y), *point]);
-    }
-    stairs
+/// Takes the average of some values for each corner of a line, so that the corners are far enough apart
+/// to be seen. Each stands where its last value was measured.
+fn corners(piece: &[(Duration, f64)]) -> Vec<(Duration, f64)> {
+    // By the clock and not by the count, so that corners do not change while they move to the left.
+    let turn = |(time, _): &(Duration, f64)| time.as_millis() / APART.as_millis();
+    let groups = piece.chunk_by(|a, b| turn(a) == turn(b));
+    let corner = |group: &[(Duration, f64)]| {
+        let (last, _) = group.last()?;
+        let sum: f64 = group.iter().map(|(_, value)| value).sum();
+        Some((*last, sum / group.len() as f64))
+    };
+    groups.filter_map(corner).collect()
 }
 
 /// The area under a line. It fades towards the bottom of the graph.
@@ -234,12 +241,11 @@ mod tests {
     }
 
     #[test]
-    fn lines_have_corners() {
-        let points = [pos2(0.0, 5.0), pos2(1.0, 6.0), pos2(2.0, 7.0)];
-        let corners = [pos2(0.0, 6.0), pos2(1.0, 7.0)];
-        let stairs = [points[0], corners[0], points[1], corners[1], points[2]];
-        assert_eq!(steps(&points), stairs);
-        assert!(steps(&[]).is_empty());
+    fn corners_are_averages_and_far_apart() {
+        let at = |second, value| (Duration::from_secs(second), value);
+        let piece = [at(2, 9.0), at(3, 1.0), at(4, 2.0), at(5, 6.0), at(6, 4.0)];
+        assert_eq!(corners(&piece), [at(2, 9.0), at(5, 3.0), at(6, 4.0)]);
+        assert!(corners(&[]).is_empty());
     }
 
     #[test]

@@ -356,7 +356,7 @@ impl App {
     pub(crate) fn news(&mut self) {
         zone!("Take over news");
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
-            self.act(Action::Sample(sample));
+            self.act(Action::Sample(Box::new(sample)));
         }
         while let Ok(news) = self.results.1.try_recv() {
             self.finish_job(news);

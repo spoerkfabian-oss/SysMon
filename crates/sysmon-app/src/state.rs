@@ -86,7 +86,7 @@ pub(crate) enum Action {
     TrashDone(Target, Outcome),
     /// Forgets the lowest and highest values so far.
     ResetRanges,
-    Sample(Snapshot),
+    Sample(Box<Snapshot>),
     Drives(Vec<DriveInfo>),
     SortProcesses(Sorting),
     SearchProcesses(String),
@@ -503,7 +503,10 @@ impl State {
                 return self.shows_processes().then_some(Effect::FindApps);
             }
             Action::AppsFound(apps) => self.processes.apps = Arc::new(apps),
-            Action::SelectPage(page) => self.page = page,
+            Action::SelectPage(page) => {
+                self.page = page;
+                return self.shows_processes().then_some(Effect::FindApps);
+            }
             Action::SetPath(path) => {
                 self.path = path;
                 self.exact_path = None;
@@ -860,7 +863,7 @@ impl State {
                     table.add(snapshot.time.as_secs() as i64, table::measure(&snapshot));
                     full = table.len() >= LONGEST_RECORDING;
                 }
-                self.snapshot = Some(snapshot);
+                self.snapshot = Some(*snapshot);
                 if full {
                     return self.apply(Action::StopRecording);
                 }
@@ -869,9 +872,9 @@ impl State {
         None
     }
 
-    /// Whether the running programs are on the screen.
+    /// Whether the running programs are on the screen. The page about the memory has the biggest.
     pub(crate) fn shows_processes(&self) -> bool {
-        self.tab == Tab::Processes
+        self.tab == Tab::Processes || self.tab == Tab::Hardware && self.page == Page::Memory
     }
 
     fn ask_end(&mut self) {

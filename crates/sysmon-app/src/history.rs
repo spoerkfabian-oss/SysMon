@@ -7,6 +7,8 @@ use sysmon_sensors::{Cpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
 
 /// How far the graphs go back.
 pub(crate) const LENGTH: Duration = Duration::from_secs(60);
+/// Older values that stay, so that a line reaches the left edge.
+const SPARE: Duration = Duration::from_secs(6);
 /// Between two points further apart, nothing was measured.
 pub(crate) const GAP: Duration = Duration::from_secs(3);
 
@@ -27,10 +29,18 @@ pub(crate) enum Series {
     Memory,
     /// Percent.
     Swap,
-    /// Bytes, as the next two.
+    /// Bytes, as the next five.
     Free,
     Cached,
     Reserved,
+    Shared,
+    System,
+    Unwritten,
+    /// Percent of the time.
+    WaitingForMemory,
+    /// Bytes per second.
+    SwappedIn,
+    SwappedOut,
     /// Percent of the time.
     DiskBusy(String),
     /// Bytes per second, as the next three.
@@ -86,9 +96,15 @@ fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
         (Series::Free, memory.free),
         (Series::Cached, memory.cached),
         (Series::Reserved, memory.committed),
+        (Series::Shared, memory.shared),
+        (Series::System, memory.system),
+        (Series::Unwritten, memory.unwritten),
     ] {
         values.push((series, bytes.map(|bytes| bytes as f64)));
     }
+    values.push((Series::WaitingForMemory, memory.waiting.map(f64::from)));
+    values.push((Series::SwappedIn, memory.swapped_in));
+    values.push((Series::SwappedOut, memory.swapped_out));
     for sensor in &snapshot.sensors {
         values.push((Series::Sensor(sensor.id.clone()), Some(sensor.value)));
     }
@@ -193,8 +209,7 @@ impl History {
             // Time never runs backwards, so this is the same moment again.
             points.pop_back_if(|(time, _)| *time >= snapshot.time);
             points.push_back((snapshot.time, now.remove(series).flatten()));
-            let start = snapshot.time.saturating_sub(LENGTH);
-            // One older point stays, so that the line reaches the left edge.
+            let start = snapshot.time.saturating_sub(LENGTH + SPARE);
             while points.get(1).is_some_and(|(time, _)| *time <= start) {
                 points.pop_front();
             }
@@ -273,12 +288,13 @@ mod tests {
         for time in 0..200 {
             history.add(&load(time, Some(1.0)));
         }
-        let expected: Vec<_> = (139..200).collect();
+        // Some more than a minute, so that lines reach the left edge.
+        let expected: Vec<_> = (133..200).collect();
         assert_eq!(times(&history), [expected]);
         history.add(&load(199, Some(2.0)));
         let pieces = history.pieces(&Series::CpuLoad);
-        assert_eq!(pieces[0].len(), 61, "the same moment counts once");
-        assert_eq!(pieces[0][60].1, 2.0);
+        assert_eq!(pieces[0].len(), 67, "the same moment counts once");
+        assert_eq!(pieces[0][66].1, 2.0);
     }
 
     #[test]

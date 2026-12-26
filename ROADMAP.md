@@ -81,6 +81,8 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 ## Phase 9 – More to see
 - [x] Overview of the whole computer, bigger graphs, values under the mouse, numbers at the right
 - [x] Load of Intel graphics, video units, more about the memory
+- [x] Own window buttons, bigger overview, more graphs for each part
+- [x] Memory: the biggest programs, every module, swap traffic, waiting
 - [x] Processes sorted into apps with icons and the rest, with disk, graphics card and swap
 - [x] Every release says what is new, also in the update window
 - [ ] Checked on the owner's real computer

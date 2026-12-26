@@ -54,7 +54,7 @@ pub struct Core {
 }
 
 /// Main memory and swap, in bytes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Memory {
     /// All memory.
     pub total: u64,
@@ -66,10 +66,22 @@ pub struct Memory {
     pub cached: Option<u64>,
     /// What programs have asked for. Can be more than there is, because they rarely use it all.
     pub committed: Option<u64>,
+    /// Used by several programs together, also files that exist only in memory.
+    pub shared: Option<u64>,
+    /// What the system itself needs and cannot give back.
+    pub system: Option<u64>,
+    /// Changed files that still have to be written to a disk.
+    pub unwritten: Option<u64>,
+    /// How much of the last ten seconds some program had to wait for memory, in percent.
+    pub waiting: Option<f32>,
     /// Size of the swap space, 0 if there is none.
     pub swap_total: u64,
     /// Unused swap space.
     pub swap_free: u64,
+    /// Bytes per second that come back from the swap space.
+    pub swapped_in: Option<f64>,
+    /// Bytes per second that go to the swap space.
+    pub swapped_out: Option<f64>,
 }
 
 impl Memory {
@@ -93,10 +105,25 @@ pub struct MemoryModules {
     pub form: Option<String>,
     /// Million transfers per second.
     pub speed: Option<u32>,
-    /// How many places have memory in them.
-    pub used: u32,
+    /// What is in the places that are not empty.
+    pub modules: Vec<MemoryModule>,
     /// How many places there are.
     pub slots: Option<u32>,
+    /// The most that fits, in bytes, as the maker of the computer says.
+    pub most: Option<u64>,
+}
+
+/// One piece of memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryModule {
+    /// The name of its place, for example `DIMM A`.
+    pub place: Option<String>,
+    /// In bytes.
+    pub size: u64,
+    /// Who made it.
+    pub maker: Option<String>,
+    /// The maker's name for it, to buy the same one again.
+    pub part: Option<String>,
 }
 
 /// A disk.

@@ -15,7 +15,8 @@ use super::{heat_color, sensors};
 use crate::format;
 use crate::heat::device;
 use crate::history::{Series, cpu_clock, cpu_temperature, sum};
-use crate::state::{Action, Heat, Page, State, gpu_heat, sensor_heat};
+use crate::processes::{Sorting, biggest};
+use crate::state::{Action, Heat, Page, State, Tab, gpu_heat, sensor_heat};
 
 /// Lowest height of the most important graph of a page, and of the others.
 const BIG: f32 = 170.0;
@@ -262,7 +263,7 @@ impl View<'_> {
             }
             Page::Memory => {
                 if let Some(memory) = &snapshot.memory {
-                    self.memory(memory, heights, ui);
+                    self.memory(memory, heights, ui, actions);
                 }
             }
             Page::Disk(name) => {
@@ -642,7 +643,15 @@ impl View<'_> {
             value("Available", format::bytes(memory.available)),
             value("Cached files", size(memory.cached)),
             value("Reserved", size(memory.committed)),
+            value("Free", size(memory.free)),
+            value("System", size(memory.system)),
+            value("Shared", size(memory.shared)),
+            value("Not written yet", size(memory.unwritten)),
         ];
+        if let Some(waiting) = memory.waiting {
+            let text = format::optional(Some(waiting), 1, "%");
+            values.push(value("Waiting", text));
+        }
         let mut hints = Vec::new();
         if memory.swap_total > 0 {
             values.push(value("Swap in use", format::bytes(memory.swap_used())).line(SWAP));
@@ -651,17 +660,30 @@ impl View<'_> {
             hints.push("No swap is set up.");
         }
         hints.push("Reserved is what programs have asked for. They rarely use all of it.");
+        hints.push("Not written yet are changed files on their way to the disk.");
+        if memory.waiting.is_some() {
+            hints.push(
+                "Waiting is how much of the time programs had to wait for memory. If it is often \
+                 above 0, the computer needs more.",
+            );
+        }
         let mut details = Vec::new();
         if let Some(modules) = &self.snapshot.memory_modules {
+            let used = modules.modules.len();
             let slots = match modules.slots {
-                Some(slots) => format!("{} of {slots}", modules.used),
-                None => modules.used.to_string(),
+                Some(slots) => format!("{used} of {slots}"),
+                None => used.to_string(),
             };
             details.extend(modules.kind.clone().map(|kind| ("Type", kind)));
             let speed = modules.speed.map(|speed| format!("{speed} MT/s"));
             details.extend(speed.map(|speed| ("Speed", speed)));
             details.extend(modules.form.clone().map(|form| ("Form", form)));
             details.push(("Slots used", slots));
+            details.extend(
+                modules
+                    .most
+                    .map(|most| ("Most that fits", format::bytes(most))),
+            );
         }
         About {
             title: "Memory".into(),
@@ -672,15 +694,22 @@ impl View<'_> {
         }
     }
 
-    fn memory(&self, memory: &Memory, heights: &Heights, ui: &mut Ui) {
+    fn memory(&self, memory: &Memory, heights: &Heights, ui: &mut Ui, actions: &mut Vec<Action>) {
         let used = vec![line(Series::Memory, MEMORY, "Memory")];
         self.big(ui, heights, &percent("Memory usage", used));
+        parts_of_memory(memory, ui);
+        self.biggest_programs(memory, ui, actions);
         let mut charts = Vec::new();
         if memory.swap_total > 0 {
             charts.push(percent(
                 "Swap usage",
                 vec![line(Series::Swap, SWAP, "Swap")],
             ));
+            let lines = vec![
+                line(Series::SwappedIn, SWAP, "Back from swap"),
+                line(Series::SwappedOut, SECOND, "To swap"),
+            ];
+            charts.push(speeds("Swap traffic", lines));
         }
         for (series, name) in [
             (Series::Cached, "Cached files"),
@@ -692,33 +721,90 @@ impl View<'_> {
             let scale = Scale::Highest(memory.total as f64);
             charts.push(self::memory(name, lines, scale));
         }
+        // These are small, so each has its own scale.
+        for (series, name) in [
+            (Series::System, "System"),
+            (Series::Shared, "Shared"),
+            (Series::Unwritten, "Not written yet"),
+        ] {
+            let lines = vec![line(series, MEMORY, name)];
+            charts.push(self::memory(name, lines, Scale::Highest(LEAST_MEMORY)));
+        }
+        let waiting = line(Series::WaitingForMemory, MEMORY, "Waiting");
+        charts.push(percent("Programs wait for memory", vec![waiting]));
         self.grid(ui, heights, &charts);
-        let Some(free) = memory.free.filter(|free| *free <= memory.available) else {
+        self.modules(ui);
+    }
+
+    /// The programs that use the most memory, each with a bar.
+    fn biggest_programs(&self, memory: &Memory, ui: &mut Ui, actions: &mut Vec<Action>) {
+        const COUNT: usize = 8;
+        let processes = &self.snapshot.processes;
+        let programs = biggest(processes, &self.state.processes.apps, COUNT);
+        if programs.is_empty() {
+            return;
+        }
+        ends(ui, "Programs with the most memory", "");
+        for program in &programs {
+            let used = program.uses.memory.unwrap_or(0);
+            let share = used as f32 / memory.total.max(1) as f32;
+            let size = vec2(ui.available_width(), 20.0);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            let percent = format::optional(Some(share * 100.0), 1, "%");
+            let numbers = format!("{}  {percent}", format::bytes(used));
+            let text = format!("{}  {numbers}", program.name);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+            let painter = ui.painter().with_clip_rect(rect);
+            painter.rect_filled(rect, 0.0, look::SUNKEN);
+            let bar = rect.with_max_x(rect.left() + rect.width() * share.min(1.0));
+            painter.rect_filled(bar, 0.0, MEMORY.gamma_multiply(0.45));
+            let font = egui::FontId::proportional(look::BODY);
+            let color = ui.visuals().text_color();
+            let numbers = painter.layout_no_wrap(numbers, font.clone(), color);
+            let right = egui::pos2(
+                rect.right() - numbers.size().x - 6.0,
+                rect.center().y - numbers.size().y / 2.0,
+            );
+            // A long name ends before the numbers.
+            let room = Rect::from_min_max(rect.min, egui::pos2(right.x - 8.0, rect.bottom()));
+            painter.with_clip_rect(room).text(
+                rect.left_center() + vec2(6.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                program.name,
+                font,
+                color,
+            );
+            painter.galley(right, numbers, color);
+        }
+        if ui.button("Show all programs").clicked() {
+            actions.push(Action::SelectTab(Tab::Processes));
+            actions.push(Action::SortProcesses(Sorting::Memory));
+        }
+        ui.add_space(8.0);
+    }
+
+    /// The memory that is plugged in, piece by piece.
+    fn modules(&self, ui: &mut Ui) {
+        let Some(modules) = &self.snapshot.memory_modules else {
             return;
         };
-        ends(ui, "What the memory is used for", "");
-        let parts = [
-            ("Programs", memory.used(), MEMORY.gamma_multiply(0.75)),
-            (
-                "Files, given back when needed",
-                memory.available - free,
-                MEMORY.gamma_multiply(0.35),
-            ),
-            ("Free", free, look::HOVERED),
-        ];
-        let size = vec2(ui.available_width(), 30.0);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let mut left = rect.left();
-        for (_, bytes, color) in parts {
-            let width = rect.width() * bytes as f32 / memory.total.max(1) as f32;
-            let place = Rect::from_x_y_ranges(left..=left + width, rect.y_range());
-            // A thin gap between the parts.
-            let place = place.with_max_x(place.right() - 1.0);
-            ui.painter().rect_filled(place, 0.0, color);
-            left += width;
-        }
-        let text = |(name, bytes, color)| (color, format!("{name}  {}", format::bytes(bytes)));
-        legends(ui, &parts.map(text));
+        ends(ui, "Memory modules", "");
+        let text = |text: &Option<String>| text.clone().unwrap_or(format::MISSING.into());
+        let grid = egui::Grid::new("memory modules").spacing(vec2(24.0, 4.0));
+        grid.striped(true).show(ui, |ui| {
+            for name in ["Slot", "Size", "Maker", "Part number"] {
+                ui.weak(name);
+            }
+            ui.end_row();
+            for module in &modules.modules {
+                ui.label(text(&module.place));
+                ui.label(format::bytes(module.size));
+                ui.label(text(&module.maker));
+                ui.label(text(&module.part));
+                ui.end_row();
+            }
+        });
+        ui.add_space(8.0);
     }
 
     fn gpu(&self, gpu: &Gpu, heights: &Heights, ui: &mut Ui) {
@@ -787,6 +873,8 @@ impl View<'_> {
 
 /// The upper edge of a graph of graphics memory is at least here.
 const LEAST_GPU_MEMORY: f64 = 256.0 * 1024.0 * 1024.0;
+/// The same for the small parts of the main memory.
+const LEAST_MEMORY: f64 = 16.0 * 1024.0 * 1024.0;
 
 fn about_disk(disk: &Disk) -> About {
     About {
@@ -1024,6 +1112,42 @@ fn meters(ui: &mut Ui, meters: &[Meter]) {
         });
     }
     ui.add_space(4.0);
+}
+
+/// A bar that shows what the memory is used for.
+fn parts_of_memory(memory: &Memory, ui: &mut Ui) {
+    let Some(free) = memory.free.filter(|free| *free <= memory.available) else {
+        return;
+    };
+    ends(ui, "What the memory is used for", "");
+    let system = memory.system.unwrap_or(0).min(memory.used());
+    let parts = [
+        (
+            "Programs",
+            memory.used() - system,
+            MEMORY.gamma_multiply(0.75),
+        ),
+        ("System", system, SECOND.gamma_multiply(0.6)),
+        (
+            "Files, given back when needed",
+            memory.available - free,
+            MEMORY.gamma_multiply(0.35),
+        ),
+        ("Free", free, look::HOVERED),
+    ];
+    let size = vec2(ui.available_width(), 30.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut left = rect.left();
+    for (_, bytes, color) in parts {
+        let width = rect.width() * bytes as f32 / memory.total.max(1) as f32;
+        let place = Rect::from_x_y_ranges(left..=left + width, rect.y_range());
+        // A thin gap between the parts.
+        let place = place.with_max_x(place.right() - 1.0);
+        ui.painter().rect_filled(place, 0.0, color);
+        left += width;
+    }
+    let text = |(name, bytes, color)| (color, format!("{name}  {}", format::bytes(bytes)));
+    legends(ui, &parts.map(text));
 }
 
 /// Says below a graph which colour is what.
