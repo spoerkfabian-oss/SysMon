@@ -18,7 +18,7 @@ const MAX_FRAMES: u32 = 120;
 pub(crate) struct Headless {
     ctx: Context,
     pub(crate) app: App,
-    size: Vec2,
+    pub(crate) size: Vec2,
     scale: f32,
     time: f64,
     textures: Textures,

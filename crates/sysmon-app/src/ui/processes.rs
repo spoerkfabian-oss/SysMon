@@ -1,32 +1,75 @@
 //! The tab with the running programs.
 
-use egui::{
-    Align2, Button, CentralPanel, FontId, Rect, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo,
-    pos2, vec2,
-};
-use sysmon_sensors::Process;
+use std::collections::HashMap;
+use std::sync::Arc;
 
+use egui::{
+    Align2, Button, CentralPanel, FontId, Rect, Role, ScrollArea, Sense, TextEdit, TextureHandle,
+    TextureOptions, Ui, WidgetInfo, pos2, vec2,
+};
+use sysmon_sensors::{Process, Snapshot};
+
+use super::disk::Cache;
+use super::hardware::speed;
 use super::{look, triangle};
+use crate::apps::Apps;
 use crate::format;
-use crate::processes::{Choice, Program, Sorting, programs, protection};
+use crate::history::sum;
+use crate::processes::{Choice, Program, ProgramKey, Sorting, Uses, programs, protection};
 use crate::state::{Action, Ending, ProcessList, State};
 
 const ROW: f32 = 24.0;
 /// Width of a column with numbers.
-const NUMBER: f32 = 100.0;
+const NUMBER: f32 = 98.0;
+/// The names need at least this width before columns are left out.
+const NAME: f32 = 230.0;
+const HEAD: f32 = 42.0;
+const ICON: f32 = 18.0;
 const ARROW: f32 = 20.0;
 /// Very wide lines are hard to follow.
-const WIDTH: f32 = 760.0;
+const WIDTH: f32 = 1100.0;
+/// This speed gets the strongest colour.
+const FAST: f64 = 200e6;
 
-pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
-    let snapshot = state.snapshot.as_ref();
-    let processes = snapshot.map_or(&[][..], |snapshot| &snapshot.processes);
+/// The icons of the apps, ready to be drawn.
+#[derive(Default)]
+pub(crate) struct AppIcons {
+    /// Which apps they are from.
+    apps: Arc<Apps>,
+    icons: HashMap<String, Option<TextureHandle>>,
+}
+
+impl AppIcons {
+    fn get(&mut self, apps: &Arc<Apps>, id: &str, ui: &Ui) -> Option<&TextureHandle> {
+        if !Arc::ptr_eq(&self.apps, apps) {
+            self.apps = Arc::clone(apps);
+            self.icons.clear();
+        }
+        let icon = self.icons.entry(id.to_owned()).or_insert_with(|| {
+            let image = apps.get(id)?.icon.clone()?;
+            Some(ui.ctx().load_texture(id, image, TextureOptions::LINEAR))
+        });
+        icon.as_ref()
+    }
+}
+
+pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
     CentralPanel::default().frame(look::area()).show(ui, |ui| {
-        page(&state.processes, processes, ui, actions);
+        let list = &state.processes;
+        let nothing = Snapshot::default();
+        let snapshot = state.snapshot.as_ref().unwrap_or(&nothing);
+        page(list, snapshot, &mut cache.app_icons, ui, actions);
     });
 }
 
-fn page(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut Vec<Action>) {
+fn page(
+    list: &ProcessList,
+    snapshot: &Snapshot,
+    icons: &mut AppIcons,
+    ui: &mut Ui,
+    actions: &mut Vec<Action>,
+) {
+    let processes = &snapshot.processes;
     toolbar(list, processes, ui, actions);
     if let Some(message) = &list.message {
         ui.horizontal_wrapped(|ui| {
@@ -44,17 +87,26 @@ fn page(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut Ve
         ui.weak("Looking for programs …");
         return;
     }
-    head(list.sorting, ui, actions);
-    let programs = programs(processes, &list.search, list.sorting);
+    let columns = Columns::new(snapshot, ui.available_width().min(WIDTH));
+    columns.head(list.sorting, snapshot, ui, actions);
+    let programs = programs(processes, &list.apps, &list.search, list.sorting);
     if programs.is_empty() {
         ui.weak("No running program has this name.");
     }
+    let (apps, others): (Vec<_>, Vec<_>) = programs.iter().partition(|program| program.is_app());
     let mut lines = Vec::new();
-    for program in &programs {
-        let open = program.processes.len() > 1 && list.open.contains(&program.key);
-        lines.push(Line::Program(program, open));
-        if open {
-            lines.extend(program.processes.iter().map(|process| Line::One(process)));
+    for (title, programs) in [("Apps", &apps), ("Other programs", &others)] {
+        // Without apps there is nothing to tell apart.
+        if !programs.is_empty() && !apps.is_empty() {
+            lines.push(Line::Title(format!("{title} ({})", programs.len())));
+        }
+        for program in programs {
+            let open = program.processes.len() > 1 && list.open.contains(&program.key);
+            lines.push(Line::Program(program, open));
+            if open {
+                let processes = program.processes.iter();
+                lines.extend(processes.map(|process| Line::One(program, process)));
+            }
         }
     }
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -64,7 +116,7 @@ fn page(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut Ve
         .show_rows(ui, ROW, lines.len(), |ui, range| {
             for number in range {
                 if let Some(line) = lines.get(number) {
-                    line.show(list, number, ui, actions);
+                    line.show(list, &columns, number, icons, ui, actions);
                 }
             }
         });
@@ -82,7 +134,10 @@ fn toolbar(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut
         if ui.add(field).changed() {
             actions.push(Action::SearchProcesses(search));
         }
-        let chosen = list.selected.as_ref().map(|choice| choice.of(processes));
+        let chosen = list
+            .selected
+            .as_ref()
+            .map(|choice| choice.of(processes, &list.apps));
         let chosen = chosen.unwrap_or_default();
         let reason = match chosen.is_empty() {
             true => Some("Click a program in the list first."),
@@ -105,79 +160,214 @@ fn toolbar(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut
     });
 }
 
-/// The places of the columns in a line: name, processor, memory.
-fn columns(rect: Rect) -> [Rect; 3] {
-    let number = NUMBER.min(rect.width() / 4.0);
-    let (first, second) = (rect.right() - 2.0 * number, rect.right() - number);
-    let part = |left: f32, right: f32| Rect::from_x_y_ranges(left..=right, rect.y_range());
-    [
-        part(rect.left(), first),
-        part(first, second),
-        part(second, rect.right()),
-    ]
+/// The columns with numbers that fit into the window and have something to show.
+struct Columns {
+    width: f32,
+    numbers: Vec<Sorting>,
+    /// What gets the strongest colour.
+    memory: f64,
+    swap: f64,
 }
 
-fn line_size(ui: &Ui) -> egui::Vec2 {
-    vec2(ui.available_width().min(WIDTH), ROW)
-}
-
-fn head(sorting: Sorting, ui: &mut Ui, actions: &mut Vec<Action>) {
-    let (rect, _) = ui.allocate_exact_size(line_size(ui), Sense::hover());
-    let titles = [
-        ("Name", Sorting::Name),
-        ("CPU", Sorting::Load),
-        ("Memory", Sorting::Memory),
-    ];
-    for (place, (name, own)) in columns(rect).into_iter().zip(titles) {
-        let response = ui.interact(place, ui.scope_id().with(name), Sense::click());
-        let chosen = sorting == own;
-        response.widget_info(|| {
-            WidgetInfo::selected(Role::Button, true, chosen, format!("Sort by {name}"))
-        });
-        let color = match chosen || response.hovered() {
-            true => ui.visuals().strong_text_color(),
-            false => ui.visuals().weak_text_color(),
-        };
-        let (at, align) = match own {
-            Sorting::Name => (place.left_center() + vec2(ARROW, 0.0), Align2::LEFT_CENTER),
-            _ => (place.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER),
-        };
-        let font = FontId::proportional(look::BODY);
-        let text = ui.painter().text(at, align, name, font, color);
-        if chosen {
-            let center = match own {
-                Sorting::Name => text.right_center() + vec2(9.0, 0.0),
-                _ => text.left_center() - vec2(9.0, 0.0),
-            };
-            ui.painter().add(triangle(center, true, color));
+impl Columns {
+    fn new(snapshot: &Snapshot, width: f32) -> Self {
+        let memory = snapshot.memory.unwrap_or_default();
+        let has = |value: fn(&Process) -> bool| snapshot.processes.iter().any(value);
+        // The most important ones first. In a narrow window the last ones are left out.
+        let mut numbers = vec![Sorting::Load, Sorting::Memory];
+        if has(|process| process.disk.is_some()) {
+            numbers.push(Sorting::Disk);
         }
-        if response.clicked() {
-            actions.push(Action::SortProcesses(own));
+        if has(|process| process.gpu.is_some()) {
+            numbers.push(Sorting::Gpu);
+        }
+        if memory.swap_total > 0 && has(|process| process.swap.is_some()) {
+            numbers.push(Sorting::Swap);
+        }
+        if has(|process| process.gpu_memory.is_some()) {
+            numbers.push(Sorting::GpuMemory);
+        }
+        let room = ((width - NAME) / NUMBER).max(2.0) as usize;
+        numbers.truncate(room);
+        Self {
+            width,
+            numbers,
+            memory: memory.total as f64,
+            swap: memory.swap_total as f64,
+        }
+    }
+
+    /// The place for the name and those for the numbers.
+    fn places(&self, rect: Rect) -> (Rect, impl Iterator<Item = (Sorting, Rect)>) {
+        let number = NUMBER.min(rect.width() / 4.0);
+        let start = rect.right() - number * self.numbers.len() as f32;
+        let places = self.numbers.iter().zip(0u8..).map(move |(own, place)| {
+            let left = start + number * f32::from(place);
+            (
+                *own,
+                Rect::from_x_y_ranges(left..=left + number, rect.y_range()),
+            )
+        });
+        (rect.with_max_x(start), places)
+    }
+
+    /// The titles with the values of the whole computer above them.
+    fn head(&self, sorting: Sorting, snapshot: &Snapshot, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let (rect, _) = ui.allocate_exact_size(vec2(self.width, HEAD), Sense::hover());
+        let (name, numbers) = self.places(rect);
+        for (own, place) in std::iter::once((Sorting::Name, name)).chain(numbers) {
+            let title = title(own);
+            let response = ui.interact(place, ui.scope_id().with(title), Sense::click());
+            let chosen = sorting == own;
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::Button, true, chosen, format!("Sort by {title}"))
+            });
+            let strong = ui.visuals().strong_text_color();
+            let color = match chosen || response.hovered() {
+                true => strong,
+                false => ui.visuals().weak_text_color(),
+            };
+            let (at, align) = match own {
+                Sorting::Name => (place.left_bottom() + vec2(ARROW, -5.0), Align2::LEFT_BOTTOM),
+                _ => (place.right_bottom() - vec2(8.0, 5.0), Align2::RIGHT_BOTTOM),
+            };
+            let font = FontId::proportional(look::BODY);
+            let text = ui.painter().text(at, align, title, font, color);
+            if let Some(total) = total(own, snapshot) {
+                let at = place.right_top() + vec2(-8.0, 3.0);
+                let font = look::title_font(look::TITLE);
+                ui.painter()
+                    .text(at, Align2::RIGHT_TOP, total, font, strong);
+            }
+            if chosen {
+                let center = match own {
+                    Sorting::Name => text.right_center() + vec2(9.0, 0.0),
+                    _ => text.left_center() - vec2(9.0, 0.0),
+                };
+                ui.painter().add(triangle(center, true, color));
+            }
+            if response.clicked() {
+                actions.push(Action::SortProcesses(own));
+            }
+        }
+    }
+
+    /// Writes the numbers of a line. The more something uses, the stronger is the colour behind it.
+    fn numbers(&self, uses: &Uses, rect: Rect, ui: &Ui) {
+        let bytes = |bytes: Option<u64>| bytes.map(|bytes| (bytes as f64, format::bytes(bytes)));
+        let percent = |value: Option<f32>| {
+            value.map(|value| (f64::from(value), format::optional(Some(value), 1, "%")))
+        };
+        for (own, place) in self.places(rect).1 {
+            let (value, most) = match own {
+                Sorting::Name => (None, 1.0),
+                Sorting::Load => (percent(uses.load), 100.0),
+                Sorting::Memory => (bytes(uses.memory), self.memory),
+                Sorting::Swap => (bytes(uses.swap), self.swap),
+                Sorting::Disk => {
+                    let disk = uses.disk.map(|bytes| (bytes, speed(Some(bytes))));
+                    (disk, FAST)
+                }
+                Sorting::Gpu => (percent(uses.gpu), 100.0),
+                Sorting::GpuMemory => (bytes(uses.gpu_memory), self.memory),
+            };
+            let (value, text) = value.unwrap_or((0.0, format::MISSING.into()));
+            let part = (value / most.max(1.0)).clamp(0.0, 1.0).sqrt() as f32;
+            if part > 0.05 {
+                let color = look::ACCENT.gamma_multiply(0.6 * part);
+                ui.painter()
+                    .rect_filled(place.shrink2(vec2(1.0, 0.0)), 0.0, color);
+            }
+            let at = place.right_center() - vec2(8.0, 0.0);
+            let font = FontId::proportional(look::BODY);
+            let color = match value > 0.0 {
+                true => ui.visuals().text_color(),
+                false => ui.visuals().weak_text_color(),
+            };
+            ui.painter()
+                .text(at, Align2::RIGHT_CENTER, text, font, color);
+        }
+    }
+}
+
+fn title(column: Sorting) -> &'static str {
+    match column {
+        Sorting::Name => "Name",
+        Sorting::Load => "CPU",
+        Sorting::Memory => "Memory",
+        Sorting::Swap => "Swap",
+        Sorting::Disk => "Disk",
+        Sorting::Gpu => "GPU",
+        Sorting::GpuMemory => "GPU memory",
+    }
+}
+
+/// How much of the whole computer is in use.
+fn total(column: Sorting, snapshot: &Snapshot) -> Option<String> {
+    let percent = |value| format::optional(Some(value), 0, "%");
+    let part = |used: u64, all: u64| (all > 0).then(|| percent(100.0 * used as f64 / all as f64));
+    let memory = snapshot.memory.as_ref();
+    match column {
+        Sorting::Name | Sorting::GpuMemory => None,
+        Sorting::Load => snapshot.cpu.load.map(|load| percent(load.into())),
+        Sorting::Memory => memory.and_then(|memory| part(memory.used(), memory.total)),
+        Sorting::Swap => memory.and_then(|memory| part(memory.swap_used(), memory.swap_total)),
+        Sorting::Disk => {
+            let disks = snapshot.disks.iter();
+            sum(disks.flat_map(|disk| [disk.read, disk.written])).map(|bytes| speed(Some(bytes)))
+        }
+        Sorting::Gpu => {
+            let loads = snapshot.gpus.iter().filter_map(|gpu| gpu.load);
+            loads.reduce(f32::max).map(|load| percent(load.into()))
         }
     }
 }
 
 enum Line<'a> {
+    /// Stands above the apps and above the rest.
+    Title(String),
     /// A program and whether its processes are shown.
     Program(&'a Program<'a>, bool),
-    One(&'a Process),
+    One(&'a Program<'a>, &'a Process),
 }
 
 impl Line<'_> {
-    fn show(&self, list: &ProcessList, number: usize, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let (rect, response) = ui.allocate_exact_size(line_size(ui), Sense::click());
-        let (choice, text, load, memory) = match self {
+    fn show(
+        &self,
+        list: &ProcessList,
+        columns: &Columns,
+        number: usize,
+        icons: &mut AppIcons,
+        ui: &mut Ui,
+        actions: &mut Vec<Action>,
+    ) {
+        let (rect, response) = ui.allocate_exact_size(vec2(columns.width, ROW), Sense::click());
+        let (strong, weak) = (
+            ui.visuals().strong_text_color(),
+            ui.visuals().weak_text_color(),
+        );
+        let (choice, text, uses) = match self {
+            Self::Title(title) => {
+                let at = rect.left_center() + vec2(4.0, 0.0);
+                let font = look::title_font(look::TITLE);
+                ui.painter()
+                    .text(at, Align2::LEFT_CENTER, title, font, strong);
+                response.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
+                return;
+            }
             Self::Program(program, _) => {
-                let mut text = program.key.name.clone();
+                let mut text = program.name.to_owned();
                 if program.processes.len() > 1 {
                     text = format!("{text} ({})", program.processes.len());
                 }
-                let choice = Choice::Program(program.key.clone());
-                (choice, text, program.load, program.memory)
+                (Choice::Program(program.key.clone()), text, program.uses)
             }
-            Self::One(process) => {
-                let text = format!("Process {}", process.id.pid);
-                (Choice::One(process.id), text, process.load, process.memory)
+            Self::One(program, process) => {
+                let mut text = format!("Process {}", process.id.pid);
+                if process.name != program.name {
+                    text = format!("{text}: {}", process.name);
+                }
+                (Choice::One(process.id), text, Uses::of([*process]))
             }
         };
         let text = format::name(text.as_ref());
@@ -193,38 +383,46 @@ impl Line<'_> {
         if let Some(fill) = fill {
             ui.painter().rect_filled(rect, 0.0, fill);
         }
-        let [name, cpu, ram] = columns(rect);
+        let (name, _) = columns.places(rect);
         let own = match self {
-            Self::Program(program, _) => program.key.own,
-            Self::One(process) => process.own,
+            Self::Title(_) => true,
+            Self::Program(program, _) => program.own(),
+            Self::One(_, process) => process.own,
         };
-        let (strong, weak) = (
-            ui.visuals().strong_text_color(),
-            ui.visuals().weak_text_color(),
-        );
-        let indent = match self {
-            Self::Program(..) => ARROW,
-            Self::One(_) => 2.0 * ARROW,
-        };
+        let mut left = name.left() + ARROW;
+        if let Self::Program(
+            Program {
+                key: ProgramKey::App(id),
+                ..
+            },
+            _,
+        ) = self
+        {
+            let middle = pos2(left + ICON / 2.0, name.center().y);
+            let place = Rect::from_center_size(middle, vec2(ICON, ICON));
+            if let Some(icon) = icons.get(&list.apps, id, ui) {
+                let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                let painter = ui.painter();
+                painter.image(icon.id(), place, whole, egui::Color32::WHITE);
+            } else {
+                ui.painter()
+                    .rect_filled(place.shrink(3.0), 0.0, look::RAISED);
+            }
+            left += ICON + 7.0;
+        } else if matches!(self, Self::One(..)) {
+            left += ARROW;
+        }
         let painter = ui.painter().with_clip_rect(name.intersect(ui.clip_rect()));
         let font = FontId::proportional(look::BODY);
-        let at = name.left_center() + vec2(indent, 0.0);
+        let at = pos2(left, name.center().y);
         let color = if own { strong } else { weak };
-        let end = painter.text(at, Align2::LEFT_CENTER, &text, font.clone(), color);
+        let end = painter.text(at, Align2::LEFT_CENTER, &text, font, color);
         if !own && matches!(self, Self::Program(..)) {
             let at = pos2(end.right() + 8.0, at.y);
             let small = FontId::proportional(look::SMALL);
             painter.text(at, Align2::LEFT_CENTER, "system", small, weak);
         }
-        for (place, value) in [
-            (cpu, format::optional(load, 1, "%")),
-            (ram, memory.map_or(format::MISSING.into(), format::bytes)),
-        ] {
-            let at = place.right_center() - vec2(8.0, 0.0);
-            let color = ui.visuals().text_color();
-            ui.painter()
-                .text(at, Align2::RIGHT_CENTER, value, font.clone(), color);
-        }
+        columns.numbers(&uses, rect, ui);
         let mut arrow_clicked = false;
         if let Self::Program(program, open) = self
             && program.processes.len() > 1
@@ -234,7 +432,7 @@ impl Line<'_> {
             let arrow = ui.interact(place, id, Sense::click());
             let action = if *open { "Collapse" } else { "Expand" };
             arrow.widget_info(|| {
-                let label = format!("{action}: {}", program.key.name);
+                let label = format!("{action}: {}", program.name);
                 WidgetInfo::labeled(Role::Button, true, label)
             });
             let color = if arrow.hovered() { strong } else { weak };
@@ -276,6 +474,9 @@ fn dialog(ending: &Ending, ui: &mut Ui, actions: &mut Vec<Action>) {
         };
         ui.weak(numbers);
         ui.label(text);
+        if ending.mixed {
+            ui.label("Everything that was started from it ends as well.");
+        }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let cancel = ui.button("Cancel");

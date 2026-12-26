@@ -1,5 +1,8 @@
 //! Sorts processes by programs, and ends them. The only place that ends programs.
 
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::ops::Add;
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
@@ -7,6 +10,8 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use sysmon_sensors::{Process, ProcessId};
+
+use crate::apps::Apps;
 
 /// How long programs may take to tidy up.
 const PATIENCE: Duration = Duration::from_secs(4);
@@ -17,23 +22,68 @@ pub(crate) enum Sorting {
     #[default]
     Load,
     Memory,
+    Swap,
+    Disk,
+    Gpu,
+    GpuMemory,
 }
 
-/// All processes of a program that belong to the same kind of user.
+/// What some processes use together. Missing values stay missing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Uses {
+    pub(crate) load: Option<f32>,
+    pub(crate) memory: Option<u64>,
+    pub(crate) swap: Option<u64>,
+    /// Bytes per second.
+    pub(crate) disk: Option<f64>,
+    pub(crate) gpu: Option<f32>,
+    pub(crate) gpu_memory: Option<u64>,
+}
+
+impl Uses {
+    pub(crate) fn of<'a>(processes: impl IntoIterator<Item = &'a Process>) -> Self {
+        let mut all = Self::default();
+        for process in processes {
+            add(&mut all.load, process.load);
+            add(&mut all.memory, process.memory);
+            add(&mut all.swap, process.swap);
+            add(&mut all.disk, process.disk);
+            add(&mut all.gpu, process.gpu);
+            add(&mut all.gpu_memory, process.gpu_memory);
+        }
+        all
+    }
+}
+
+fn add<T: Copy + Add<Output = T>>(sum: &mut Option<T>, value: Option<T>) {
+    *sum = match (*sum, value) {
+        (Some(sum), Some(value)) => Some(sum + value),
+        (sum, value) => sum.or(value),
+    };
+}
+
+/// All processes that are one line in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ProgramKey {
-    pub(crate) name: String,
-    pub(crate) own: bool,
-    /// Set if the name does not tell which program it is. Then every process is its own line.
-    pub(crate) only: Option<ProcessId>,
+pub(crate) enum ProgramKey {
+    /// An app in the menu of the desktop, with everything that was started from it.
+    App(String),
+    /// All with this name that belong to the same kind of user.
+    Program { name: String, own: bool },
+    /// The name does not tell which program it is, so every process is its own line.
+    Single(ProcessId),
 }
 
 impl ProgramKey {
-    fn of(process: &Process) -> Self {
-        Self {
-            name: process.name.clone(),
-            own: process.own,
-            only: process.runner.then_some(process.id),
+    fn of(process: &Process, apps: &Apps) -> Self {
+        if let Some(app) = apps.of(process) {
+            Self::App(app.to_owned())
+        } else if process.runner {
+            Self::Single(process.id)
+        } else {
+            Self::Program {
+                name: process.name.clone(),
+                own: process.own,
+            }
         }
     }
 }
@@ -47,9 +97,9 @@ pub(crate) enum Choice {
 
 impl Choice {
     /// The processes that are meant.
-    pub(crate) fn of<'a>(&self, processes: &'a [Process]) -> Vec<&'a Process> {
+    pub(crate) fn of<'a>(&self, processes: &'a [Process], apps: &Apps) -> Vec<&'a Process> {
         let meant = |process: &&Process| match self {
-            Self::Program(key) => ProgramKey::of(process) == *key,
+            Self::Program(key) => ProgramKey::of(process, apps) == *key,
             Self::One(id) => process.id == *id,
         };
         processes.iter().filter(meant).collect()
@@ -59,56 +109,86 @@ impl Choice {
 #[derive(Debug)]
 pub(crate) struct Program<'a> {
     pub(crate) key: ProgramKey,
-    pub(crate) load: Option<f32>,
-    pub(crate) memory: Option<u64>,
+    /// The name of the app, or else of the program.
+    pub(crate) name: &'a str,
+    pub(crate) uses: Uses,
     pub(crate) processes: Vec<&'a Process>,
 }
 
-/// The programs whose names contain `search`, the first in this sorting first.
+impl Program<'_> {
+    pub(crate) fn own(&self) -> bool {
+        self.processes.iter().any(|process| process.own)
+    }
+
+    pub(crate) fn is_app(&self) -> bool {
+        matches!(self.key, ProgramKey::App(_))
+    }
+}
+
+/// The programs whose names contain `search`, or that have a process with such a name. The apps
+/// come first, and in both parts the first in this sorting.
 pub(crate) fn programs<'a>(
     processes: &'a [Process],
+    apps: &'a Apps,
     search: &str,
     sorting: Sorting,
 ) -> Vec<Program<'a>> {
-    let search = search.trim().to_lowercase();
-    let mut sorted: Vec<_> = processes
-        .iter()
-        .filter(|process| process.name.to_lowercase().contains(&search))
-        .collect();
-    sorted.sort_by(|a, b| (&a.name, a.own, a.id).cmp(&(&b.name, b.own, b.id)));
-    let same =
-        |a: &&Process, b: &&Process| a.name == b.name && a.own == b.own && !a.runner && !b.runner;
-    let mut programs: Vec<_> = sorted
-        .chunk_by(same)
-        .map(|group| {
-            let mut processes = group.to_vec();
-            processes.sort_by(|a, b| order(sorting, (a.load, a.memory), (b.load, b.memory)));
-            Program {
-                key: ProgramKey::of(group[0]),
-                load: group.iter().filter_map(|p| p.load).reduce(|a, b| a + b),
-                memory: group.iter().filter_map(|p| p.memory).reduce(|a, b| a + b),
-                processes,
-            }
-        })
-        .collect();
-    // Equal ones stay sorted by name.
-    match sorting {
-        Sorting::Name => programs.sort_by_cached_key(|program| program.key.name.to_lowercase()),
-        _ => programs.sort_by(|a, b| order(sorting, (a.load, a.memory), (b.load, b.memory))),
+    let mut groups: HashMap<ProgramKey, Vec<&Process>> = HashMap::new();
+    for process in processes {
+        let key = ProgramKey::of(process, apps);
+        groups.entry(key).or_default().push(process);
     }
+    let search = search.trim().to_lowercase();
+    let fits = |name: &str| name.to_lowercase().contains(&search);
+    let mut programs = Vec::new();
+    for (key, mut processes) in groups {
+        let app = match &key {
+            ProgramKey::App(id) => apps.get(id),
+            _ => None,
+        };
+        let Some(first) = processes.first() else {
+            continue;
+        };
+        let name = app.map_or(first.name.as_str(), |app| app.name.as_str());
+        // A line always shows everything that ending it would end.
+        if !fits(name) && !processes.iter().any(|process| fits(&process.name)) {
+            continue;
+        }
+        processes.sort_by_cached_key(|process| (process.name.to_lowercase(), process.id));
+        processes.sort_by(|a, b| order(sorting, &Uses::of([*a]), &Uses::of([*b])));
+        programs.push(Program {
+            uses: Uses::of(processes.iter().copied()),
+            key,
+            name,
+            processes,
+        });
+    }
+    // Equal ones stay sorted by name, and never change places without a reason.
+    programs.sort_by_cached_key(|program| {
+        let first = program.processes.iter().map(|process| process.id).min();
+        (!program.is_app(), program.name.to_lowercase(), first)
+    });
+    programs.sort_by(|a, b| {
+        let app = b.is_app().cmp(&a.is_app());
+        app.then_with(|| order(sorting, &a.uses, &b.uses))
+    });
     programs
 }
 
-type Use = (Option<f32>, Option<u64>);
-
-fn order(sorting: Sorting, a: Use, b: Use) -> std::cmp::Ordering {
+/// The biggest first. Missing values come last.
+fn order(sorting: Sorting, a: &Uses, b: &Uses) -> Ordering {
     // Steps as fine as on the screen, so that lines with the same number do not jump around.
-    let load = |value: Use| value.0.map(|load| (load * 10.0).round() as u32);
-    match sorting {
-        Sorting::Name => std::cmp::Ordering::Equal,
-        Sorting::Load => (load(b), b.1).cmp(&(load(a), a.1)),
-        Sorting::Memory => b.1.cmp(&a.1),
-    }
+    let percent = |value: Option<f32>| value.map(|value| (value * 10.0).round() as u64);
+    let key = |uses: &Uses| match sorting {
+        Sorting::Name => (None, None),
+        Sorting::Load => (percent(uses.load), uses.memory),
+        Sorting::Memory => (uses.memory, None),
+        Sorting::Swap => (uses.swap, uses.memory),
+        Sorting::Disk => (uses.disk.map(|speed| speed as u64 / 1024), uses.memory),
+        Sorting::Gpu => (percent(uses.gpu), uses.memory),
+        Sorting::GpuMemory => (uses.gpu_memory, uses.memory),
+    };
+    key(b).cmp(&key(a))
 }
 
 /// Why these processes cannot be ended here, if so.
@@ -295,8 +375,12 @@ mod tests {
             process("web", 4, None, 1, false),
         ];
         let lines = |search, sorting| {
-            let programs = programs(&all, search, sorting);
-            let line = |p: &Program| (p.key.name.clone(), p.processes.len(), p.load, p.memory);
+            let apps = Apps::default();
+            let programs = programs(&all, &apps, search, sorting);
+            let line = |p: &Program| {
+                let name = p.name.to_owned();
+                (name, p.processes.len(), p.uses.load, p.uses.memory)
+            };
             programs.iter().map(line).collect::<Vec<_>>()
         };
         let web = ("web".to_owned(), 2, Some(11.0), Some(300));
@@ -305,18 +389,51 @@ mod tests {
         let by_load = [web.clone(), editor.clone(), system.clone()];
         assert_eq!(lines("", Sorting::Load), by_load);
         assert_eq!(lines("", Sorting::Memory), by_load);
-        assert_eq!(lines("", Sorting::Name), [editor.clone(), system, web]);
+        assert_eq!(lines("", Sorting::Name), [editor.clone(), web, system]);
         assert_eq!(lines(" EDIT", Sorting::Load), [editor]);
+    }
+
+    #[test]
+    fn an_app_contains_everything_that_was_started_from_it() {
+        let apps = Apps::with("org.Web", "web", "Web Browser");
+        let mut all = [
+            process("helper", 1, Some(1.0), 10, true),
+            process("web", 2, None, 20, true),
+            process("web", 3, None, 40, false),
+            process("busy", 4, Some(90.0), 80, true),
+        ];
+        // Told by the desktop. The other one is known by its name.
+        all[0].app = Some("org.Web".into());
+        all[0].disk = Some(5.0);
+        all[3].app = Some("not.in.the.menu".into());
+        let list = programs(&all, &apps, "", Sorting::Load);
+        let names: Vec<_> = list.iter().map(|program| program.name).collect();
+        assert_eq!(names, ["Web Browser", "busy", "web"]);
+        let uses = Uses {
+            load: Some(1.0),
+            memory: Some(30),
+            disk: Some(5.0),
+            ..Uses::default()
+        };
+        assert_eq!(list[0].uses, uses);
+        assert_eq!(
+            Choice::Program(list[0].key.clone()).of(&all, &apps).len(),
+            2
+        );
+        // Also found by a part of it, but then with everything.
+        let found = programs(&all, &apps, "HELP", Sorting::Load);
+        assert_eq!((found.len(), found[0].processes.len()), (1, 2));
     }
 
     #[test]
     fn unknown_scripts_are_not_put_together() {
         let mut all = [1, 2].map(|pid| process("python3", pid, None, 1, true));
         all.iter_mut().for_each(|process| process.runner = true);
-        let programs = programs(&all, "", Sorting::Load);
+        let apps = Apps::default();
+        let programs = programs(&all, &apps, "", Sorting::Load);
         assert_eq!(programs.len(), 2);
         let choice = Choice::Program(programs[1].key.clone());
-        assert_eq!(choice.of(&all), [programs[1].processes[0]]);
+        assert_eq!(choice.of(&all, &apps), [programs[1].processes[0]]);
     }
 
     #[test]

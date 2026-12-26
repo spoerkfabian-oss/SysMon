@@ -1,6 +1,7 @@
 //! SysMon: disk space and hardware monitor for Linux.
 
 mod app;
+mod apps;
 mod archive;
 mod background;
 mod cli;

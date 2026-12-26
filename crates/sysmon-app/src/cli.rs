@@ -129,6 +129,7 @@ fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
     if let Some(folder) = &arguments.folder {
         program.app.scan(folder);
     }
+    program.app.finish_jobs();
     program.wait();
     save(&program.screenshot(), path)
 }

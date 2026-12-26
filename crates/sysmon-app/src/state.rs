@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sysmon_scan::{
     Compared, DuplicateFile, Filter, Found, Kind, NodeId, Progress, ScanError, ScanResult,
@@ -9,6 +10,7 @@ use sysmon_scan::{
 };
 use sysmon_sensors::{Gpu, GpuId, ProcessId, Sensor, SensorId, SensorKind, Snapshot};
 
+use crate::apps::Apps;
 use crate::drives::DriveInfo;
 use crate::history::History;
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, protection};
@@ -98,6 +100,8 @@ pub(crate) enum Action {
     CancelEnd,
     ProcessesEnded(Ended),
     CloseProcessMessage,
+    /// The apps in the menu of the desktop.
+    AppsFound(Apps),
     ShowList(Listing),
     FindDuplicates,
     CancelDuplicates,
@@ -151,6 +155,7 @@ pub(crate) enum Action {
 /// The list of running programs.
 #[derive(Default)]
 pub(crate) struct ProcessList {
+    pub(crate) apps: Arc<Apps>,
     pub(crate) sorting: Sorting,
     pub(crate) search: String,
     /// The programs whose single processes are shown.
@@ -166,6 +171,8 @@ pub(crate) struct ProcessList {
 pub(crate) struct Ending {
     pub(crate) name: String,
     pub(crate) ids: Vec<ProcessId>,
+    /// Whether different programs belong to it.
+    pub(crate) mixed: bool,
     /// It did not react, so now it gets no chance to save anything.
     pub(crate) force: bool,
     /// The user has agreed.
@@ -210,6 +217,7 @@ pub(crate) enum Effect {
     StartScan(Generation, PathBuf),
     CancelScan,
     PickFolder,
+    FindApps,
     /// Compares these files of a scan.
     FindDuplicates(Generation, Vec<(NodeId, PathBuf)>),
     CancelDuplicates,
@@ -489,7 +497,12 @@ impl State {
 
     fn change(&mut self, action: Action) -> Option<Effect> {
         match action {
-            Action::SelectTab(tab) => self.tab = tab,
+            Action::SelectTab(tab) => {
+                self.tab = tab;
+                // Every time, because apps are installed and removed.
+                return self.shows_processes().then_some(Effect::FindApps);
+            }
+            Action::AppsFound(apps) => self.processes.apps = Arc::new(apps),
             Action::SelectPage(page) => self.page = page,
             Action::SetPath(path) => {
                 self.path = path;
@@ -867,7 +880,7 @@ impl State {
         else {
             return;
         };
-        let processes = choice.of(&snapshot.processes);
+        let processes = choice.of(&snapshot.processes, &list.apps);
         let Some(first) = processes.first() else {
             return;
         };
@@ -877,10 +890,15 @@ impl State {
         list.message = None;
         list.ending = Some(Ending {
             name: match choice {
+                Choice::Program(ProgramKey::App(id)) => {
+                    let app = list.apps.get(id);
+                    app.map_or(&first.name, |app| &app.name).clone()
+                }
                 Choice::Program(_) => first.name.clone(),
                 Choice::One(id) => format!("Process {} of {}", id.pid, first.name),
             },
             ids: processes.iter().map(|process| process.id).collect(),
+            mixed: processes.iter().any(|process| process.name != first.name),
             force: false,
             running: false,
         });

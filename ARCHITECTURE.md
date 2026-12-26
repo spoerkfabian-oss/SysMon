@@ -40,6 +40,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `picker` | The system's window for choosing a folder, on its own thread |
 | `drives` | Thread that watches the drives; every drive is asked on its own thread, because a dead network drive may never answer |
 | `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |
+| `apps` | The apps in the menu of the desktop with names and icons, and which process belongs to which. Read in the background each time the tab is opened |
 | `processes` | Groups and sorts processes, says which are protected, and ends them. The only place that ends programs |
 | `background` | The process without a window that warns and keeps values (`--background`). One per user, ends after logging out |
 | `warnings` | Pure decisions about what is wrong and when to tell it; sends messages with `gdbus` |

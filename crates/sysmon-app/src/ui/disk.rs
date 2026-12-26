@@ -14,6 +14,7 @@ use sysmon_scan::{
 use trace_client::zone;
 
 use super::look::{self, ACCENT, WARM};
+use super::processes::AppIcons;
 use super::triangle;
 
 use crate::drives::DriveInfo;
@@ -40,6 +41,7 @@ pub(crate) struct Cache {
     scroll_to: Option<NodeId>,
     /// The place in the treemap whose menu is open. The pointer is somewhere else by then.
     menu: Option<(Generation, NodeId)>,
+    pub(super) app_icons: AppIcons,
 }
 
 /// The visible lines of the list.

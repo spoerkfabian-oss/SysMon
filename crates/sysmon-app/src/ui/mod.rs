@@ -58,7 +58,7 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
     match state.tab {
         Tab::Disk => disk::show(state, cache, ui, &mut actions),
         Tab::Hardware => hardware::show(state, ui, &mut actions),
-        Tab::Processes => processes::show(state, ui, &mut actions),
+        Tab::Processes => processes::show(state, cache, ui, &mut actions),
     }
     update::dialog(state, ui, &mut actions);
     settings::dialog(state, ui, &mut actions);

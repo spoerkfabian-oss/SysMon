@@ -13,6 +13,7 @@ use sysmon_scan::{DuplicateSearch, ScanHandle};
 use sysmon_sensors::Snapshot;
 use trace_client::zone;
 
+use crate::apps::{self, Apps};
 use crate::drives::DriveInfo;
 use crate::picker;
 use crate::settings::{Settings, Store};
@@ -51,6 +52,8 @@ pub(crate) struct App {
     pub(crate) start_background: fn() -> io::Result<()>,
     /// Starts the small display over other windows.
     pub(crate) start_overlay: fn() -> io::Result<()>,
+    /// Looks for the apps in the menu of the desktop.
+    pub(crate) find_apps: fn() -> Apps,
     /// Asks for a place and saves a table there.
     pub(crate) save_table: fn(Table) -> Saved,
     /// Where the background program keeps its values.
@@ -79,6 +82,12 @@ impl App {
             store: None,
             start_background: background::start,
             start_overlay: overlay::start,
+            // Tests must not depend on what is installed.
+            find_apps: if cfg!(test) {
+                Apps::default
+            } else {
+                apps::find
+            },
             save_table: table::save,
             // Tests must never touch the values of the user.
             archive: if cfg!(test) { None } else { archive::folder() },
@@ -196,6 +205,10 @@ impl App {
                 if self.picker.is_none() {
                     self.picker = Some(picker::open(self.ctx.clone()));
                 }
+            }
+            Effect::FindApps => {
+                let find = self.find_apps;
+                self.start_job(move || Some(Action::AppsFound(find())));
             }
             Effect::CopyText(text) => self.ctx.copy_text(text),
             Effect::ShowInFileManager(path) => {
@@ -327,7 +340,6 @@ impl App {
     }
 
     /// Waits for everything in the background except the scan.
-    #[cfg(test)]
     pub(crate) fn finish_jobs(&mut self) {
         while self.jobs > 0 {
             let news = self.results.1.recv().ok().flatten();

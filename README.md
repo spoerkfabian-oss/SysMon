@@ -7,7 +7,7 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with three tabs:
 - **Hardware**: live load and clock of every processor core, memory, disks, temperatures with
   minimum and maximum, network, graphs of the last minute, fans, power, graphics cards of NVIDIA, AMD
   and Intel, and battery.
-- **Processes**: the running programs with their load and memory, and a way to end them.
+- **Processes**: the running programs sorted into apps and the rest, with what they use, and a way to end them.
 
 SysMon needs no root rights. It never deletes your files. It changes them only if you move them to the
 trash yourself, and it asks before that. It also asks before it ends a program.
@@ -40,9 +40,9 @@ update itself.
   measured at that moment. "All sensors"
   lists every value with minimum and maximum. Yellow means warm, red means hot.
   "Reset min/max" starts the lowest and highest values anew.
-- Click the tab "Processes" for a list of the running programs with their share of the processor and their
-  memory. Click "CPU", "Memory" or "Name" to sort, or type into "Search". The arrow shows the
-  single processes of a program.
+- Click the tab "Processes" for a list of the running programs with their share of the processor, memory,
+  disk and graphics card. The apps from your menu come first, each with everything that was started from
+  it. Click a title such as "CPU" to sort, or type into "Search". The arrow shows the single processes.
 - To end a program, click it, then "End program …", and confirm. Programs of the system and those
   your desktop needs cannot be ended here.
 - "Largest files" above the list shows the 500 biggest files of the open folder, wherever they are in it.

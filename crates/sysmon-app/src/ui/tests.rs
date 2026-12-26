@@ -10,6 +10,7 @@ use sysmon_sensors::{
 };
 use tempfile::TempDir;
 
+use crate::apps::Apps;
 use crate::archive::Archive;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
@@ -708,6 +709,9 @@ fn graph_picture() {
         click(&mut program, page);
         crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
     }
+    let mut program = list_with_apps();
+    click(&mut program, "Expand: Web Browser");
+    crate::cli::save(&program.screenshot(), &folder.join("apps.png")).unwrap();
 }
 
 /// The sensors of a usual laptop.
@@ -982,7 +986,7 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
         id: id.with_pid(pid),
         name: name.into(),
         load: Some(load),
-        memory: Some(3 << 20),
+        memory: Some(3 << 28),
         own,
         runner: false,
         swap: None,
@@ -1022,6 +1026,54 @@ fn programs_are_sorted_and_searched() {
     program.app.act(Action::SearchProcesses("GA".into()));
     program.wait();
     assert!(program.button("game").is_some() && program.button("web (2)").is_none());
+}
+
+/// The list with an app of three processes and a system service.
+fn list_with_apps() -> Headless {
+    let mut program = Headless::new(vec2(1280.0, 800.0), 1.0);
+    program.app.find_apps = || Apps::with("org.Web", "web", "Web Browser");
+    program.app.act(Action::SelectTab(Tab::Processes));
+    let mut sample = busy_computer(3);
+    sample.processes = process_list().0.app.state.snapshot.unwrap().processes;
+    let helper = &mut sample.processes[3];
+    helper.name = "helper".into();
+    helper.app = Some("org.Web".into());
+    helper.disk = Some(2e6);
+    helper.gpu = Some(12.0);
+    program.app.act(Action::Sample(sample));
+    program.app.finish_jobs();
+    program.wait();
+    program
+}
+
+#[test]
+fn apps_come_first_with_everything_that_belongs_to_them() {
+    let mut program = list_with_apps();
+    assert!(shows(&program, "Apps (1)") && shows(&program, "Other programs (1)"));
+    let height = |program: &Headless, name| program.button(name).unwrap().y;
+    let app = program.button("Web Browser (3)").unwrap();
+    assert!(app.y < height(&program, "service"));
+    // The icon has its colour.
+    let (x, y) = (app.x as usize, app.y as usize);
+    let left = pixels(&program, 0..x, y..y + 1);
+    assert!(left.contains(&Color32::RED));
+    // The columns whose values are known, and only those.
+    for column in ["Sort by Disk", "Sort by GPU"] {
+        click(&mut program, column);
+    }
+    assert!(program.button("Sort by GPU memory").is_none());
+    click(&mut program, "Expand: Web Browser");
+    assert!(height(&program, "Process 901: web") > height(&program, "Process 904: helper"));
+    click(&mut program, "Web Browser (3)");
+    click(&mut program, "End program …");
+    assert!(shows(&program, "End “Web Browser”?"));
+    assert!(shows(&program, "Everything that was started from it"));
+    click(&mut program, "Cancel");
+    // A narrow window leaves columns out, but never the first two.
+    program.size = vec2(480.0, 500.0);
+    program.wait();
+    assert!(program.button("Sort by Memory").is_some());
+    assert!(program.button("Sort by GPU").is_none());
 }
 
 #[test]
