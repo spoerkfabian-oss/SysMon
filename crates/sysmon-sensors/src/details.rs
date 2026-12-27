@@ -14,6 +14,8 @@ use crate::reader::{entries, file_name};
 /// which has usually started the others.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Details {
+    /// The oldest of them.
+    pub oldest: Option<ProcessId>,
     /// The words with which it was started.
     pub command: Option<String>,
     /// The file of the program.
@@ -72,6 +74,7 @@ impl Details {
                 *details.threads.get_or_insert(0) += threads;
             }
             if place == 0 {
+                details.oldest = Some(**id);
                 let command = text("cmdline").map(|text| text.replace('\0', " "));
                 details.command = command
                     .map(|text| text.trim().to_owned())

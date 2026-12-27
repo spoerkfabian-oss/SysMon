@@ -9,23 +9,24 @@ use std::thread;
 use std::time::Duration;
 
 use sysmon_scan::{DuplicateSearch, ScanHandle};
-use sysmon_sensors::{Details, Snapshot, addresses, connections};
+use sysmon_sensors::{Details, Insight, ProcessId, Snapshot, addresses, connections};
 use trace_client::zone;
 
 use crate::apps::{self, Apps};
 use crate::drives::DriveInfo;
 use crate::monitor::Wishes;
+use crate::package::Source;
 use crate::picker;
 use crate::services::Service;
 use crate::settings::{Settings, Store};
-use crate::state::{Action, Connections, Effect, Generation, Recording, State};
+use crate::state::{Action, Connections, Effect, Generation, More, Recording, State};
 use crate::table::{self, Saved, Table};
 use crate::trace::Tracer;
 use crate::ui::{self, Cache};
 use crate::users::Account;
 use crate::{
-    archive, autostart, background, control, files, format, mini, monitor, overlay, processes,
-    services, shortcut, trash, tray, update, usage, users, warnings,
+    archive, autostart, background, control, dump, files, format, mini, monitor, overlay, package,
+    processes, services, shortcut, trash, tray, update, usage, users, warnings,
 };
 
 /// How often the numbers of a running scan change on the screen.
@@ -71,6 +72,10 @@ pub(crate) struct App {
     pub(crate) find_apps: fn() -> Apps,
     /// Asks for a place and saves a table there.
     pub(crate) save_table: fn(Table) -> Saved,
+    /// Asks for a place and saves the memory of a process there.
+    pub(crate) save_dump: SaveDump,
+    /// Ends that early.
+    pub(crate) stop_dump: Arc<dump::Stop>,
     /// Where the programs are that start after logging in.
     pub(crate) login: Option<autostart::Folders>,
     /// Reads the services of the system.
@@ -80,6 +85,8 @@ pub(crate) struct App {
     /// Where the background program keeps its values.
     pub(crate) archive: Option<PathBuf>,
 }
+
+type SaveDump = fn(ProcessId, &str, &dump::Stop) -> Result<Option<PathBuf>, String>;
 
 /// Reads whether the keys open SysMon, and switches that.
 type Shortcut = (
@@ -133,6 +140,8 @@ impl App {
                 apps::find
             },
             save_table: table::save,
+            save_dump: dump::save,
+            stop_dump: Arc::default(),
             // Tests must never touch the desktop or the services of the user.
             login: if cfg!(test) {
                 None
@@ -342,10 +351,32 @@ impl App {
             Effect::ControlProcesses(ids, control) => {
                 self.start_job(move || Some(Action::Controlled(control::control(&ids, &control))));
             }
-            Effect::ReadDetails(choice, ids) => self.start_job(move || {
-                let details = Box::new(Details::read(&ids));
-                Some(Action::DetailsRead(choice, details))
+            Effect::ReadDetails(choice, ids, expert, source) => self.start_job(move || {
+                let details = Details::read(&ids);
+                let insight = expert.then(|| Insight::read(&ids));
+                let program = details.program.clone();
+                let source = program.zip(details.oldest).map(|(program, id)| {
+                    let known = source.filter(|source| source.program == program);
+                    known.unwrap_or_else(|| Source {
+                        text: package::find(id, &program),
+                        program,
+                    })
+                });
+                let more = More {
+                    details,
+                    insight,
+                    source,
+                };
+                Some(Action::DetailsRead(choice, Box::new(more)))
             }),
+            Effect::CheckDump(id) => {
+                self.start_job(move || Some(Action::DumpChecked(dump::size(id))));
+            }
+            Effect::SaveDump(id, name) => {
+                let (save, stop) = (self.save_dump, Arc::clone(&self.stop_dump));
+                self.start_job(move || Some(Action::DumpDone(save(id, &name, &stop))));
+            }
+            Effect::StopDump => self.stop_dump.stop(),
             Effect::ReadConnections(ids) => self.start_job(move || {
                 Some(Action::ConnectionsRead(Connections {
                     addresses: addresses(),

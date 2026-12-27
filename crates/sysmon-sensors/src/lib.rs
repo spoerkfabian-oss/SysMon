@@ -6,6 +6,7 @@
 mod clients;
 mod details;
 mod gpu;
+mod insight;
 mod nvidia;
 pub mod parse;
 mod power;
@@ -14,6 +15,7 @@ mod reader;
 mod snapshot;
 
 pub use details::{Connection, Details, addresses, connections, threads};
+pub use insight::{Insight, Library, Thread};
 pub use nvidia::NvidiaWatcher;
 pub use process::{GpuShare, Process, ProcessId};
 pub use reader::{Reader, Roots};

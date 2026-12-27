@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use egui::{Button, Color32, Grid, Label, RichText, ScrollArea, Sense, Ui, vec2};
-use sysmon_sensors::{Connection, Details, Process, Snapshot};
+use sysmon_sensors::{Connection, Details, Insight, Process, Snapshot, Thread};
 
 use super::graph::{Graph, Line, Scale};
 use super::hardware::{DISK, GPU, LEAST_SPEED, MEMORY, speed};
@@ -12,18 +12,20 @@ use crate::control::{Control, saver_cores};
 use crate::format;
 use crate::history::Series;
 use crate::processes::{Uses, must_not_pause, protection};
-use crate::state::{Action, ProcessList};
+use crate::state::{Action, Dump, DumpStep, ProcessList, State};
 
 /// Longer lists would only slow the window down.
 const MOST: usize = 200;
 
 pub(super) fn show(
-    list: &ProcessList,
+    state: &State,
     snapshot: &Snapshot,
     chosen: &[&Process],
     ui: &mut Ui,
     actions: &mut Vec<Action>,
 ) {
+    let list = &state.processes;
+    let expert = state.settings.expert;
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Hide details").clicked() {
@@ -47,8 +49,15 @@ pub(super) fn show(
             buttons(list, snapshot, chosen, ui, actions);
             graphs(list, snapshot, chosen, ui);
             if let Some(details) = &list.details {
-                facts(details, chosen, ui);
+                let insight = list.insight.as_ref().filter(|_| expert);
+                facts(list, details, insight, chosen, ui);
                 lists(details, ui);
+                if let Some(insight) = insight {
+                    inside(insight, ui);
+                }
+                if expert {
+                    dump_button(list, chosen, ui, actions);
+                }
             } else {
                 ui.weak("Reading more …");
             }
@@ -213,7 +222,13 @@ fn graphs(list: &ProcessList, snapshot: &Snapshot, chosen: &[&Process], ui: &mut
     }
 }
 
-fn facts(details: &Details, chosen: &[&Process], ui: &mut Ui) {
+fn facts(
+    list: &ProcessList,
+    details: &Details,
+    insight: Option<&Insight>,
+    chosen: &[&Process],
+    ui: &mut Ui,
+) {
     let mut facts = Vec::new();
     facts.extend(
         details
@@ -232,6 +247,10 @@ fn facts(details: &Details, chosen: &[&Process], ui: &mut Ui) {
             .as_ref()
             .map(|folder| ("Works in", path(folder))),
     );
+    let package = list.source.as_ref().and_then(|source| source.text.clone());
+    facts.extend(package.map(|package| ("Package", package)));
+    let main = insight.and_then(|insight| insight.threads.first());
+    facts.extend(main.map(|thread| ("Right now", doing(thread))));
     Grid::new("facts")
         .num_columns(2)
         .spacing(vec2(12.0, 4.0))
@@ -271,10 +290,14 @@ fn section(title: &str, lines: impl Iterator<Item = String>, count: usize, ui: &
             for line in lines.take(MOST) {
                 ui.add(Label::new(&line).truncate());
             }
-            if count > MOST {
-                ui.weak(format!("… and {} more", count - MOST));
-            }
+            rest(count, ui);
         });
+}
+
+fn rest(count: usize, ui: &mut Ui) {
+    if count > MOST {
+        ui.weak(format!("… and {} more", count - MOST));
+    }
 }
 
 fn connection(connection: &Connection) -> String {
@@ -282,5 +305,179 @@ fn connection(connection: &Connection) -> String {
     match connection.remote {
         Some(remote) => format!("{remote}  ({kind})"),
         None => format!("waits at {}  ({kind})", connection.local),
+    }
+}
+
+/// What a thread does, in plain words.
+fn doing(thread: &Thread) -> String {
+    match thread.state {
+        'R' => return "works".into(),
+        'T' => return "is paused".into(),
+        't' => return "is held by a debugger".into(),
+        'Z' | 'X' => return "has ended".into(),
+        _ => {}
+    }
+    let Some(place) = &thread.waits_in else {
+        return match thread.state {
+            'D' => "waits for a drive or another device".into(),
+            _ => "waits".into(),
+        };
+    };
+    let has = |parts: &[&str]| parts.iter().any(|part| place.contains(part));
+    let what = if has(&["futex"]) {
+        "another thread"
+    } else if has(&[
+        "epoll",
+        "poll_schedule",
+        "do_sys_poll",
+        "do_poll",
+        "select",
+        "io_cqring",
+    ]) {
+        "something to happen"
+    } else if has(&["nanosleep"]) {
+        "a certain time"
+    } else if has(&["pipe", "unix_stream", "unix_wait", "unix_dgram", "eventfd"]) {
+        "another program"
+    } else if has(&[
+        "inet_csk_accept",
+        "sk_wait",
+        "wait_for_more_packets",
+        "tcp_",
+        "udp_",
+    ]) {
+        "the network"
+    } else if has(&["do_wait", "kernel_wait"]) {
+        "a program that it has started"
+    } else if has(&["n_tty", "wait_woken"]) {
+        "an input"
+    } else if has(&["sigtimedwait", "sigsuspend", "do_pause", "sys_pause"]) {
+        "a signal"
+    } else if thread.state == 'D' || has(&["io_schedule", "folio_wait", "jbd2"]) {
+        "a drive or another device"
+    } else {
+        return format!("waits ({place})");
+    };
+    format!("waits for {what} ({place})")
+}
+
+fn inside(insight: &Insight, ui: &mut Ui) {
+    let mut threads: Vec<_> = insight.threads.iter().collect();
+    // Those that work the most come first. The others keep their order.
+    threads.sort_by(|a, b| b.load.unwrap_or(0.0).total_cmp(&a.load.unwrap_or(0.0)));
+    let count = threads.len();
+    egui::CollapsingHeader::new(format!("Threads ({count})"))
+        .id_salt("Threads")
+        .show(ui, |ui| {
+            let grid = Grid::new("threads").num_columns(4).spacing(vec2(12.0, 3.0));
+            grid.show(ui, |ui| {
+                for title in ["Name", "Load", "CPU time", "Right now"] {
+                    ui.weak(title);
+                }
+                ui.end_row();
+                for thread in threads.iter().take(MOST) {
+                    let name = format::name(thread.name.as_ref());
+                    ui.label(name)
+                        .on_hover_text(format!("Thread {}", thread.id));
+                    ui.label(format::optional(thread.load, 1, "%"));
+                    ui.label(format!(
+                        "{} s",
+                        format::decimal(thread.used.as_secs_f64(), 1)
+                    ));
+                    ui.add(Label::new(doing(thread)).truncate());
+                    ui.end_row();
+                }
+            });
+            rest(count, ui);
+        });
+    let replaced = insight.libraries.iter().filter(|library| library.replaced);
+    if replaced.count() > 0 {
+        ui.weak(
+            "Some libraries were updated since this program was started. It uses the new ones after \
+             you close and open it.",
+        );
+    }
+    if insight.hidden {
+        ui.weak("Linux does not tell all libraries of this program.");
+    }
+    let libraries = insight.libraries.iter().map(|library| {
+        let old = if library.replaced {
+            "  (old version)"
+        } else {
+            ""
+        };
+        format!("{}{old}", format::name(library.path.as_os_str()))
+    });
+    section("Loaded libraries", libraries, insight.libraries.len(), ui);
+}
+
+fn dump_button(list: &ProcessList, chosen: &[&Process], ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.add_space(6.0);
+    let saving = |dump: &&Dump| dump.step == DumpStep::Saving;
+    if let Some(dump) = list.dump.as_ref().filter(saving) {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(format!("Saving the memory of {} …", dump.name));
+            if ui.button("Cancel").clicked() {
+                actions.push(Action::CancelDump);
+            }
+        });
+        return;
+    }
+    let reason = match chosen {
+        [process] if !process.own => Some("Only for your own programs."),
+        [_] => None,
+        _ => Some("Only for a single process. Open the program in the list and click one of them."),
+    };
+    let button = Button::new("Save the memory …");
+    let button = ui.add_enabled(reason.is_none() && list.dump.is_none(), button);
+    let button = button.on_hover_text("For finding errors in the program, with a debugger.");
+    if button
+        .on_disabled_hover_text(reason.unwrap_or("Please wait …"))
+        .clicked()
+    {
+        actions.push(Action::AskDump);
+    }
+}
+
+/// Asks before the memory is saved.
+pub(super) fn dump_dialog(list: &ProcessList, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let Some(dump) = &list.dump else {
+        return;
+    };
+    let DumpStep::Asking(size) = dump.step else {
+        return;
+    };
+    let modal = egui::Modal::new(egui::Id::unique("dump")).show(ui.ctx(), |ui| {
+        ui.set_width(440.0);
+        let name = format::name(dump.name.as_ref());
+        ui.heading(format!("Save the memory of “{name}”?"));
+        ui.add_space(6.0);
+        ui.label(format!(
+            "The file gets about {}. The program goes on meanwhile.",
+            format::bytes(size)
+        ));
+        let warning = "It can contain passwords, messages and everything else that the program \
+                       knows. Give it to nobody whom you do not trust, and put it in the trash \
+                       when you do not need it any more.";
+        ui.colored_label(ui.visuals().warn_fg_color, warning);
+        ui.weak("SysMon sends nothing.");
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let cancel = ui.button("Cancel");
+            // So that the Enter key never says yes by accident.
+            if ui.memory(|memory| memory.focused().is_none()) {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                actions.push(Action::CancelDump);
+            }
+            if ui.button("Choose where to save it …").clicked() {
+                actions.push(Action::ConfirmDump);
+            }
+        });
+    });
+    if modal.should_close() {
+        actions.push(Action::CancelDump);
     }
 }

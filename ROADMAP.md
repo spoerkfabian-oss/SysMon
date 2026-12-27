@@ -127,6 +127,6 @@ there, the ones marked "expert" only after switching them on in the settings.
 - [x] Ctrl+Tab, Ctrl+F, Delete; Ctrl+Shift+Esc opens SysMon if the owner switches it on
 
 ## Phase 16 – Expert functions
-- [ ] Threads, loaded libraries, what a program waits for
-- [ ] Memory dump, with a warning that it can be big and contain passwords
-- [ ] Which package a program comes from. Nothing is sent anywhere
+- [x] Threads, loaded libraries, what a program waits for
+- [x] Memory dump, with a warning that it can be big and contain passwords
+- [x] Which package a program comes from. Nothing is sent anywhere

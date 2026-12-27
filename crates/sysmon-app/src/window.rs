@@ -108,6 +108,11 @@ impl eframe::App for Window {
         }
     }
 
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        // An unfinished file would stay on the drive.
+        self.0.stop_dump.stop_and_wait();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         {
             zone!("Draw the window");

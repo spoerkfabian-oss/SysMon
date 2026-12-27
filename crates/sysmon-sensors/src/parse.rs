@@ -370,6 +370,8 @@ pub struct ProcessStat {
     pub ended: bool,
     /// Whether somebody has paused it.
     pub paused: bool,
+    /// The letter for what it does, for example `R` for running.
+    pub state: char,
     /// The process that started it.
     pub parent: u32,
     /// How much it lets others go first: from -20 (not at all) to 19.
@@ -389,16 +391,66 @@ pub fn process_stat(text: &str) -> Option<ProcessStat> {
     // The first one is number 3 in the documentation.
     let fields: Vec<_> = rest.split_ascii_whitespace().collect();
     let number = |place: usize| fields.get(place - 3)?.parse::<u64>().ok();
+    let state = fields.first()?.chars().next()?;
     Some(ProcessStat {
+        state,
         name: name.to_owned(),
         kernel: number(9)? & KERNEL != 0,
-        ended: matches!(*fields.first()?, "Z" | "X"),
-        paused: *fields.first()? == "T",
+        ended: matches!(state, 'Z' | 'X'),
+        paused: state == 'T',
         nice: fields.get(19 - 3)?.parse().ok()?,
         parent: number(4)?.try_into().ok()?,
         ticks: number(14)?.checked_add(number(15)?)?,
         started: number(22)?,
     })
+}
+
+/// A part of the memory of a process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mapping {
+    /// The first address.
+    pub start: u64,
+    /// The address after the last one.
+    pub end: u64,
+    /// Whether the process may read it.
+    pub read: bool,
+    /// Whether the process may write to it.
+    pub write: bool,
+    /// Whether it is program code.
+    pub execute: bool,
+    /// Whether other processes see what is written there.
+    pub shared: bool,
+    /// The file, or a name in brackets, or nothing.
+    pub path: String,
+}
+
+/// Reads `/proc/<number>/maps`.
+pub fn maps(text: &str) -> Vec<Mapping> {
+    let mapping = |line: &str| {
+        let mut rest = line;
+        let mut word = || {
+            let (word, after) = rest.split_once(' ')?;
+            rest = after;
+            Some(word)
+        };
+        let (start, end) = word()?.split_once('-')?;
+        let rights = word()?.as_bytes();
+        // Place in the file, device and number of the file.
+        for _ in 0..3 {
+            word()?;
+        }
+        let has = |place: usize, letter| rights.get(place) == Some(&letter);
+        Some(Mapping {
+            start: u64::from_str_radix(start, 16).ok()?,
+            end: u64::from_str_radix(end, 16).ok()?,
+            read: has(0, b'r'),
+            write: has(1, b'w'),
+            execute: has(2, b'x'),
+            shared: has(3, b's'),
+            path: rest.trim_start().replace("\\012", "\n"),
+        })
+    };
+    text.lines().filter_map(mapping).collect()
 }
 
 /// Reads `/proc/<number>/statm`: pages in main memory that are not shared.
@@ -986,6 +1038,21 @@ NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.
         }
         assert_eq!(statm("715 411 381 5 0 126 0\n"), Some(30));
         assert_eq!(statm("715"), None);
+    }
+
+    #[test]
+    fn parts_of_the_memory() {
+        let text = "\
+7f10-7f20 r-xp 00001000 08:01 1234                       /usr/lib/my lib.so (deleted)
+7f20-7f30 rw-s 00000000 00:00 0 
+nonsense
+";
+        let all = maps(text);
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].start, all[0].end), (0x7f10, 0x7f20));
+        assert_eq!(all[0].path, "/usr/lib/my lib.so (deleted)");
+        assert!(all[0].read && all[0].execute && !all[0].write && !all[0].shared);
+        assert!(all[1].write && all[1].shared && all[1].path.is_empty());
     }
 
     #[test]

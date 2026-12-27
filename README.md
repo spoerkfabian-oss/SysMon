@@ -49,7 +49,8 @@ update itself.
 - Click the tab "Processes" for a list of the running programs with their share of the processor, memory,
   disk and graphics card. The apps from your menu come first, each with everything that was started from
   it. Click a title such as "CPU" to sort, or type into "Search". The arrow shows the single processes.
-- Click a program for its details at the right: graphs, open files, connections, and the buttons "Pause",
+- "Settings …", "Expert" adds threads, loaded libraries and a button that saves the memory of a program.
+- Click a program for its details at the right: graphs, package, open files, connections, and the buttons "Pause",
   "Lower priority" and "Saver mode". Tick "Tree" to see which program has started which.
 - In the tab "Processes", "At login" switches off programs that start by themselves, "Services" starts and stops
   services after a question, and "Users" shows who is logged in.

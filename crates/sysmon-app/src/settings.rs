@@ -59,7 +59,7 @@ pub(crate) const FIRST: [(Tab, &str); 3] = [
     (Tab::Processes, "Processes"),
 ];
 
-/// Everything except the small display, the icon and the system's title bar is on until it is switched off.
+/// Everything except the small display, the icon, the expert functions and the system's title bar is on until it is switched off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// All warnings together.
@@ -91,6 +91,8 @@ pub(crate) struct Settings {
     pub(crate) overlay: Option<Corner>,
     /// Whether other windows cannot cover the mini window.
     pub(crate) mini_on_top: bool,
+    /// Whether functions for experts are shown.
+    pub(crate) expert: bool,
     /// Whether there is an icon beside the clock.
     pub(crate) icon: bool,
     /// Whether Timesaver may measure SysMon.
@@ -119,6 +121,7 @@ impl Default for Settings {
             usage: true,
             overlay: None,
             mini_on_top: true,
+            expert: false,
             icon: false,
             timesaver: true,
             system_bar: false,
@@ -192,6 +195,7 @@ impl Settings {
                 .into_iter()
                 .find(|c| json["overlay"] == c.name()),
             mini_on_top: is_on(&json["mini window on top"]),
+            expert: json["expert"] == true,
             icon: json["icon"] == true,
             timesaver: is_on(&json["timesaver"]),
             system_bar: json["system title bar"] == true,
@@ -205,6 +209,7 @@ impl Settings {
             "usage": self.usage,
             "overlay": self.overlay.map(Corner::name),
             "mini window on top": self.mini_on_top,
+            "expert": self.expert,
             "icon": self.icon,
             "timesaver": self.timesaver,
             "system title bar": self.system_bar,
@@ -352,6 +357,7 @@ mod tests {
                 length: 10,
                 size: 125,
                 fahrenheit: true,
+                expert: true,
                 hidden: HiddenGraphs::default().with(&crate::state::Page::Cpu, "Fans", false),
                 first: Tab::Processes,
                 ..Settings::default()

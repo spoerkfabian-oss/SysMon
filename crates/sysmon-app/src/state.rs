@@ -12,7 +12,8 @@ use sysmon_scan::{
     Selection, Shown, Tree, candidates,
 };
 use sysmon_sensors::{
-    Connection, Details, Gpu, GpuId, Process, ProcessId, Sensor, SensorId, SensorKind, Snapshot,
+    Connection, Details, Gpu, GpuId, Insight, Process, ProcessId, Sensor, SensorId, SensorKind,
+    Snapshot,
 };
 
 use crate::apps::Apps;
@@ -22,6 +23,7 @@ use crate::drives::DriveInfo;
 use crate::handbook::Key;
 use crate::heat::has_own_limit;
 use crate::history::History;
+use crate::package::Source;
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, Uses, must_not_pause, protection};
 use crate::services::{Order, Service, ServiceId};
 use crate::settings::Settings;
@@ -125,7 +127,17 @@ pub(crate) enum Action {
     /// Changes the chosen program.
     Control(Control),
     Controlled(Result<(), String>),
-    DetailsRead(Choice, Box<Details>),
+    DetailsRead(Choice, Box<More>),
+    /// Looks whether the memory of the chosen process can be saved.
+    AskDump,
+    /// The size in bytes, or why it cannot be saved.
+    DumpChecked(Result<u64, String>),
+    /// The user said yes.
+    ConfirmDump,
+    /// Also ends one that is running.
+    CancelDump,
+    /// The file, or nothing if the user has changed their mind, or a problem.
+    DumpDone(Result<Option<PathBuf>, String>),
     ConnectionsRead(Connections),
     /// Chooses what the tab with the processes shows.
     ShowSection(Section),
@@ -243,6 +255,10 @@ pub(crate) struct ProcessList {
     pub(crate) closed: HashSet<ProcessId>,
     /// More about the chosen program.
     pub(crate) details: Option<Details>,
+    pub(crate) insight: Option<Insight>,
+    /// Which package it comes from.
+    pub(crate) source: Option<Source>,
+    pub(crate) dump: Option<Dump>,
     /// Whether they are being read.
     reading: bool,
     /// What the chosen program has used since it was chosen.
@@ -274,9 +290,36 @@ impl ProcessList {
         if self.selected != choice {
             self.selected = choice;
             self.details = None;
+            self.insight = None;
+            self.source = None;
             self.history = History::new(self.history.length());
         }
     }
+}
+
+/// What was read about the chosen program.
+#[derive(Debug, Default)]
+pub(crate) struct More {
+    pub(crate) details: Details,
+    pub(crate) insight: Option<Insight>,
+    /// Which package it comes from.
+    pub(crate) source: Option<Source>,
+}
+
+/// The memory of a process on its way into a file.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Dump {
+    pub(crate) name: String,
+    pub(crate) id: ProcessId,
+    pub(crate) step: DumpStep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DumpStep {
+    Checking,
+    /// Waits for the answer of the user. With the size in bytes.
+    Asking(u64),
+    Saving,
 }
 
 /// A program that is to be ended.
@@ -301,6 +344,7 @@ pub(crate) enum SettingsGroup {
     Warnings,
     Kept,
     Windows,
+    Expert,
     Timesaver,
 }
 
@@ -365,7 +409,12 @@ pub(crate) enum Effect {
     /// Ends processes, by force or not.
     EndProcesses(Vec<ProcessId>, bool),
     ControlProcesses(Vec<ProcessId>, Control),
-    ReadDetails(Choice, Vec<ProcessId>),
+    /// With the inside if an expert looks at it, and with what is known already.
+    ReadDetails(Choice, Vec<ProcessId>, bool, Option<Source>),
+    CheckDump(ProcessId),
+    /// Asks for a place and saves the memory of this process with this name.
+    SaveDump(ProcessId, String),
+    StopDump,
     /// The connections of these processes.
     ReadConnections(Vec<ProcessId>),
     ReadLogin,
@@ -892,11 +941,63 @@ impl State {
             Action::DetailsRead(choice, details) => {
                 self.processes.reading = false;
                 if self.processes.selected.as_ref() == Some(&choice) {
-                    self.processes.details = Some(*details);
+                    let list = &mut self.processes;
+                    list.details = Some(details.details);
+                    list.source = details.source;
+                    let before = list.insight.take();
+                    list.insight = details.insight;
+                    if let (Some(insight), Some(before)) = (&mut list.insight, &before) {
+                        insight.compare(before);
+                    }
                 } else {
                     // Meanwhile something else was chosen.
                     return self.read_details();
                 }
+            }
+            Action::AskDump => {
+                let chosen = self.chosen();
+                let &[process] = chosen.as_slice() else {
+                    return None;
+                };
+                let (id, name) = (process.id, process.name.clone());
+                if !self.settings.expert || self.processes.dump.is_some() {
+                    return None;
+                }
+                self.processes.message = None;
+                let step = DumpStep::Checking;
+                self.processes.dump = Some(Dump { name, id, step });
+                return Some(Effect::CheckDump(id));
+            }
+            Action::DumpChecked(size) => {
+                let dump = self.processes.dump.as_mut()?;
+                match size {
+                    Ok(size) => dump.step = DumpStep::Asking(size),
+                    Err(problem) => {
+                        self.processes.dump = None;
+                        self.processes.message = Some(Err(problem));
+                    }
+                }
+            }
+            Action::ConfirmDump => {
+                let dump = self.processes.dump.as_mut()?;
+                if !matches!(dump.step, DumpStep::Asking(_)) {
+                    return None;
+                }
+                dump.step = DumpStep::Saving;
+                return Some(Effect::SaveDump(dump.id, dump.name.clone()));
+            }
+            Action::CancelDump => match self.processes.dump.as_ref()?.step {
+                DumpStep::Saving => return Some(Effect::StopDump),
+                DumpStep::Asking(_) => self.processes.dump = None,
+                DumpStep::Checking => {}
+            },
+            Action::DumpDone(result) => {
+                self.processes.dump = None;
+                self.processes.message = match result {
+                    Ok(Some(path)) => Some(Ok(format!("Saved as {}", path.display()))),
+                    Ok(None) => None,
+                    Err(problem) => Some(Err(problem)),
+                };
             }
             Action::AskEnd => self.ask_end(),
             Action::ConfirmEnd => {
@@ -1294,7 +1395,9 @@ impl State {
             .clone()
             .filter(|_| !ids.is_empty())?;
         self.processes.reading = true;
-        Some(Effect::ReadDetails(choice, ids))
+        let source = self.processes.source.clone();
+        let expert = self.settings.expert;
+        Some(Effect::ReadDetails(choice, ids, expert, source))
     }
 
     fn ask_end(&mut self) {

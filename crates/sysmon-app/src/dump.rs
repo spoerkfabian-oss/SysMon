@@ -1,0 +1,407 @@
+//! Saves the memory of a process in a file (a "core file") that debuggers like `gdb` can read.
+//!
+//! Only reads the process. The file is for the user alone, because it can contain passwords.
+
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use sysmon_sensors::ProcessId;
+use sysmon_sensors::parse::{Mapping, maps};
+
+/// So much is read at once.
+const PIECE: u64 = 1 << 20;
+/// A core file cannot have more parts than this.
+const MOST_PARTS: usize = 65_000;
+/// So much must stay free on the drive.
+const RESERVE: u64 = 500 << 20;
+
+/// Lets a running dump end early.
+#[derive(Default)]
+pub(crate) struct Stop {
+    stopped: AtomicBool,
+    running: Mutex<()>,
+}
+
+impl Stop {
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
+    /// The same, and waits until the unfinished file is gone.
+    pub(crate) fn stop_and_wait(&self) {
+        self.stop();
+        drop(self.running.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn check(&self) -> io::Result<()> {
+        match self.stopped.load(Ordering::Relaxed) {
+            true => Err(io::ErrorKind::Interrupted.into()),
+            false => Ok(()),
+        }
+    }
+}
+
+/// A piece of the memory that is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    start: u64,
+    end: u64,
+    /// As a core file has it: 1 execute, 2 write, 4 read.
+    rights: u32,
+}
+
+/// The open memory of a process.
+struct Memory {
+    file: File,
+    parts: Vec<Part>,
+    /// Bytes that are really in use.
+    used: u64,
+}
+
+impl Memory {
+    fn open(id: ProcessId, stop: &Stop) -> io::Result<Self> {
+        let folder = Path::new("/proc").join(id.pid.to_string());
+        // From here on this file belongs to the process, also if its number is given to another one.
+        let file = File::open(folder.join("mem"))?;
+        let pages = File::open(folder.join("pagemap"))?;
+        let text = std::fs::read(folder.join("maps"))?;
+        if ProcessId::current(id.pid) != Some(id) {
+            return Err(io::Error::other("it has ended"));
+        }
+        let size = rustix::param::page_size() as u64;
+        let mut runs = Vec::new();
+        for mapping in maps(&String::from_utf8_lossy(&text)) {
+            if is_wanted(&mapping) {
+                used_pages(&pages, &mapping, size, stop, &mut runs)?;
+            }
+        }
+        let used = runs.iter().map(|part| part.end - part.start).sum();
+        Ok(Self {
+            file,
+            parts: join(runs),
+            used,
+        })
+    }
+}
+
+/// Leaves out what is in files anyway, and devices, where reading could do something.
+fn is_wanted(mapping: &Mapping) -> bool {
+    let path = mapping.path.as_str();
+    let shared = ["/dev/shm/", "/memfd:", "/SYSV", "/dev/zero"];
+    if !mapping.read || path.starts_with("[v") || path.starts_with("anon_inode:") {
+        false
+    } else if shared.iter().any(|start| path.starts_with(start)) {
+        true
+    } else if path.starts_with("/dev/") || path.starts_with("socket:") {
+        false
+    } else {
+        !path.starts_with('/') || mapping.write && !mapping.shared
+    }
+}
+
+/// Finds the pages that are in the memory or in the swap space. Programs reserve much more.
+fn used_pages(
+    pages: &File,
+    mapping: &Mapping,
+    size: u64,
+    stop: &Stop,
+    runs: &mut Vec<Part>,
+) -> io::Result<()> {
+    /// In the memory, or in the swap space.
+    const USED: u64 = 0b11 << 62;
+    let rights =
+        u32::from(mapping.execute) | u32::from(mapping.write) << 1 | u32::from(mapping.read) << 2;
+    let mut last: Option<Part> = None;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut page = mapping.start / size;
+    let end = mapping.end / size;
+    while page < end {
+        stop.check()?;
+        let wanted = buffer.len().min(((end - page) * 8) as usize);
+        let read = pages.read_at(&mut buffer[..wanted], page * 8)?;
+        let entries = buffer[..read].as_chunks::<8>().0;
+        if entries.is_empty() {
+            break;
+        }
+        for entry in entries {
+            let start = page * size;
+            page += 1;
+            if u64::from_ne_bytes(*entry) & USED == 0 {
+                continue;
+            }
+            match &mut last {
+                Some(part) if part.end == start => part.end += size,
+                _ => runs.extend(last.replace(Part {
+                    start,
+                    end: start + size,
+                    rights,
+                })),
+            }
+        }
+    }
+    runs.extend(last);
+    Ok(())
+}
+
+/// Joins pieces that lie close together until there are few enough. The gaps are saved as zeros,
+/// which take no space on the drive.
+fn join(runs: Vec<Part>) -> Vec<Part> {
+    let mut gap = PIECE;
+    loop {
+        let mut parts: Vec<Part> = Vec::new();
+        for run in &runs {
+            match parts.last_mut() {
+                Some(last) if run.start - last.end <= gap && last.rights == run.rights => {
+                    last.end = run.end;
+                }
+                _ => parts.push(*run),
+            }
+        }
+        // With the biggest gap only different rights are left, and Linux has a limit for these.
+        if parts.len() <= MOST_PARTS || gap > 1 << 46 {
+            return parts;
+        }
+        gap *= 4;
+    }
+}
+
+/// How many bytes a dump would have, or why there cannot be one.
+pub(crate) fn size(id: ProcessId) -> Result<u64, String> {
+    let memory = Memory::open(id, &Stop::default());
+    memory.map(|memory| memory.used).map_err(|e| explain(&e))
+}
+
+fn explain(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => {
+            "On this computer, Linux lets only an administrator save the memory of a program."
+                .into()
+        }
+        io::ErrorKind::NotFound => "The program has ended.".into(),
+        _ => format!("The memory could not be saved ({error})."),
+    }
+}
+
+/// Asks for a place and saves the memory there. The answer is `None` if the user has changed their
+/// mind.
+pub(crate) fn save(id: ProcessId, name: &str, stop: &Stop) -> Result<Option<PathBuf>, String> {
+    stop.stopped.store(false, Ordering::Relaxed);
+    let dialog = rfd::FileDialog::new()
+        .set_title("Save the memory")
+        .set_file_name(format!("{} {}.core", name.replace('/', "_"), id.pid));
+    let Some(path) = dialog.save_file() else {
+        return Ok(None);
+    };
+    match write(id, &path, stop) {
+        Ok(()) => Ok(Some(path)),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(None),
+        Err(error) => Err(explain(&error)),
+    }
+}
+
+pub(crate) fn write(id: ProcessId, path: &Path, stop: &Stop) -> io::Result<()> {
+    let _running = stop.running.lock().unwrap_or_else(PoisonError::into_inner);
+    stop.check()?;
+    let memory = Memory::open(id, stop)?;
+    let folder = path.parent().unwrap_or(Path::new("/"));
+    let space = rustix::fs::statvfs(folder)?;
+    if space.f_bavail * space.f_frsize < memory.used + RESERVE {
+        return Err(io::Error::other("there is not enough space on the drive"));
+    }
+    // Only the user may read it. If anything goes wrong, it disappears.
+    let mut new = tempfile::NamedTempFile::new_in(folder)?;
+    copy(&memory, new.as_file_mut(), stop)?;
+    new.persist(path)?;
+    Ok(())
+}
+
+fn copy(memory: &Memory, output: &mut File, stop: &Stop) -> io::Result<()> {
+    let parts = u16::try_from(memory.parts.len());
+    let parts = parts.map_err(|_| io::Error::other("it is in too many pieces"))?;
+    let page = rustix::param::page_size() as u64;
+    let first = (HEAD + PART * u64::from(parts)).next_multiple_of(page);
+    let mut head = head(parts).to_vec();
+    let mut place = first;
+    for part in &memory.parts {
+        head.extend(part_head(part, place, page));
+        place += part.end - part.start;
+    }
+    output.write_all(&head)?;
+    let whole = place;
+    let mut place = first;
+    let mut buffer = vec![0; PIECE as usize];
+    let mut any = memory.parts.is_empty();
+    for part in &memory.parts {
+        let mut from = part.start;
+        while from < part.end {
+            stop.check()?;
+            let length = (part.end - from).min(PIECE);
+            let piece = &mut buffer[..length as usize];
+            any |= read(&memory.file, from, piece, page as usize);
+            // Zeros are left out, so that they take no space.
+            for (bytes, number) in piece.chunks(page as usize).zip(0u64..) {
+                if bytes.iter().any(|byte| *byte != 0) {
+                    output.seek(SeekFrom::Start(place + number * page))?;
+                    output.write_all(bytes)?;
+                }
+            }
+            from += length;
+            place += length;
+        }
+    }
+    if !any {
+        return Err(io::Error::other("it has ended"));
+    }
+    output.set_len(whole)
+}
+
+/// Reads this part of the memory. What the program has given back meanwhile becomes zeros. Returns
+/// whether anything could be read.
+fn read(memory: &File, from: u64, piece: &mut [u8], page: usize) -> bool {
+    if memory.read_exact_at(piece, from).is_ok() {
+        return true;
+    }
+    let mut any = false;
+    for (bytes, number) in piece.chunks_mut(page).zip(0u64..) {
+        match memory.read_exact_at(bytes, from + number * page as u64) {
+            Ok(()) => any = true,
+            Err(_) => bytes.fill(0),
+        }
+    }
+    any
+}
+
+/// Sizes of the head of an ELF file and of the description of a part.
+const HEAD: u64 = 64;
+const PART: u64 = 56;
+
+/// The start of an ELF file of the kind "core".
+fn head(parts: u16) -> [u8; HEAD as usize] {
+    let machine: u16 = if cfg!(target_arch = "aarch64") {
+        183
+    } else {
+        62
+    };
+    let order = if cfg!(target_endian = "little") { 1 } else { 2 };
+    let mut head = [0; HEAD as usize];
+    head[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, order, 1]);
+    head[16..18].copy_from_slice(&4u16.to_ne_bytes());
+    head[18..20].copy_from_slice(&machine.to_ne_bytes());
+    head[20..24].copy_from_slice(&1u32.to_ne_bytes());
+    head[32..40].copy_from_slice(&HEAD.to_ne_bytes());
+    head[52..54].copy_from_slice(&(HEAD as u16).to_ne_bytes());
+    head[54..56].copy_from_slice(&(PART as u16).to_ne_bytes());
+    head[56..58].copy_from_slice(&parts.to_ne_bytes());
+    head
+}
+
+fn part_head(part: &Part, place: u64, page: u64) -> [u8; PART as usize] {
+    let length = part.end - part.start;
+    let mut head = [0; PART as usize];
+    head[..4].copy_from_slice(&1u32.to_ne_bytes());
+    head[4..8].copy_from_slice(&part.rights.to_ne_bytes());
+    for (number, value) in [place, part.start, 0, length, length, page]
+        .into_iter()
+        .enumerate()
+    {
+        let start = 8 + number * 8;
+        head[start..start + 8].copy_from_slice(&value.to_ne_bytes());
+    }
+    head
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn part(start: u64, end: u64, rights: u32) -> Part {
+        Part { start, end, rights }
+    }
+
+    #[test]
+    fn the_memory_of_this_test_is_saved() {
+        let id = ProcessId::current(std::process::id()).unwrap();
+        let secret: Vec<u8> = (0..20_000u32).map(|n| (n * 7919 % 251) as u8).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.core");
+        write(id, &path, &Stop::default()).unwrap();
+        let mode = path.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let file = File::open(&path).unwrap();
+        let mut head = [0; HEAD as usize];
+        file.read_exact_at(&mut head, 0).unwrap();
+        assert_eq!(&head[..4], b"\x7fELF");
+        let count = u16::from_ne_bytes([head[56], head[57]]);
+        // Where the file says that this address is.
+        let address = secret.as_ptr() as u64;
+        let place = (0..u64::from(count)).find_map(|number| {
+            let mut part = [0; PART as usize];
+            file.read_exact_at(&mut part, HEAD + number * PART).unwrap();
+            let value = |at: usize| u64::from_ne_bytes(part[at..at + 8].try_into().unwrap());
+            let (place, start, length) = (value(8), value(16), value(32));
+            let inside = (start..start + length).contains(&address);
+            inside.then(|| place + address - start)
+        });
+        let mut found = vec![0; secret.len()];
+        file.read_exact_at(&mut found, place.unwrap()).unwrap();
+        assert_eq!(found, secret);
+        assert!(size(id).unwrap() > 0);
+    }
+
+    #[test]
+    fn a_stopped_dump_leaves_nothing_behind() {
+        let id = ProcessId::current(std::process::id()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let stop = Stop::default();
+        stop.stop();
+        let error = write(id, &dir.path().join("a.core"), &stop).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        let other = ProcessId::current(1).unwrap().with_pid(id.pid);
+        assert!(size(other).is_err(), "another process with this number");
+    }
+
+    #[test]
+    fn only_memory_that_is_in_no_file() {
+        let wanted = |line: &str| is_wanted(&maps(line)[0]);
+        for line in [
+            "1000-2000 rw-p 00000000 00:00 0 ",
+            "1000-2000 rw-p 00000000 00:00 0 [heap]",
+            "1000-2000 rw-p 00000000 08:01 5 /usr/lib/a.so",
+            "1000-2000 rw-s 00000000 00:01 5 /memfd:x (deleted)",
+        ] {
+            assert!(wanted(line), "{line}");
+        }
+        for line in [
+            "1000-2000 ---p 00000000 00:00 0 ",
+            "1000-2000 r--p 00000000 00:00 0 [vvar]",
+            "1000-2000 r-xp 00000000 08:01 5 /usr/lib/a.so",
+            "1000-2000 rw-s 00000000 08:01 5 /home/a/film",
+            "1000-2000 rw-s 00000000 00:05 5 /dev/dri/card0",
+        ] {
+            assert!(!wanted(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn close_pieces_are_joined() {
+        let far = 10 * PIECE;
+        let runs = vec![
+            part(0, 10, 6),
+            part(20, 30, 6),
+            part(40, 50, 4),
+            part(far, far + 1, 4),
+        ];
+        let joined = [part(0, 30, 6), part(40, 50, 4), part(far, far + 1, 4)];
+        assert_eq!(join(runs), joined);
+        let many = (0..100_000).map(|n| part(n * 2 * PIECE, n * 2 * PIECE + 1, 6));
+        assert!(join(many.collect()).len() <= MOST_PARTS);
+    }
+}

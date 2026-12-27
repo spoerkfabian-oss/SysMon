@@ -80,7 +80,7 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
             };
             let chosen = state.chosen();
             panel.resizable(true).show(ui, |ui| {
-                program::show(list, snapshot, &chosen, ui, actions);
+                program::show(state, snapshot, &chosen, ui, actions);
             });
         }
         page(list, snapshot, &mut cache.app_icons, ui, actions);

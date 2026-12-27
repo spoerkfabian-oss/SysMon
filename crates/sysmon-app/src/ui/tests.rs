@@ -6,8 +6,8 @@ use std::time::Duration;
 use egui::{Color32, Event, Key, vec2};
 use sysmon_scan::{Drive, Found, Hint, Kind, Reason, Tree};
 use sysmon_sensors::{
-    Battery, Connection, Core, Cpu, Details, Gpu, GpuId, GpuMaker, GpuShare, Memory, Process,
-    ProcessId, Reader, Roots, Snapshot,
+    Battery, Connection, Core, Cpu, Details, Gpu, GpuId, GpuMaker, GpuShare, Insight, Library,
+    Memory, Process, ProcessId, Reader, Roots, Snapshot,
 };
 use tempfile::TempDir;
 
@@ -17,11 +17,12 @@ use crate::autostart::Folders;
 use crate::control::Control;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
-use crate::processes::{Choice, Ended};
+use crate::package::Source;
+use crate::processes::{Choice, Ended, ProgramKey};
 use crate::services::{Condition, Order, Service};
 use crate::settings::{Corner, Settings};
 use crate::state::{
-    Action, Asked, Connections, Effect, Listing, Page, Recording, Search, SettingsGroup, Tab,
+    Action, Asked, Connections, Effect, Listing, More, Page, Recording, Search, SettingsGroup, Tab,
     Update,
 };
 use crate::system::Section;
@@ -879,11 +880,18 @@ fn graph_picture() {
     click(&mut program, "Processes");
     click(&mut program, "Expand: Web Browser");
     crate::cli::save(&program.screenshot(), &folder.join("apps.png")).unwrap();
+    program.app.state.settings.expert = true;
     let own = ProcessId::current(std::process::id()).unwrap();
-    let details = Box::new(Details {
-        cores: (0..16).collect(),
-        ..Details::read(&[own])
-    });
+    let details = || {
+        Box::new(More {
+            details: Details {
+                cores: (0..16).collect(),
+                ..Details::read(&[own])
+            },
+            insight: Some(Insight::read(&[own])),
+            source: None,
+        })
+    };
     for (tree, size, file) in [
         (false, vec2(1280.0, 800.0), "program.png"),
         (true, vec2(1280.0, 800.0), "tree.png"),
@@ -912,9 +920,7 @@ fn graph_picture() {
         }
         program.app.finish_jobs();
         let choice = program.app.state.processes.selected.clone().unwrap();
-        program
-            .app
-            .act(Action::DetailsRead(choice, details.clone()));
+        program.app.act(Action::DetailsRead(choice, details()));
         program.wait();
         crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
     }
@@ -2253,6 +2259,141 @@ fn the_last_copy_is_not_trashed_as_a_duplicate() {
 }
 
 #[test]
+fn experts_see_more_of_a_program_and_can_save_its_memory() {
+    let mut program = list_with_apps();
+    let ids: Vec<_> = {
+        let snapshot = program.app.state.snapshot.as_ref().unwrap();
+        snapshot
+            .processes
+            .iter()
+            .map(|process| process.id)
+            .collect()
+    };
+    let own = ProcessId::current(std::process::id()).unwrap();
+    let more = || {
+        let mut insight = Insight::read(&[own]);
+        insight.threads.truncate(1);
+        insight.threads[0].state = 'S';
+        insight.threads[0].waits_in = Some("futex_wait_queue".into());
+        insight.libraries = [Library {
+            path: "/usr/lib/old.so".into(),
+            replaced: true,
+        }]
+        .into();
+        Box::new(More {
+            details: Details::default(),
+            insight: Some(insight),
+            source: Some(Source {
+                program: "/usr/bin/web".into(),
+                text: Some("web 1.0".into()),
+            }),
+        })
+    };
+    let read = |program: &mut Headless, choice: Choice| {
+        program.app.act(Action::SelectProcess(choice.clone()));
+        program.app.finish_jobs();
+        program.app.act(Action::DetailsRead(choice, more()));
+        program.wait();
+    };
+    read(&mut program, Choice::One(ids[0]));
+    assert!(shows(&program, "web 1.0"));
+    assert!(!shows(&program, "another thread") && !shows(&program, "Threads"));
+    assert!(program.button("Save the memory …").is_none());
+
+    program.app.state.settings.expert = true;
+    program.wait();
+    assert!(shows(
+        &program,
+        "waits for another thread (futex_wait_queue)"
+    ));
+    assert!(shows(&program, "Some libraries were updated"));
+    let libraries = program.text("Loaded libraries (1)").unwrap();
+    program.click(libraries);
+    assert!(shows(&program, "/usr/lib/old.so  (old version)"));
+
+    // Nothing is saved before a yes.
+    program.app.save_dump = |_, name, _| {
+        assert_eq!(name, "web");
+        Ok(Some("/home/a/web.core".into()))
+    };
+    let effect = program.app.state.apply(Action::AskDump);
+    assert_eq!(effect, Some(Effect::CheckDump(ids[0])));
+    program.app.act(Action::ConfirmDump);
+    program.app.act(Action::DumpChecked(Ok(3 << 30)));
+    program.wait();
+    assert!(shows(&program, "about 3.0 GB") && shows(&program, "passwords"));
+    program.key(Key::Enter);
+    program.app.finish_jobs();
+    assert!(program.app.state.processes.dump.is_none());
+    assert!(program.app.state.processes.message.is_none());
+
+    program.app.state.apply(Action::AskDump);
+    program.app.act(Action::DumpChecked(Ok(1)));
+    program.wait();
+    click(&mut program, "Choose where to save it …");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "Saved as /home/a/web.core"));
+
+    let state = &mut program.app.state;
+    state.apply(Action::AskDump);
+    state.apply(Action::DumpChecked(Ok(1)));
+    let save = Effect::SaveDump(ids[0], "web".into());
+    assert_eq!(state.apply(Action::ConfirmDump), Some(save));
+    assert_eq!(state.apply(Action::CancelDump), Some(Effect::StopDump));
+    state.apply(Action::DumpDone(Ok(None)));
+    assert!(state.processes.dump.is_none());
+
+    program.app.state.apply(Action::AskDump);
+    program
+        .app
+        .act(Action::DumpChecked(Err("only an administrator".into())));
+    program.wait();
+    assert!(shows(&program, "only an administrator"));
+    // A program of several processes has more than one memory.
+    program.app.state.processes.dump = None;
+    program
+        .app
+        .act(Action::SelectProcess(Choice::Program(ProgramKey::App(
+            "org.Web".into(),
+        ))));
+    assert_eq!(program.app.state.apply(Action::AskDump), None);
+}
+
+/// Looks at a real program: `EXPERT=<process number> GRAPHS=<folder>`.
+#[test]
+#[ignore = "for looking at pictures and at a dump of a real program"]
+fn expert_pictures() {
+    let folder = std::path::PathBuf::from(std::env::var_os("GRAPHS").unwrap());
+    let pid = std::env::var("EXPERT").unwrap().parse().unwrap();
+    let id = ProcessId::current(pid).unwrap();
+    let mut program = list_with_apps();
+    program.size = vec2(1280.0, 1000.0);
+    program.app.state.settings.expert = true;
+    let process = &mut program.app.state.snapshot.as_mut().unwrap().processes[0];
+    process.id = id;
+    program.app.act(Action::SelectProcess(Choice::One(id)));
+    program.app.finish_jobs();
+    program.wait();
+    for name in ["Loaded libraries (", "Threads ("] {
+        let texts = program.texts();
+        let title = texts
+            .iter()
+            .find(|text| text.starts_with(name))
+            .unwrap()
+            .to_string();
+        let place = program.text(&title).unwrap();
+        program.click(place);
+    }
+    crate::cli::save(&program.screenshot(), &folder.join("e-inside.png")).unwrap();
+    program.app.act(Action::AskDump);
+    program.app.finish_jobs();
+    program.wait();
+    crate::cli::save(&program.screenshot(), &folder.join("e-dump.png")).unwrap();
+    crate::dump::write(id, &folder.join("e.core"), &crate::dump::Stop::default()).unwrap();
+}
+
+#[test]
 fn a_program_is_changed_with_the_buttons_beside_the_list() {
     let mut program = list_with_apps();
     assert!(!shows(&program, "Running for") && program.button("Pause").is_none());
@@ -2279,7 +2420,10 @@ fn a_program_is_changed_with_the_buttons_beside_the_list() {
     let choice = program.app.state.processes.selected.clone().unwrap();
     program.app.act(Action::DetailsRead(
         choice.clone(),
-        Box::new(details.clone()),
+        Box::new(More {
+            details: details.clone(),
+            ..More::default()
+        }),
     ));
     program.wait();
     assert!(shows(&program, "/usr/bin/web --new") && shows(&program, "CPU  57.0%"));
@@ -2739,6 +2883,7 @@ fn settings_pictures() {
             (SettingsGroup::Warnings, "warnings"),
             (SettingsGroup::Kept, "kept"),
             (SettingsGroup::Windows, "windows"),
+            (SettingsGroup::Expert, "expert"),
         ] {
             settings_group(&mut program, group);
             program.app.act(Action::ShortcutRead(Ok(false)));

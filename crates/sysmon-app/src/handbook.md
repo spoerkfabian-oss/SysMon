@@ -149,7 +149,7 @@ A process is a running program. The apps from your menu come first, each with ev
 - Tick **Tree** to see which program has started which. A closed line stands for everything below it, also when you end or pause it.
 
 ## More about a program
-Click a program. Beside the list you see graphs only for it, how long it has been running, its open files and its connections. This also helps when a file is said to be in use.
+Click a program. Beside the list you see graphs only for it, how long it has been running, its open files, its connections, and which package it comes from. This also helps when a file is said to be in use.
 
 - **Pause** lets it stand still until you click **Continue**. Nothing is lost.
 - **Lower priority** lets other programs go first when the processor is busy. How much this helps depends on your Linux; the saver mode always works. Linux asks for your password when you undo this.
@@ -157,6 +157,13 @@ Click a program. Beside the list you see graphs only for it, how long it has bee
 - **Cores** lets you choose each core yourself.
 
 All of this lasts until the program ends.
+
+## For experts
+**Settings …**, **Expert** switches this on.
+
+- **Right now** and **Threads** say what the program does or waits for. The name in brackets is the place inside Linux.
+- **Loaded libraries** are files with program code that it uses. “Old version” means that an update has replaced the file, and the program uses the new one after you close and open it.
+- **Save the memory …** writes everything the program has in its memory into a file, for a debugger. It can be big and contain passwords, so give it to nobody whom you do not trust. Zorin OS and Ubuntu usually allow this only for administrators; SysMon then says so.
 
 ## Ending a program
 1. Click the program, then **End program …**

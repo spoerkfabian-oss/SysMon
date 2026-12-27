@@ -27,6 +27,11 @@
   everybody, expert functions behind a switch; services may also be started and stopped (with the password that Linux
   asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
+- 2026-12-27: The memory dump is written by SysMon itself (a plain core file without registers), so nothing has to be
+  installed. Only memory in use that is in no file, zeros take no space, readable only for the user. Ubuntu and Zorin
+  (`kernel.yama.ptrace_scope` = 1) refuse it without administrator rights; SysMon says so. Asking for the password
+  there would need a change of hard rule 3, which only the owner can decide.
+- 2026-12-27: The package of a program is shown to everybody, not only to experts. It is asked once per program.
 - 2026-12-27: Windows save only the settings that were changed in them, merged into the file. So a window with an old
   copy never switches something on again that was switched off elsewhere.
 - 2026-12-27: Mini window as a process of its own and as an X11 program (as the small display): only so can it stay
@@ -195,6 +200,7 @@
   with the new values takes 11 ms per second, still only while the list is open.
 - 2026-12-27, phases 10 to 13: handbook, control of programs, start and services, more values, last days.
 - 2026-12-27, phase 14: finer settings, choice of graphs, holding the values.
+- 2026-12-27, phase 16: expert functions. `gdb` could read a dump of a real program.
 - 2026-12-27, phase 15: mini window, icon beside the clock, keys. Checked with openbox, the Xfce panel and the real
   `gsettings`; not yet on a real Zorin desktop.
 

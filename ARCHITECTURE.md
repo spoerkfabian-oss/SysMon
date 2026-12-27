@@ -28,6 +28,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `clients` | What the user's programs use of the graphics cards, from `/proc/<pid>/fdinfo`. Only a window needs it |
 | `power` | Decides once per sample and device whether it may be asked, so that laptop cards can sleep |
 | `details` | Command, folder, open files and connections of a few processes, and the addresses of this computer, only while somebody looks at them |
+| `insight` | Threads and loaded libraries of a few processes, only for experts |
 | `process` | Running programs, read only while somebody looks at them. `ProcessId` is number and start time |
 | `nvidia` | `NvidiaWatcher`: runs `nvidia-smi` on its own thread with a timeout |
 | `snapshot` | The data types |
@@ -57,6 +58,8 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `files` | Shows files in the file manager |
 | `graphs` | Which graphs of the hardware pages the user has hidden |
 | `history` | The last minutes for the graphs, as long as the settings say. A missing value breaks the line |
+| `package` | Which package a program comes from (`dpkg-query`, Flatpak, Snap) |
+| `dump` | Saves the memory of a process as a core file; only reads the process |
 | `mini` | The mini window (`--mini`), a process of its own; draws with the same `App` as the big window |
 | `tray` | The icon beside the clock, in the background process (crate `ksni`, the only user of D-Bus as a service) |
 | `shortcut` | Ctrl+Shift+Esc in the keyboard settings of GNOME, with `gsettings` |

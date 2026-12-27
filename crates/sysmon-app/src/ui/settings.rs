@@ -9,12 +9,13 @@ use crate::settings::{
 use crate::state::{Action, SettingsGroup, SettingsWindow, State};
 use crate::{archive, format};
 
-const GROUPS: [(SettingsGroup, &str); 6] = [
+const GROUPS: [(SettingsGroup, &str); 7] = [
     (SettingsGroup::Look, "Look"),
     (SettingsGroup::Measuring, "Measuring"),
     (SettingsGroup::Warnings, "Warnings"),
     (SettingsGroup::Kept, "Last days"),
     (SettingsGroup::Windows, "Windows and keys"),
+    (SettingsGroup::Expert, "Expert"),
     (SettingsGroup::Timesaver, "Timesaver"),
 ];
 
@@ -184,6 +185,14 @@ fn show(window: &SettingsWindow, settings: &mut Settings, ui: &mut Ui, actions: 
             }
         }
         SettingsGroup::Windows => windows(window, settings, ui, actions),
+        SettingsGroup::Expert => {
+            ui.checkbox(&mut settings.expert, "Show functions for experts");
+            ui.weak(
+                "The tab “Processes” then shows more about a program that you click: its threads \
+                 and what they wait for, the libraries that it has loaded, and a button that saves \
+                 its memory for finding errors.",
+            );
+        }
         SettingsGroup::Timesaver => {
             ui.checkbox(&mut settings.timesaver, "Let Timesaver measure SysMon");
             ui.weak(
