@@ -6,6 +6,7 @@ use egui::{
     TextEdit, Ui, pos2, vec2,
 };
 
+use super::keys;
 use super::look::{self, ACCENT, HOT, WARM};
 use crate::handbook::{Block, Chapter, Picture, chapters};
 use crate::state::{Action, State};
@@ -27,7 +28,9 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     let list = list.show_separator_line(false).frame(look::area());
     list.show(ui, |ui| {
         let mut text = search.clone();
-        let field = TextEdit::singleline(&mut text).hint_text("Search the handbook");
+        let field = TextEdit::singleline(&mut text)
+            .id(keys::search_field())
+            .hint_text("Search the handbook");
         if ui.add(field.desired_width(f32::INFINITY)).changed() {
             actions.push(Action::SearchHandbook(text));
         }

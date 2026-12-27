@@ -14,7 +14,7 @@ const GROUPS: [(SettingsGroup, &str); 6] = [
     (SettingsGroup::Measuring, "Measuring"),
     (SettingsGroup::Warnings, "Warnings"),
     (SettingsGroup::Kept, "Last days"),
-    (SettingsGroup::Display, "Small display"),
+    (SettingsGroup::Windows, "Windows and keys"),
     (SettingsGroup::Timesaver, "Timesaver"),
 ];
 
@@ -34,7 +34,7 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal_top(|ui| {
             ui.set_height(height);
             ui.vertical(|ui| {
-                ui.set_width(120.0);
+                ui.set_width(140.0);
                 let list = ui.layout().with_cross_justify(true);
                 ui.with_layout(list, |ui| {
                     for (group, name) in GROUPS {
@@ -183,16 +183,7 @@ fn show(window: &SettingsWindow, settings: &mut Settings, ui: &mut Ui, actions: 
                 actions.push(Action::AskDeleteHistory);
             }
         }
-        SettingsGroup::Display => {
-            ui.label("Small display over other windows and games:");
-            let corners = Corner::ALL.map(|corner| (Some(corner), corner.name().to_owned()));
-            let choices = [(None, "Off".to_owned())].into_iter().chain(corners);
-            choice(ui, &mut settings.overlay, choices);
-            ui.weak(
-                "Shows load and temperature. It takes no clicks and stays when SysMon is closed. \
-                 A few games in full screen cover it; then choose “borderless window” in the game.",
-            );
-        }
+        SettingsGroup::Windows => windows(window, settings, ui, actions),
         SettingsGroup::Timesaver => {
             ui.checkbox(&mut settings.timesaver, "Let Timesaver measure SysMon");
             ui.weak(
@@ -201,6 +192,52 @@ fn show(window: &SettingsWindow, settings: &mut Settings, ui: &mut Ui, actions: 
             );
         }
     }
+}
+
+fn windows(
+    window: &SettingsWindow,
+    settings: &mut Settings,
+    ui: &mut Ui,
+    actions: &mut Vec<Action>,
+) {
+    const GAP: f32 = 10.0;
+    if ui.button("Open the mini window").clicked() {
+        actions.push(Action::OpenMini);
+    }
+    ui.weak("All loads in a small window that stays on top of the others.");
+    ui.add_space(GAP);
+    ui.checkbox(&mut settings.icon, "Icon beside the clock");
+    ui.weak(
+        "Shows the most important values and opens SysMon. For this, a small part of SysMon runs \
+         without a window.",
+    );
+    ui.add_space(GAP);
+    let mut keys = matches!(window.shortcut, Some(Ok(true)));
+    let known = matches!(window.shortcut, Some(Ok(_)));
+    let tick = egui::Checkbox::new(&mut keys, "Ctrl+Shift+Esc opens SysMon");
+    if ui.add_enabled(known, tick).changed() {
+        actions.push(Action::SwitchShortcut(keys));
+    }
+    match &window.shortcut {
+        Some(Err(problem)) => ui.colored_label(ui.visuals().warn_fg_color, problem),
+        _ => {
+            ui.weak("Adds these keys to the keyboard settings of your desktop, or takes them out.")
+        }
+    };
+    ui.add_space(GAP);
+    ui.label("Small display over other windows and games:");
+    let corners = Corner::ALL.map(|corner| (Some(corner), corner.name().to_owned()));
+    let choices = [(None, "Off".to_owned())].into_iter().chain(corners);
+    choice(ui, &mut settings.overlay, choices);
+    ui.weak(
+        "Shows load and temperature. It takes no clicks and stays when SysMon is closed. \
+         A few games in full screen cover it; then choose “borderless window” in the game.",
+    );
+    ui.add_space(GAP);
+    ui.weak(
+        "Keys in SysMon: Ctrl+Tab for the next tab, Ctrl+F to search, Delete to end the chosen \
+         program or to move the chosen file to the trash (it asks first).",
+    );
 }
 
 fn warnings(settings: &mut Settings, ui: &mut Ui, actions: &mut Vec<Action>) {

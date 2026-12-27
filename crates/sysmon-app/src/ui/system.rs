@@ -9,7 +9,7 @@ use egui::{
 use sysmon_sensors::Snapshot;
 
 use super::hardware::speed;
-use super::{look, recording};
+use super::{keys, look, recording};
 use crate::autostart::Entry;
 use crate::format;
 use crate::services::{Condition, Order, Scope, Service};
@@ -216,6 +216,7 @@ fn services(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
     };
     let mut search = system.search.clone();
     let field = TextEdit::singleline(&mut search)
+        .id(keys::search_field())
         .hint_text("Search")
         .desired_width(200.0);
     if ui.add(field).changed() {

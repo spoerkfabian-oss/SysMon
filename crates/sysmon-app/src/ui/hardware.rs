@@ -47,7 +47,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         .frame(look::area())
         .show(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().item_spacing.y = GAP;
                 for entry in &entries {
                     if entry.show(state, snapshot.time, entry.page == *page, ui) {
                         actions.push(Action::SelectPage(entry.page.clone()));
@@ -74,8 +74,22 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     });
 }
 
+/// Height of a part in the list.
+pub(super) const ENTRY: f32 = 62.0;
+/// Space between two of them.
+pub(super) const GAP: f32 = 2.0;
+
+/// The parts that are measured, for the mini window.
+pub(super) fn parts(state: &State) -> Vec<Entry> {
+    let snapshot = state.snapshot.as_ref();
+    let entries = snapshot.map(|snapshot| entries(snapshot, state.settings.heat_limit));
+    let mut entries = entries.unwrap_or_default();
+    entries.retain(|entry| entry.graph.is_some());
+    entries
+}
+
 /// One part of the computer in the list on the left.
-struct Entry {
+pub(super) struct Entry {
     page: Page,
     title: String,
     /// The most important values.
@@ -217,8 +231,8 @@ fn entries(snapshot: &Snapshot, heat_limit: Option<u8>) -> Vec<Entry> {
 
 impl Entry {
     /// Returns whether it was clicked.
-    fn show(&self, state: &State, now: Duration, chosen: bool, ui: &mut Ui) -> bool {
-        const HEIGHT: f32 = 62.0;
+    pub(super) fn show(&self, state: &State, now: Duration, chosen: bool, ui: &mut Ui) -> bool {
+        const HEIGHT: f32 = ENTRY;
         const PICTURE: egui::Vec2 = vec2(64.0, 42.0);
         let size = vec2(ui.available_width(), HEIGHT);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());

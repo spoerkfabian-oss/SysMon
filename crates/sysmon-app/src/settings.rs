@@ -59,7 +59,7 @@ pub(crate) const FIRST: [(Tab, &str); 3] = [
     (Tab::Processes, "Processes"),
 ];
 
-/// Everything except the small display and the system's title bar is on until it is switched off.
+/// Everything except the small display, the icon and the system's title bar is on until it is switched off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// All warnings together.
@@ -89,6 +89,10 @@ pub(crate) struct Settings {
     pub(crate) usage: bool,
     /// The small display over other windows, if it is on.
     pub(crate) overlay: Option<Corner>,
+    /// Whether other windows cannot cover the mini window.
+    pub(crate) mini_on_top: bool,
+    /// Whether there is an icon beside the clock.
+    pub(crate) icon: bool,
     /// Whether Timesaver may measure SysMon.
     pub(crate) timesaver: bool,
     /// Whether the system draws the frame of the window.
@@ -114,6 +118,8 @@ impl Default for Settings {
             history: true,
             usage: true,
             overlay: None,
+            mini_on_top: true,
+            icon: false,
             timesaver: true,
             system_bar: false,
         }
@@ -146,7 +152,7 @@ impl Settings {
 
     /// Whether the program in the background has something to do.
     pub(crate) fn needs_background(self) -> bool {
-        self.warns() || self.history || self.usage
+        self.warns() || self.history || self.usage || self.icon
     }
 
     /// Reads the file. What is missing or broken in it counts as never changed.
@@ -182,6 +188,8 @@ impl Settings {
             overlay: Corner::ALL
                 .into_iter()
                 .find(|c| json["overlay"] == c.name()),
+            mini_on_top: is_on(&json["mini window on top"]),
+            icon: json["icon"] == true,
             timesaver: is_on(&json["timesaver"]),
             system_bar: json["system title bar"] == true,
         }
@@ -194,6 +202,8 @@ impl Settings {
             "history": self.history,
             "usage": self.usage,
             "overlay": self.overlay.map(Corner::name),
+            "mini window on top": self.mini_on_top,
+            "icon": self.icon,
             "timesaver": self.timesaver,
             "system title bar": self.system_bar,
             "interval": self.interval,

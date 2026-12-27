@@ -9,6 +9,7 @@ use trace_client::{frame_mark, zone};
 
 use crate::app::{App, LEAST_SIZE};
 use crate::drives;
+use crate::mini;
 use crate::monitor;
 use crate::settings::Settings;
 use crate::state::{Action, Asked, Tab};
@@ -29,36 +30,54 @@ pub(crate) fn run(
     let viewport = egui::ViewportBuilder::default()
         .with_decorations(settings.system_bar)
         .with_title(TITLE)
-        // Must be the name of the desktop file, so that the system finds the icon.
-        .with_app_id("sysmon")
         .with_inner_size(vec2(1280.0, 800.0))
         .with_min_inner_size(LEAST_SIZE);
+    open(viewport, move |app, ctx| {
+        app.watch_drives(drives::start(ctx.clone()));
+        app.act(Action::SelectTab(tab.unwrap_or(settings.first)));
+        app.state.origin = update::origin();
+        app.use_settings(file);
+        app.act(Action::CheckUpdate(Asked::Automatically));
+        if let Some(code) = update_result {
+            app.act(Action::UpdateEnded(code));
+        }
+        if let Some(folder) = folder {
+            app.scan(&folder);
+        }
+    })
+}
+
+/// Opens the mini window and returns when it is closed.
+pub(crate) fn mini(can_stay_on_top: bool) -> Result<()> {
+    let file = Settings::file();
+    let settings = file.as_deref().map(Settings::load).unwrap_or_default();
+    let viewport = mini::viewport(settings);
+    open(viewport, move |app, _| {
+        app.state.mini = true;
+        app.state.can_stay_on_top = can_stay_on_top;
+        app.use_settings(file);
+    })
+}
+
+fn open(
+    viewport: egui::ViewportBuilder,
+    prepare: impl FnOnce(&mut App, &egui::Context) + 'static,
+) -> Result<()> {
     let options = eframe::NativeOptions {
-        viewport,
+        // Must be the name of the desktop file, so that the system finds the icon.
+        viewport: viewport.with_app_id("sysmon"),
         ..Default::default()
     };
     let start = eframe::run_native(
         TITLE,
         options,
         Box::new(move |creation| {
-            let mut app = App::new(&creation.egui_ctx);
+            let ctx = &creation.egui_ctx;
+            let mut app = App::new(ctx);
             let tracer = app.tracer();
-            app.watch(monitor::start(
-                creation.egui_ctx.clone(),
-                app.wishes(),
-                Traced::new(Arc::clone(&tracer), "Sensors"),
-            ));
-            app.watch_drives(drives::start(creation.egui_ctx.clone()));
-            app.act(Action::SelectTab(tab.unwrap_or(settings.first)));
-            app.state.origin = update::origin();
-            app.use_settings(file);
-            app.act(Action::CheckUpdate(Asked::Automatically));
-            if let Some(code) = update_result {
-                app.act(Action::UpdateEnded(code));
-            }
-            if let Some(folder) = folder {
-                app.scan(&folder);
-            }
+            let traced = Traced::new(Arc::clone(&tracer), "Sensors");
+            app.watch(monitor::start(ctx.clone(), app.wishes(), traced));
+            prepare(&mut app, ctx);
             app.start_tracer();
             let traced = Traced::new(tracer, "Window");
             Ok(Box::new(Window(app, traced)))

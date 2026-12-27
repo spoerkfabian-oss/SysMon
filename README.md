@@ -63,6 +63,8 @@ update itself.
   them, for example for LibreOffice.
 - A small part of SysMon also keeps one average for each minute of the last 30 days, only on your
   computer. "Save the last days …" makes a table of them. "Settings …" switches this off.
+- "Mini window" shows all loads in a small window on top of the others. "Settings …", "Windows and keys" adds an
+  icon beside the clock and Ctrl+Shift+Esc.
 - "Settings …" can show a small display with load and temperature over other windows and games, in a corner
   of the screen. It takes no clicks and stays when SysMon is closed, until you choose "Off". After a new
   login it comes back when you open SysMon. If a game covers it, choose "borderless window" in the game.

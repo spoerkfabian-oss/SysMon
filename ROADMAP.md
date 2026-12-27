@@ -123,8 +123,8 @@ there, the ones marked "expert" only after switching them on in the settings.
 - [x] Settings in groups with a list at the left, and a button that brings back the usual ones
 
 ## Phase 15 – Windows and keys
-- [ ] Mini window, always on top (as far as the desktop allows it), icon beside the clock
-- [ ] Ctrl+Tab, Ctrl+F, Delete; Ctrl+Shift+Esc opens SysMon if the owner switches it on
+- [x] Mini window, always on top (as far as the desktop allows it), icon beside the clock
+- [x] Ctrl+Tab, Ctrl+F, Delete; Ctrl+Shift+Esc opens SysMon if the owner switches it on
 
 ## Phase 16 – Expert functions
 - [ ] Threads, loaded libraries, what a program waits for

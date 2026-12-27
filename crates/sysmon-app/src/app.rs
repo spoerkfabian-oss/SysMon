@@ -24,8 +24,8 @@ use crate::trace::Tracer;
 use crate::ui::{self, Cache};
 use crate::users::Account;
 use crate::{
-    archive, autostart, background, control, files, format, monitor, overlay, processes, services,
-    trash, update, usage, users, warnings,
+    archive, autostart, background, control, files, format, mini, monitor, overlay, processes,
+    services, shortcut, trash, tray, update, usage, users, warnings,
 };
 
 /// How often the numbers of a running scan change on the screen.
@@ -59,6 +59,14 @@ pub(crate) struct App {
     pub(crate) start_background: fn() -> io::Result<()>,
     /// Starts the small display over other windows.
     pub(crate) start_overlay: fn() -> io::Result<()>,
+    /// Opens another window of SysMon, with these options.
+    pub(crate) open_window: fn(&[&str]) -> io::Result<()>,
+    /// Finds out whether the desktop has a place for icons.
+    pub(crate) check_icon: fn() -> io::Result<()>,
+    /// Reads and switches the keys that open SysMon.
+    pub(crate) shortcut: Shortcut,
+    /// Whether the size of the mini window was chosen already.
+    sized: bool,
     /// Looks for the apps in the menu of the desktop.
     pub(crate) find_apps: fn() -> Apps,
     /// Asks for a place and saves a table there.
@@ -72,6 +80,12 @@ pub(crate) struct App {
     /// Where the background program keeps its values.
     pub(crate) archive: Option<PathBuf>,
 }
+
+/// Reads whether the keys open SysMon, and switches that.
+type Shortcut = (
+    fn() -> Result<bool, String>,
+    fn(bool) -> Result<bool, String>,
+);
 
 /// The smallest useful window.
 pub(crate) const LEAST_SIZE: egui::Vec2 = egui::vec2(640.0, 400.0);
@@ -99,6 +113,19 @@ impl App {
             store: None,
             start_background: background::start,
             start_overlay: overlay::start,
+            open_window: if cfg!(test) {
+                |_| Ok(())
+            } else {
+                background::spawn
+            },
+            check_icon: if cfg!(test) { || Ok(()) } else { tray::check },
+            // Tests must never change the keys of the desktop.
+            shortcut: if cfg!(test) {
+                (|| Ok(false), Ok)
+            } else {
+                (shortcut::is_on, shortcut::switch)
+            },
+            sized: false,
             // Tests must not depend on what is installed.
             find_apps: if cfg!(test) {
                 Apps::default
@@ -183,8 +210,26 @@ impl App {
         let zoom = self.ctx.zoom_factor();
         if self.zoom != zoom {
             self.zoom = zoom;
-            let command = egui::ViewportCommand::MinInnerSize(LEAST_SIZE);
+            let least = match self.state.mini {
+                true => mini::LEAST_SIZE,
+                false => LEAST_SIZE,
+            };
+            let command = egui::ViewportCommand::MinInnerSize(least);
             self.ctx.send_viewport_cmd(command);
+        }
+        if self.state.mini
+            && !self.sized
+            && let Some(size) = ui::wanted_size(&self.state)
+        {
+            self.sized = true;
+            // Window managers forget the level of a window that was not on the screen yet.
+            let level = mini::level(self.state.settings);
+            for command in [
+                egui::ViewportCommand::InnerSize(size),
+                egui::ViewportCommand::WindowLevel(level),
+            ] {
+                self.ctx.send_viewport_cmd(command);
+            }
         }
         for action in ui::show(&self.state, &mut self.cache, ui) {
             self.act(action);
@@ -225,6 +270,10 @@ impl App {
         }
         if settings.size != before.size {
             self.ctx.set_zoom_factor(f32::from(settings.size) / 100.0);
+        }
+        if self.state.mini && settings.mini_on_top != before.mini_on_top {
+            let command = egui::ViewportCommand::WindowLevel(mini::level(settings));
+            self.ctx.send_viewport_cmd(command);
         }
         format::use_fahrenheit(settings.fahrenheit);
         self.wishes
@@ -354,6 +403,7 @@ impl App {
                 };
                 store.set(settings);
                 let (start, start_overlay) = (self.start_background, self.start_overlay);
+                let check_icon = self.check_icon;
                 self.start_job(move || {
                     let saved = store.save();
                     let settings = store.load();
@@ -361,6 +411,9 @@ impl App {
                     let start_all = || {
                         if settings.needs_background() {
                             start().map_err(|error| ("the part without a window", error))?;
+                        }
+                        if settings.icon {
+                            check_icon().map_err(|error| ("the icon beside the clock", error))?;
                         }
                         let overlay = settings.overlay.map_or(Ok(()), |_| start_overlay());
                         overlay.map_err(|error| ("the small display", error))
@@ -373,6 +426,16 @@ impl App {
                     };
                     Some(Action::SettingsLoaded(settings, problem))
                 });
+            }
+            Effect::OpenWindow => self.open(&[]),
+            Effect::OpenMini => self.open(&[mini::OPTION]),
+            Effect::ReadShortcut => {
+                let is_on = self.shortcut.0;
+                self.start_job(move || Some(Action::ShortcutRead(is_on())));
+            }
+            Effect::SwitchShortcut(on) => {
+                let switch = self.shortcut.1;
+                self.start_job(move || Some(Action::ShortcutRead(switch(on))));
             }
             Effect::LoadSettings => {
                 if let Some(store) = self.store.clone() {
@@ -434,6 +497,15 @@ impl App {
                 }
             },
         }
+    }
+
+    /// Opens another window of SysMon.
+    fn open(&mut self, options: &'static [&'static str]) {
+        let open = self.open_window;
+        self.start_job(move || {
+            let error = open(options).err()?;
+            Some(Action::NotOpened(error.to_string()))
+        });
     }
 
     /// Runs something slow in the background.

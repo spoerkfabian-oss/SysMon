@@ -368,6 +368,13 @@ fn picture(path: &Path) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_premultiplied(size, small.data()))
 }
 
+/// A picture that belongs to SysMon itself.
+pub(crate) fn draw(svg: &[u8]) -> Option<ColorImage> {
+    let picture = draw_svg(svg)?;
+    let size = [picture.width() as usize, picture.height() as usize];
+    Some(ColorImage::from_rgba_premultiplied(size, picture.data()))
+}
+
 fn draw_svg(data: &[u8]) -> Option<Pixmap> {
     let mut resolvers = usvg::Resolvers::default();
     // A picture must not make the program read other files.

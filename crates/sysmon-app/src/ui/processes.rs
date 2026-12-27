@@ -11,7 +11,7 @@ use sysmon_sensors::{Process, Snapshot};
 
 use super::disk::Cache;
 use super::hardware::speed;
-use super::{look, program, system, triangle};
+use super::{keys, look, program, system, triangle};
 use crate::apps::Apps;
 use crate::format;
 use crate::history::sum;
@@ -161,6 +161,7 @@ fn toolbar(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut
     ui.horizontal(|ui| {
         let mut search = list.search.clone();
         let field = TextEdit::singleline(&mut search)
+            .id(keys::search_field())
             .hint_text("Search")
             .desired_width(200.0);
         if ui.add(field).changed() {

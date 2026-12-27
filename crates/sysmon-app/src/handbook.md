@@ -213,7 +213,7 @@ It does so also while its window is closed, and only if the problem lasts longer
 Both stay on your computer. **Settings …** switches the last days off and can delete them.
 
 ## Values in a game
-**Settings …** can show a small display with load and temperature in a corner of the screen. It takes no clicks. If a game covers it, choose “borderless window” in the game.
+**Settings …**, **Windows and keys** can show a small display with load and temperature in a corner of the screen. It takes no clicks. If a game covers it, choose “borderless window” in the game.
 
 # settings: Settings
 **Settings …** at the top right has groups at the left side. Everything counts at once.
@@ -227,6 +227,20 @@ Each page in the tab Hardware has **Graphs …** at its top right. Take away the
 
 ## Holding the values
 **Pause values** holds all numbers and graphs on the screen, so that you can look at them calmly. Warnings and a running recording go on. **Continue values** lets them move again.
+
+# windows: Windows and keys
+**Mini window** in the tab Hardware shows all loads in a small window. It stays on top of the others until you take away the tick at **On top**, and also when the big window is closed.
+
+**Settings …**, **Windows and keys** has two more ways to SysMon. Both are off until you switch them on.
+
+- **Icon beside the clock**: a click shows the most important values and opens SysMon or the mini window. Debian needs the package gnome-shell-extension-appindicator for this.
+- **Ctrl+Shift+Esc opens SysMon**: works everywhere, also when SysMon is closed. Switch it off before you remove SysMon from the computer, else the keys stay in the list of your desktop.
+
+## Keys in SysMon
+- **Ctrl+Tab**: next tab. **Ctrl+Shift+Tab**: the one before.
+- **Ctrl+F**: search in the programs, the services and the handbook, or type a folder.
+- **Delete**: end the chosen program, or move the chosen file to the trash. SysMon asks first.
+- **Backspace**: one folder up in the tab Disk space.
 
 # updates: Updates
 SysMon looks for a new version when it starts, and when you click **Check for updates**. It shows what is new, and installs only after you agree. Then Linux asks for your password.

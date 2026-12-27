@@ -53,6 +53,11 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             {
                 actions.push(Action::ExportHistory);
             }
+            let mini = ui.button("Mini window");
+            let help = "All loads in a small window that stays on top of the others.";
+            if mini.on_hover_text(help).clicked() {
+                actions.push(Action::OpenMini);
+            }
         });
         if let Some(message) = &state.table_message {
             ui.horizontal_wrapped(|ui| {

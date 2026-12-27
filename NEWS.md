@@ -3,6 +3,9 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Mini window: all loads in a small window that stays on top of the others. Click "Mini window" in the tab Hardware.
+- Settings, "Windows and keys": an icon beside the clock, and Ctrl+Shift+Esc opens SysMon. Both are off until you switch them on.
+- Keys: Ctrl+Tab for the next tab, Ctrl+F to search, Delete to end the chosen program or to move the chosen file to the trash (it asks first).
 - Settings: now in groups, with your own limits for warnings, size of the text, °C or °F, first page, how often to measure, and up to 10 minutes in the graphs.
 - Hardware: "Graphs …" on each page chooses which graphs you see. "Pause values" holds everything.
 - Hardware: "Save the last days …" now has the loads and speeds too. Until now they were missing.

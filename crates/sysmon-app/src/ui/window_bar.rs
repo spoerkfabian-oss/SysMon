@@ -149,29 +149,34 @@ fn icon(painter: &Painter, icon: Rect, kind: Button, hovered: bool) {
 /// The buttons at the right end of the row. The layout must go from right to left.
 pub(super) fn buttons(ui: &mut Ui) {
     let maximized = is_maximized(ui);
-    let size = vec2(3.0 * BUTTON, HEIGHT);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let full = if maximized { "Restore" } else { "Maximize" };
-    let buttons = [
-        (
-            Button::Minimize,
-            "Minimize",
-            ViewportCommand::Minimized(true),
-        ),
-        (
-            Button::Maximize,
-            full,
-            ViewportCommand::Maximized(!maximized),
-        ),
-        // The same as the close button of the system, so a recording is not lost.
-        (Button::Close, "Close", ViewportCommand::Close),
-    ];
+    let command = ViewportCommand::Maximized(!maximized);
+    row(ui, &[MINIMIZE, (Button::Maximize, full, command), CLOSE]);
+}
+
+/// The same for a window that is never as big as the screen.
+pub(super) fn small_buttons(ui: &mut Ui) {
+    row(ui, &[MINIMIZE, CLOSE]);
+}
+
+type Row = (Button, &'static str, ViewportCommand);
+const MINIMIZE: Row = (
+    Button::Minimize,
+    "Minimize",
+    ViewportCommand::Minimized(true),
+);
+/// The same as the close button of the system, so a recording is not lost.
+const CLOSE: Row = (Button::Close, "Close", ViewportCommand::Close);
+
+fn row(ui: &mut Ui, buttons: &[Row]) {
+    let size = vec2(buttons.len() as f32 * BUTTON, HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     on_top(ui, rect, |ui| {
-        for ((kind, name, command), place) in buttons.into_iter().zip(0u8..) {
+        for ((kind, name, command), place) in buttons.iter().zip(0u8..) {
             let start = rect.min + vec2(BUTTON * f32::from(place), 0.0);
             let rect = Rect::from_min_size(start, vec2(BUTTON, HEIGHT));
-            if button(ui, rect, kind, name).clicked() {
-                ui.ctx().send_viewport_cmd(command);
+            if button(ui, rect, *kind, name).clicked() {
+                ui.ctx().send_viewport_cmd(command.clone());
             }
         }
     });

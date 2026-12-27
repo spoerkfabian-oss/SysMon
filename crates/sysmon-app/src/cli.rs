@@ -9,7 +9,7 @@ use egui::{ColorImage, Vec2, vec2};
 
 use crate::headless::Headless;
 use crate::state::{Action, Tab};
-use crate::{background, drives, monitor, overlay, update, window};
+use crate::{background, drives, mini, monitor, overlay, update, window};
 
 const HELP: &str = "\
 SysMon shows what takes up disk space and how the hardware is doing.
@@ -21,6 +21,7 @@ SysMon shows what takes up disk space and how the hardware is doing.
       --size WIDTHxHEIGHT     size of the picture, for example 1280x800
   sysmon --background         only warn and keep values, without a window, until you log out
   sysmon --overlay            the small display over other windows, as chosen in the settings
+  sysmon --mini               a small window with all loads, on top of other windows
   sysmon --version            show the version";
 
 #[derive(Debug, PartialEq)]
@@ -49,6 +50,9 @@ pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> Result<()> {
     }
     if arguments.iter().any(|a| a == overlay::OPTION) {
         return overlay::run();
+    }
+    if arguments.iter().any(|a| a == mini::OPTION) {
+        return mini::run();
     }
     let arguments = parse(arguments)?;
     match &arguments.screenshot {

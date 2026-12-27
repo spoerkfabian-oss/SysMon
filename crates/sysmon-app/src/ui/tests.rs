@@ -1636,6 +1636,106 @@ fn values_can_stand_still() {
     assert!(!program.app.state.paused);
 }
 
+/// Presses a key.
+fn press(program: &mut Headless, key: egui::Key, modifiers: egui::Modifiers) {
+    program.input([true, false].map(|pressed| Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    }));
+}
+
+#[test]
+fn keys_change_the_tab_and_find_the_search() {
+    use egui::{Key, Modifiers};
+    let mut program = process_list().0;
+    program.app.act(Action::SelectTab(Tab::Disk));
+    program.wait();
+    press(&mut program, Key::Tab, Modifiers::CTRL);
+    assert_eq!(program.app.state.tab, Tab::Hardware);
+    let back = Modifiers::CTRL | Modifiers::SHIFT;
+    press(&mut program, Key::Tab, back);
+    press(&mut program, Key::Tab, back);
+    assert_eq!(program.app.state.tab, Tab::Handbook, "around the end");
+    press(&mut program, Key::Tab, back);
+    assert_eq!(program.app.state.tab, Tab::Processes);
+
+    press(&mut program, Key::F, Modifiers::CTRL);
+    program.input([Event::Text("ga".into())]);
+    assert_eq!(program.app.state.processes.search, "ga");
+    // While typing this key only changes the text.
+    let place = program.text("game").unwrap();
+    program.app.act(Action::SearchProcesses("ga".into()));
+    press(&mut program, Key::Delete, Modifiers::NONE);
+    assert!(program.app.state.processes.ending.is_none());
+    program.click(place);
+    press(&mut program, Key::Delete, Modifiers::NONE);
+    assert!(program.app.state.processes.ending.is_some(), "asks");
+    // The question comes first.
+    press(&mut program, Key::Tab, Modifiers::CTRL);
+    assert_eq!(program.app.state.tab, Tab::Processes);
+}
+
+#[test]
+fn the_mini_window_shows_every_part() {
+    let mut program = Headless::new(vec2(250.0, 330.0), 1.0);
+    program.app.state.mini = true;
+    program.app.open_window = |options| {
+        assert!(options.is_empty());
+        Err(std::io::Error::other("no desktop"))
+    };
+    program.wait();
+    assert!(shows(&program, "Reading the sensors"));
+    program.commands.clear();
+    program.app.act(Action::Sample(Box::new(busy_computer(1))));
+    program.wait();
+    for part in ["CPU", "Memory", "Disk (nvme0n1)", "GPU"] {
+        assert!(program.button(part).is_some(), "{part}");
+    }
+    assert!(program.button("Overview").is_none());
+    let sizes = |program: &Headless| {
+        let sizes = program.commands.iter();
+        sizes
+            .filter(|c| matches!(c, egui::ViewportCommand::InnerSize(_)))
+            .count()
+    };
+    program.app.act(Action::Sample(Box::new(busy_computer(2))));
+    program.wait();
+    assert_eq!(sizes(&program), 1, "the user can change it afterwards");
+
+    let on_top = egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop);
+    assert!(program.commands.contains(&on_top));
+    program.click(program.tick("On top").unwrap());
+    assert!(!program.app.state.settings.mini_on_top);
+    let normal = egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal);
+    assert!(program.commands.contains(&normal));
+    click(&mut program, "Open SysMon");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "no desktop"));
+}
+
+#[test]
+fn the_icon_is_only_switched_on_where_there_is_a_place_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = program();
+    program.app.start_background = || Ok(());
+    program.app.check_icon = || Err(std::io::Error::other("no place"));
+    program
+        .app
+        .use_settings(Some(dir.path().join("settings.json")));
+    click(&mut program, "Settings …");
+    program.app.finish_jobs();
+    click(&mut program, "Windows and keys");
+    program.click(program.tick("Icon beside the clock").unwrap());
+    program.app.finish_jobs();
+    program.wait();
+    assert!(program.app.state.settings.icon);
+    assert!(shows(&program, "no place"));
+}
+
 #[test]
 fn warnings_can_be_switched_off() {
     let mut program = program();
@@ -1669,7 +1769,7 @@ fn warnings_can_be_switched_off() {
     kind(&mut program, "Let Timesaver measure SysMon");
     assert!(!program.app.state.settings.timesaver);
 
-    click(&mut program, "Small display");
+    click(&mut program, "Windows and keys");
     click(&mut program, "Top right");
     assert_eq!(program.app.state.settings.overlay, Some(Corner::TopRight));
     click(&mut program, "Off");
@@ -2588,13 +2688,17 @@ fn settings_pictures() {
     program.wait();
     click(&mut program, "Graphs …");
     save(&mut program, "x-graphs.png");
-    program.input([egui::Event::Key {
-        key: egui::Key::Escape,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }]);
+    press(&mut program, egui::Key::Escape, egui::Modifiers::NONE);
+
+    let size = program.size;
+    program.app.state.mini = true;
+    program.size = crate::ui::wanted_size(&program.app.state).unwrap();
+    save(&mut program, "x-mini.png");
+    program.size = crate::mini::LEAST_SIZE;
+    save(&mut program, "x-mini-small.png");
+    program.app.state.mini = false;
+    program.size = size;
+    save(&mut program, "x-bar.png");
     program.app.act(Action::OpenSettings);
     for (size, name) in [(vec2(900.0, 560.0), ""), (vec2(640.0, 400.0), "-small")] {
         program.size = size;
@@ -2603,8 +2707,10 @@ fn settings_pictures() {
             (SettingsGroup::Measuring, "measuring"),
             (SettingsGroup::Warnings, "warnings"),
             (SettingsGroup::Kept, "kept"),
+            (SettingsGroup::Windows, "windows"),
         ] {
             settings_group(&mut program, group);
+            program.app.act(Action::ShortcutRead(Ok(false)));
             save(&mut program, &format!("x-{file}{name}.png"));
         }
     }

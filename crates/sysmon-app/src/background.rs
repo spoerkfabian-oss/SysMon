@@ -21,12 +21,15 @@ use rustix::io::Errno;
 
 use crate::archive::{self, Archive};
 use crate::settings::Settings;
+use crate::tray::Tray;
 use crate::usage::{self, Usage};
 use crate::warnings::{Watch, problems, show};
 use crate::{drives, format, monitor, table};
 
 const OPTION: &str = "--background";
 const INTERVAL: Duration = Duration::from_secs(10);
+/// So often it looks whether the icon was switched on or off.
+const GLANCE: Duration = Duration::from_secs(2);
 /// A longer time between two samples was standby.
 pub(crate) const STANDBY: Duration = Duration::from_secs(30);
 const _: () = assert!(STANDBY.as_secs() > INTERVAL.as_secs());
@@ -35,15 +38,18 @@ const NVIDIA: Duration = Duration::from_secs(15);
 
 /// Starts the process that warns and keeps values. It ends at once if there is one already.
 pub(crate) fn start() -> io::Result<()> {
-    spawn(OPTION, |_| {})
+    spawn(&[OPTION])
+}
+
+/// Where the program is that a new part of SysMon starts with.
+pub(crate) fn path() -> io::Result<PathBuf> {
+    Ok(program(&std::env::current_exe()?).0)
 }
 
 /// Starts a part of SysMon that goes on without this process.
-pub(crate) fn spawn(option: &str, change: impl FnOnce(&mut Command)) -> io::Result<()> {
-    let mut command = Command::new(program(&std::env::current_exe()?).0);
-    change(&mut command);
-    let mut child = command
-        .arg(option)
+pub(crate) fn spawn(options: &[&str]) -> io::Result<()> {
+    let mut child = Command::new(path()?)
+        .args(options)
         // Else a drive that the window was started from could not be ejected.
         .current_dir("/")
         .stdin(Stdio::null())
@@ -59,7 +65,7 @@ pub(crate) fn spawn(option: &str, change: impl FnOnce(&mut Command)) -> io::Resu
 
 /// Works until the user logs out or has switched off everything that it does.
 pub(crate) fn run() -> Result<()> {
-    let settings = Settings::file().context("there is no home folder")?;
+    let file = Settings::file().context("there is no home folder")?;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let runtime = runtime.context("there is no desktop (XDG_RUNTIME_DIR is missing)")?;
     // Belongs to this process until it ends, also if it crashes.
@@ -76,9 +82,10 @@ pub(crate) fn run() -> Result<()> {
     let mut watch = Watch::default();
     let mut archive = None;
     let mut programs = None;
+    let mut icon: Option<Tray> = None;
     // After logging out the lock file is gone. The next login has a new one and its own process.
     while screen.is_there() && is_same(&only, &lock_path) {
-        let settings = Settings::load(&settings);
+        let settings = Settings::load(&file);
         if !settings.needs_background() {
             break;
         }
@@ -113,13 +120,28 @@ pub(crate) fn run() -> Result<()> {
         } else {
             finish_programs(&mut programs);
         }
+        if let Some(icon) = &icon {
+            icon.update(&snapshot);
+        }
         let wrong = problems(settings, &snapshot, &drives);
         for problem in watch.due(snapshot.time, wrong) {
             if show(&problem) {
                 watch.told(&problem);
             }
         }
-        thread::sleep(INTERVAL);
+        for _ in 0..INTERVAL.as_secs() / GLANCE.as_secs() {
+            if Settings::load(&file).icon {
+                if icon.is_none() {
+                    icon = Tray::start();
+                    if let Some(icon) = &icon {
+                        icon.update(&snapshot);
+                    }
+                }
+            } else if let Some(icon) = icon.take() {
+                icon.stop();
+            }
+            thread::sleep(GLANCE);
+        }
     }
     finish(&mut archive);
     finish_programs(&mut programs);
@@ -152,6 +174,20 @@ pub(crate) fn replace(option: &str) -> Result<()> {
         return Err(Command::new(program).arg(option).exec().into());
     }
     Ok(())
+}
+
+/// Goes on as an X11 program, if the desktop has that beside Wayland.
+pub(crate) fn without_wayland(option: &str) -> Result<()> {
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"];
+    if !set("DISPLAY") || !wayland.into_iter().any(set) {
+        return Ok(());
+    }
+    let mut command = Command::new(path()?);
+    for name in wayland {
+        command.env_remove(name);
+    }
+    Err(command.arg(option).exec().into())
 }
 
 /// Where the program is, and whether its file was replaced or removed since it was started.

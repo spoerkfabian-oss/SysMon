@@ -169,7 +169,6 @@ pub(crate) enum Action {
     /// Saves the values that were kept in the background.
     ExportHistory,
     HistoryExported(Saved),
-    /// Asks the user whether to delete the kept values.
     /// Shows or hides the graph with this name on this page.
     ShowGraph(Page, &'static str, bool),
     ShowSettings(SettingsGroup),
@@ -177,6 +176,7 @@ pub(crate) enum Action {
     AskUsual(bool),
     /// Holds the values on the screen, or lets them go on.
     Pause(bool),
+    /// Asks the user whether to delete the kept values.
     AskDeleteHistory,
     KeepHistory,
     /// The user said yes.
@@ -187,6 +187,16 @@ pub(crate) enum Action {
     KeepOpen,
     /// Closes the window without the recording.
     CloseAnyway,
+    /// Opens the big window.
+    OpenWindow,
+    OpenMini,
+    /// The window could not be opened, for this reason.
+    NotOpened(String),
+    /// Whether other windows cannot cover the mini window.
+    StayOnTop(bool),
+    /// Whether Ctrl+Shift+Esc opens SysMon, or why that cannot be.
+    ShortcutRead(Result<bool, String>),
+    SwitchShortcut(bool),
     OpenSettings,
     CloseSettings,
     /// The user has switched something on or off.
@@ -291,7 +301,7 @@ pub(crate) enum SettingsGroup {
     Measuring,
     Warnings,
     Kept,
-    Display,
+    Windows,
     Timesaver,
 }
 
@@ -305,6 +315,8 @@ pub(crate) struct SettingsWindow {
     pub(crate) asks_usual: bool,
     /// Whether the user was asked if the kept values may be deleted.
     pub(crate) asks_delete: bool,
+    /// Whether Ctrl+Shift+Esc opens SysMon, or why that cannot be. `None` until it is known.
+    pub(crate) shortcut: Option<Result<bool, String>>,
 }
 
 /// Who wants to know whether there is an update.
@@ -368,6 +380,10 @@ pub(crate) enum Effect {
     SaveGraphs(HiddenGraphs),
     /// Reads them again, because another window may have changed them.
     LoadSettings,
+    OpenWindow,
+    OpenMini,
+    ReadShortcut,
+    SwitchShortcut(bool),
     /// Shows a warning that means nothing.
     TestWarning,
     /// Looks for something newer than this build.
@@ -514,6 +530,10 @@ pub(crate) struct Range {
 }
 
 pub(crate) struct State {
+    /// Whether this is the mini window.
+    pub(crate) mini: bool,
+    /// Whether the desktop lets the mini window stay on top.
+    pub(crate) can_stay_on_top: bool,
     pub(crate) tab: Tab,
     pub(crate) page: Page,
     /// The text in the path field.
@@ -563,6 +583,8 @@ impl State {
     pub(crate) fn new(home: Option<PathBuf>) -> Self {
         let path = home.as_deref().unwrap_or(Path::new("/"));
         Self {
+            mini: false,
+            can_stay_on_top: true,
             tab: Tab::Disk,
             page: Page::Overview,
             path: path.to_string_lossy().into_owned(),
@@ -1031,6 +1053,30 @@ impl State {
                         ..SettingsWindow::default()
                     };
                 }
+                return (group == SettingsGroup::Windows).then_some(Effect::ReadShortcut);
+            }
+            Action::OpenWindow => return Some(Effect::OpenWindow),
+            Action::OpenMini => return Some(Effect::OpenMini),
+            Action::NotOpened(reason) => {
+                let text = format!("The window could not be opened ({reason}).");
+                match &mut self.settings_window {
+                    Some(window) => window.message = Some(Err(text)),
+                    None => self.table_message = Some(Err(text)),
+                }
+            }
+            Action::StayOnTop(on_top) => {
+                let mut settings = self.settings;
+                settings.mini_on_top = on_top;
+                return self.change(Action::ChangeSettings(settings));
+            }
+            Action::ShortcutRead(shortcut) => {
+                if let Some(window) = &mut self.settings_window {
+                    window.shortcut = Some(shortcut);
+                }
+            }
+            Action::SwitchShortcut(on) => {
+                self.settings_window.as_mut()?.shortcut = None;
+                return Some(Effect::SwitchShortcut(on));
             }
             Action::AskUsual(asks) => {
                 if let Some(window) = &mut self.settings_window {
@@ -1124,6 +1170,10 @@ impl State {
                 let time = snapshot.time;
                 self.snapshot = Some(*snapshot);
                 self.note_program();
+                if self.mini {
+                    // The big window may have changed them.
+                    return Some(Effect::LoadSettings);
+                }
                 if full {
                     return self.apply(Action::StopRecording);
                 }
@@ -1181,7 +1231,7 @@ impl State {
             self.page,
             Page::Cpu | Page::Memory | Page::Disk(_) | Page::Network(_) | Page::Gpu(_)
         );
-        self.tab == Tab::Processes || self.tab == Tab::Hardware && page
+        !self.mini && (self.tab == Tab::Processes || self.tab == Tab::Hardware && page)
     }
 
     /// The processes that are chosen in the list and still run.

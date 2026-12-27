@@ -13,6 +13,7 @@ use sysmon_scan::{
 };
 use trace_client::zone;
 
+use super::keys;
 use super::look::{self, ACCENT, WARM};
 use super::processes::AppIcons;
 use super::triangle;
@@ -220,7 +221,11 @@ fn toolbar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.label("Folder:");
         let mut path = state.path.clone();
         let width = (ui.available_width() - 480.0).max(80.0);
-        let field = ui.add(TextEdit::singleline(&mut path).desired_width(width));
+        let field = ui.add(
+            TextEdit::singleline(&mut path)
+                .id(keys::search_field())
+                .desired_width(width),
+        );
         if field.changed() {
             actions.push(Action::SetPath(path));
         }

@@ -27,6 +27,14 @@
   everybody, expert functions behind a switch; services may also be started and stopped (with the password that Linux
   asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
+- 2026-12-27: Mini window as a process of its own and as an X11 program (as the small display): only so can it stay
+  on top on Wayland. The big window stays as it is, so a scan or a recording goes on. X11 window managers forget
+  "on top" for a window that is not shown yet, so it is said again with the first values.
+- 2026-12-27: The icon beside the clock uses the crate `ksni` (Unlicense), because `gdbus` cannot offer a service. It
+  lives in the background process. Off by default, because Debian's GNOME has no place for icons.
+- 2026-12-27: Ctrl+Shift+Esc is an own key of GNOME's keyboard settings, only after a click, and never if the keys
+  already do something else there. It opens a new window each time: on Wayland no program can bring another one to
+  the front. Other desktops than GNOME are told that this is not possible.
 - 2026-12-27: Finer settings. Limits are a few fixed choices and not free numbers: easier to click, and nothing
   senseless can be entered. An own heat limit replaces the maker's for processor and graphics card everywhere,
   except for the two hottest places inside AMD cards. "Usual settings" never switches the keeping of
@@ -185,6 +193,8 @@
   with the new values takes 11 ms per second, still only while the list is open.
 - 2026-12-27, phases 10 to 13: handbook, control of programs, start and services, more values, last days.
 - 2026-12-27, phase 14: finer settings, choice of graphs, holding the values.
+- 2026-12-27, phase 15: mini window, icon beside the clock, keys. Checked with openbox, the Xfce panel and the real
+  `gsettings`; not yet on a real Zorin desktop.
 
 ## Known issues
 - The load of Intel graphics, the apps with their icons, and the type of the memory are tested only with

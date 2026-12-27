@@ -4,7 +4,9 @@ mod disk;
 mod graph;
 mod handbook;
 mod hardware;
+mod keys;
 mod look;
+mod mini;
 mod pages;
 mod processes;
 mod program;
@@ -26,10 +28,15 @@ use crate::system::Section;
 pub(crate) use disk::Cache;
 pub(crate) use look::apply;
 use look::{HOT, WARM};
+pub(crate) use mini::wanted_size;
 
 /// Draws one frame and returns the actions of the user.
 pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action> {
+    if state.mini {
+        return mini::show(state, ui);
+    }
     let mut actions = Vec::new();
+    keys::read(state, ui, &mut actions);
     ui.painter().rect_filled(ui.max_rect(), 0.0, look::BACK);
     let tabs = Panel::top("tabs").show_separator_line(false);
     // Without a title bar of the system, this row is the title bar.
