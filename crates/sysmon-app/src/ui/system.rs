@@ -1,0 +1,384 @@
+//! What starts after logging in, the services and the users.
+
+use egui::{
+    Align, Button, CentralPanel, Checkbox, Label, Layout, Rect, RichText, ScrollArea, Sense,
+    TextEdit, Ui, UiBuilder, vec2,
+};
+use sysmon_sensors::Snapshot;
+
+use super::hardware::speed;
+use super::look;
+use crate::autostart::Entry;
+use crate::format;
+use crate::services::{Condition, Order, Scope, Service};
+use crate::state::{Action, State};
+use crate::system::{Section, System};
+use crate::users;
+
+const ROW: f32 = 42.0;
+/// Very wide lines are hard to follow.
+const WIDTH: f32 = 1000.0;
+const RED: egui::Color32 = egui::Color32::from_rgb(240, 100, 90);
+
+/// The row that chooses what the tab shows.
+pub(super) fn sections(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        for (section, text) in [
+            (Section::Programs, "Programs"),
+            (Section::Login, "At login"),
+            (Section::Services, "Services"),
+            (Section::Users, "Users"),
+        ] {
+            if ui
+                .selectable_label(state.system.section == section, text)
+                .clicked()
+            {
+                actions.push(Action::ShowSection(section));
+            }
+        }
+    });
+    ui.add_space(4.0);
+}
+
+pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    CentralPanel::default().frame(look::area()).show(ui, |ui| {
+        sections(state, ui, actions);
+        let system = &state.system;
+        if let Some(problem) = &system.message {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, problem);
+                if ui.button("OK").clicked() {
+                    actions.push(Action::CloseSystemMessage);
+                }
+            });
+        }
+        if let Some(work) = &system.working {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(work);
+            });
+        }
+        match system.section {
+            // Has a page of its own.
+            Section::Programs => {}
+            Section::Login => login(system, ui, actions),
+            Section::Services => services(system, ui, actions),
+            Section::Users => people(state, ui),
+        }
+    });
+    if let Some((service, order)) = &state.system.asking {
+        dialog(service, *order, ui, actions);
+    }
+}
+
+/// A line of a list: a title, or something with a name.
+enum Line<'a, T> {
+    Title(String),
+    Item(&'a T),
+}
+
+/// Sorts the items into parts with titles, and leaves out empty parts.
+fn parts<'a, T>(parts: Vec<(&str, Vec<&'a T>)>) -> Vec<Line<'a, T>> {
+    let mut lines = Vec::new();
+    for (title, items) in parts {
+        if !items.is_empty() {
+            lines.push(Line::Title(format!("{title} ({})", items.len())));
+            lines.extend(items.into_iter().map(Line::Item));
+        }
+    }
+    lines
+}
+
+/// Draws the lines that are visible. `right` adds what stands at the right edge, `texts` gives the
+/// name, a note behind it and the smaller line below.
+fn list<T>(
+    lines: &[Line<'_, T>],
+    ui: &mut Ui,
+    texts: impl Fn(&T) -> (String, &'static str, String),
+    mut right: impl FnMut(&T, &mut Ui),
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let area = ScrollArea::vertical().auto_shrink(false);
+    area.show_rows(ui, ROW, lines.len(), |ui, range| {
+        for number in range {
+            let size = vec2(ui.available_width().min(WIDTH), ROW);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            let Some(line) = lines.get(number) else {
+                continue;
+            };
+            let inner = rect.shrink2(vec2(8.0, 0.0));
+            let item = match line {
+                Line::Title(title) => {
+                    let place = UiBuilder::new().max_rect(inner.with_min_y(rect.top() + 10.0));
+                    let text = RichText::new(title).font(look::title_font(look::TITLE));
+                    ui.new_child(place).label(text.strong());
+                    continue;
+                }
+                Line::Item(item) => item,
+            };
+            let fill = match response.contains_pointer() {
+                true => look::HOVERED,
+                false => look::STRIPE,
+            };
+            let filled = rect.with_max_y(rect.bottom() - 2.0);
+            ui.painter().rect_filled(filled, 0.0, fill);
+            let row = Layout::right_to_left(Align::Center);
+            let place = UiBuilder::new().max_rect(inner).layout(row).id_salt(number);
+            let mut child = ui.new_child(place);
+            child.spacing_mut().item_spacing.x = 8.0;
+            right(item, &mut child);
+            let left = child.min_rect().left() - 12.0;
+            let place =
+                Rect::from_min_max(inner.min + vec2(0.0, 3.0), egui::pos2(left, rect.bottom()));
+            let place = UiBuilder::new().max_rect(place).id_salt((number, "text"));
+            let mut child = ui.new_child(place);
+            let (name, note, below) = texts(item);
+            child.horizontal(|ui| {
+                if !note.is_empty() {
+                    ui.weak(RichText::new(note).size(look::SMALL));
+                }
+                ui.add(Label::new(RichText::new(name).strong()).truncate());
+            });
+            let below = RichText::new(below).size(look::SMALL).weak();
+            child.add(Label::new(below).truncate());
+        }
+    });
+}
+
+fn clean(text: &str) -> String {
+    format::name(text.as_ref())
+}
+
+fn login(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.weak(
+        "These programs start by themselves after you log in. Switching one off deletes nothing, \
+         and it counts from the next login.",
+    );
+    ui.add_space(4.0);
+    let Some(entries) = &system.login else {
+        ui.weak("Looking for programs …");
+        return;
+    };
+    let of = |wanted: fn(&Entry) -> bool| entries.iter().filter(|entry| wanted(entry)).collect();
+    let lines = parts(vec![
+        ("Your programs", of(|entry| !entry.shared)),
+        (
+            "Came with the system",
+            of(|entry| entry.shared && !entry.needed),
+        ),
+        ("Needed by the desktop", of(|entry| entry.needed)),
+    ]);
+    if lines.is_empty() {
+        ui.label("Nothing starts by itself.");
+        return;
+    }
+    let texts = |entry: &Entry| {
+        let below = entry.comment.as_ref().unwrap_or(&entry.command);
+        (clean(&entry.name), "", clean(below))
+    };
+    list(&lines, ui, texts, |entry, ui| {
+        if entry.needed {
+            ui.weak(if entry.on { "On" } else { "Off" });
+            return;
+        }
+        let mut on = entry.on;
+        let text = if on { "On" } else { "Off" };
+        let tick = ui.add_enabled(system.working.is_none(), Checkbox::new(&mut on, text));
+        if tick.on_hover_text(clean(&entry.command)).changed() {
+            actions.push(Action::SwitchLogin(entry.file.clone(), on));
+        }
+    });
+}
+
+fn services(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.weak(
+        "Services work in the background. Linux may ask for your password when you change one.",
+    );
+    ui.add_space(4.0);
+    let services = match &system.services {
+        None => {
+            ui.weak("Looking for services …");
+            return;
+        }
+        Some(Err(problem)) => {
+            ui.label(format!("The services could not be read: {problem}"));
+            return;
+        }
+        Some(Ok(services)) => services,
+    };
+    let mut search = system.search.clone();
+    let field = TextEdit::singleline(&mut search)
+        .hint_text("Search")
+        .desired_width(200.0);
+    if ui.add(field).changed() {
+        actions.push(Action::SearchServices(search));
+    }
+    ui.add_space(4.0);
+    let search = system.search.trim().to_lowercase();
+    let fits = |text: &str| text.to_lowercase().contains(&search);
+    let fitting = |service: &&Service| fits(&service.title) || fits(&service.id.name);
+    let of = |wanted: &[Condition]| {
+        let fitting = services.iter().filter(fitting);
+        fitting
+            .filter(|service| wanted.contains(&service.condition))
+            .collect()
+    };
+    let lines = parts(vec![
+        ("Ended with an error", of(&[Condition::Failed])),
+        ("Running", of(&[Condition::Running, Condition::Changing])),
+        ("Not running", of(&[Condition::Stopped])),
+        ("Did their work and ended", of(&[Condition::Done])),
+    ]);
+    if lines.is_empty() {
+        ui.weak("No service has this name.");
+        return;
+    }
+    let texts = |service: &Service| {
+        let note = match service.id.scope {
+            Scope::User => "yours",
+            Scope::System => "",
+        };
+        let start = match service.at_start {
+            Some(true) => "  ·  starts with the computer",
+            Some(false) => "  ·  does not start by itself",
+            None => "",
+        };
+        (
+            clean(&service.title),
+            note,
+            format!("{}{start}", clean(&service.id.name)),
+        )
+    };
+    list(&lines, ui, texts, |service, ui| {
+        // From right to left, so that the usual order is seen.
+        for order in service.orders().iter().rev() {
+            let button = Button::new(word(*order));
+            if ui.add_enabled(system.working.is_none(), button).clicked() {
+                actions.push(Action::AskOrder(service.id.clone(), *order));
+            }
+        }
+        match service.condition {
+            Condition::Failed => {
+                ui.colored_label(RED, "Error");
+            }
+            Condition::Changing => {
+                ui.weak("Please wait …");
+            }
+            Condition::Running => {
+                if let Some(reason) = service.protection() {
+                    ui.weak("needed").on_hover_text(reason);
+                }
+                if let Some(bytes) = service.memory {
+                    ui.label(format::bytes(bytes));
+                }
+            }
+            Condition::Done | Condition::Stopped => {}
+        }
+    });
+}
+
+fn word(order: Order) -> &'static str {
+    match order {
+        Order::Start => "Start",
+        Order::Stop => "Stop …",
+        Order::Restart => "Restart …",
+    }
+}
+
+fn people(state: &State, ui: &mut Ui) {
+    ui.weak("Who is logged in, and what all programs of each user use together.");
+    ui.add_space(4.0);
+    let nothing = Snapshot::default();
+    let snapshot = state.snapshot.as_ref().unwrap_or(&nothing);
+    if snapshot.processes.is_empty() {
+        ui.weak("Looking for programs …");
+        return;
+    }
+    let users = users::lines(&state.system.accounts, &snapshot.processes);
+    let lines: Vec<_> = users.iter().map(Line::Item).collect();
+    let texts = |user: &users::UserLine| {
+        let word = if user.processes == 1 {
+            "process"
+        } else {
+            "processes"
+        };
+        let state = format!("{}  ·  {} {word}", user.state, user.processes);
+        (clean(&user.name), "", state)
+    };
+    list(&lines, ui, texts, |user, ui| {
+        let uses = &user.uses;
+        let memory = uses.memory.map_or(format::MISSING.into(), format::bytes);
+        for (name, value) in [
+            ("Disk", speed(uses.disk)),
+            ("Memory", memory),
+            ("CPU", format::optional(uses.load, 1, "%")),
+        ] {
+            ui.allocate_ui(vec2(96.0, ROW), |ui| {
+                ui.set_min_width(96.0);
+                ui.strong(value);
+                ui.weak(RichText::new(name).size(look::SMALL));
+            });
+        }
+    });
+}
+
+fn dialog(service: &Service, order: Order, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let modal = egui::Modal::new(egui::Id::unique("service")).show(ui.ctx(), |ui| {
+        ui.set_width(440.0);
+        let verb = match order {
+            Order::Start => "Start",
+            Order::Stop => "Stop",
+            Order::Restart => "Restart",
+        };
+        ui.heading(format!("{verb} “{}”?", clean(&service.title)));
+        ui.add_space(6.0);
+        ui.weak(clean(&service.id.name));
+        ui.label(match (order, service.at_start) {
+            (Order::Restart, _) => "What needs it stops working for a moment.",
+            (_, Some(true)) => {
+                "What needs it stops working until you start it again. It also starts again with \
+                 the computer."
+            }
+            _ => "What needs it stops working until you start it again.",
+        });
+        if let Some(warning) = warning(&service.id.name) {
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
+        }
+        if service.id.scope == Scope::System {
+            ui.label("Linux asks for your password.");
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let cancel = ui.button("Cancel");
+            // So that the Enter key never stops anything by accident.
+            if ui.memory(|memory| memory.focused().is_none()) {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                actions.push(Action::CancelOrder);
+            }
+            if look::danger_button(ui, &format!("{verb} service")).clicked() {
+                actions.push(Action::ConfirmOrder);
+            }
+        });
+    });
+    if modal.should_close() {
+        actions.push(Action::CancelOrder);
+    }
+}
+
+/// What will be missed at once.
+fn warning(name: &str) -> Option<&'static str> {
+    const NETWORK: [&str; 4] = ["NetworkManager", "wpa_supplicant", "iwd", "networking"];
+    const SOUND: [&str; 3] = ["pipewire", "wireplumber", "pulseaudio"];
+    let one_of = |names: &[&str]| names.iter().any(|start| name.starts_with(start));
+    if one_of(&NETWORK) {
+        Some("You will have no network and no internet.")
+    } else if one_of(&SOUND) {
+        Some("You will hear no sound.")
+    } else if one_of(&["bluetooth"]) {
+        Some("A keyboard or mouse with Bluetooth will stop working.")
+    } else {
+        None
+    }
+}

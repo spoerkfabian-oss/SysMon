@@ -44,6 +44,10 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `apps` | The apps in the menu of the desktop with names and icons, and which process belongs to which. Read in the background each time the tab is opened |
 | `processes` | Groups and sorts processes, says which are protected, and ends them. The only place that ends programs |
 | `control` | Pauses programs, changes their priority and their cores. Asks for the password with `pkexec` only to raise a priority |
+| `system` | What the tab "Processes" shows beside the programs, and what is being changed there |
+| `autostart` | Programs that start after logging in. Switches them with files in `~/.config/autostart`, never touches the originals |
+| `services` | Reads and orders services with `systemctl`, which asks for the password through the desktop |
+| `users` | Who is logged in (`loginctl`), and sums per user |
 | `background` | The process without a window that warns and keeps values (`--background`). One per user, ends after logging out |
 | `warnings` | Pure decisions about what is wrong and when to tell it; sends messages with `gdbus` |
 | `settings` | What is switched on, in `~/.config/sysmon-desktop/settings.json` |

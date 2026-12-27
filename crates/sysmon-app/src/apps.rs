@@ -181,16 +181,21 @@ struct Entry {
     icon: Option<String>,
 }
 
-/// Reads a `.desktop` file. `None` if it is not for the menu.
-fn desktop_entry(text: &str) -> Option<Entry> {
+/// The main part of a `.desktop` file.
+pub(crate) fn desktop_values(text: &str) -> HashMap<&str, &str> {
     let lines = text.lines().map(str::trim);
     let lines = lines.skip_while(|line| *line != "[Desktop Entry]").skip(1);
-    let values: HashMap<&str, &str> = lines
+    lines
         .take_while(|line| !line.starts_with('['))
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(key, value)| (key.trim(), value.trim()))
-        .collect();
+        .collect()
+}
+
+/// Reads a `.desktop` file. `None` if it is not for the menu.
+fn desktop_entry(text: &str) -> Option<Entry> {
+    let values = desktop_values(text);
     let is = |key, wanted| values.get(key) == Some(&wanted);
     if !is("Type", "Application") || is("NoDisplay", "true") || is("Hidden", "true") {
         return None;

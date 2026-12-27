@@ -13,14 +13,18 @@ use tempfile::TempDir;
 
 use crate::apps::Apps;
 use crate::archive::Archive;
+use crate::autostart::Folders;
 use crate::control::Control;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
 use crate::processes::{Choice, Ended};
+use crate::services::{Condition, Order, Service};
 use crate::settings::{Corner, Settings};
 use crate::state::{Action, Asked, Effect, Listing, Page, Recording, Search, Tab, Update};
+use crate::system::Section;
 use crate::table::Saved;
 use crate::update::{Origin, Package, Release, UpdateError};
+use crate::users::Account;
 
 fn program() -> Headless {
     Headless::new(vec2(1200.0, 700.0), 1.0)
@@ -1176,6 +1180,7 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
         id: id.with_pid(pid),
         parent: 1,
         paused: false,
+        user: Some(if own { 1000 } else { 0 }),
         nice: 0,
         name: name.into(),
         load: Some(load),
@@ -2001,4 +2006,178 @@ fn the_tree_can_be_opened_and_closed() {
         2,
         "all that the line shows"
     );
+}
+
+/// Some programs that start after logging in, and where they are.
+fn login_folder() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    Folders::below(dir.path());
+    for (file, name, more) in [
+        (
+            "own/autostart/cloud",
+            "Cloud Storage",
+            "Comment=Keeps your files up to date",
+        ),
+        ("own/autostart/chat", "Chat", "Hidden=true"),
+        ("shared/updates", "Software Updates", "NoDisplay=true"),
+        (
+            "shared/keys",
+            "Password Keeper",
+            "X-GNOME-Autostart-Phase=PreDisplayServer",
+        ),
+    ] {
+        let text = format!("[Desktop Entry]\nName={name}\nExec=/usr/bin/x --start\n{more}\n");
+        fs::write(dir.path().join(format!("{file}.desktop")), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn a_program_is_kept_from_starting_after_logging_in() {
+    let dir = login_folder();
+    let mut program = list_with_apps();
+    program.app.login = Some(Folders::below(dir.path()));
+    program.app.act(Action::ShowSection(Section::Login));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "Your programs (2)") && shows(&program, "Keeps your files"));
+    assert!(shows(&program, "Needed by the desktop (1)"));
+    let state = |program: &Headless| -> Vec<_> {
+        let entries = program.app.state.system.login.as_ref().unwrap().iter();
+        entries
+            .map(|entry| (entry.name.clone(), entry.on))
+            .collect()
+    };
+    let before = state(&program);
+    assert_eq!(before[1], ("Cloud Storage".into(), true));
+    let file = "cloud.desktop".to_owned();
+    program.app.act(Action::SwitchLogin(file, false));
+    program.app.finish_jobs();
+    assert_eq!(state(&program)[1], ("Cloud Storage".into(), false));
+    assert!(program.app.state.system.working.is_none());
+    // A problem is told.
+    program
+        .app
+        .act(Action::SwitchLogin("gone/x.desktop".into(), true));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "This could not be changed"));
+}
+
+fn some_services() -> Vec<Service> {
+    vec![
+        Service::with("backup.service", "Nightly backup", Condition::Failed),
+        Service::with("bluetooth.service", "Bluetooth service", Condition::Running),
+        Service::with("cups.service", "Printers", Condition::Running),
+        Service::with(
+            "dbus.service",
+            "Messages between programs",
+            Condition::Running,
+        ),
+        Service::with("ssh.service", "Remote login", Condition::Stopped),
+        Service::with("keymap.service", "Set the keyboard", Condition::Done),
+    ]
+}
+
+#[test]
+fn a_service_is_only_stopped_after_a_question() {
+    let mut program = list_with_apps();
+    program.app.find_services = || Ok(some_services());
+    program.app.act(Action::ShowSection(Section::Services));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "Ended with an error (1)") && shows(&program, "Running (3)"));
+    let state = &mut program.app.state;
+    let services = some_services();
+    let (bluetooth, bus, ssh) = (&services[1].id, &services[3].id, &services[4].id);
+    assert_eq!(
+        state.apply(Action::AskOrder(bus.clone(), Order::Stop)),
+        None
+    );
+    assert!(state.system.asking.is_none(), "the system needs it");
+    assert_eq!(
+        state.apply(Action::AskOrder(bluetooth.clone(), Order::Stop)),
+        None
+    );
+    program.wait();
+    assert!(shows(&program, "Stop “Bluetooth service”?"));
+    assert!(shows(&program, "A keyboard or mouse with Bluetooth"));
+    // The Enter key must not stop anything by accident.
+    program.key(Key::Enter);
+    assert!(program.app.state.system.asking.is_none());
+    assert!(program.app.state.system.working.is_none());
+    let state = &mut program.app.state;
+    state.apply(Action::AskOrder(bluetooth.clone(), Order::Stop));
+    let effect = state.apply(Action::ConfirmOrder);
+    assert_eq!(
+        effect,
+        Some(Effect::OrderService(bluetooth.clone(), Order::Stop))
+    );
+    // One after the other.
+    assert_eq!(
+        state.apply(Action::AskOrder(ssh.clone(), Order::Start)),
+        None
+    );
+    let problem = Err("Nothing was changed: the password was not entered.".into());
+    let read = state.apply(Action::SystemChanged(problem));
+    assert_eq!(read, Some(Effect::ReadServices));
+    program.wait();
+    assert!(shows(&program, "the password was not entered"));
+    let state = &mut program.app.state;
+    let start = state.apply(Action::AskOrder(ssh.clone(), Order::Start));
+    assert_eq!(start, Some(Effect::OrderService(ssh.clone(), Order::Start)));
+    // This list is older than the start, so it is read once more.
+    state.apply(Action::SystemChanged(Ok(())));
+    let read = state.apply(Action::ServicesRead(Ok(some_services())));
+    assert_eq!(read, Some(Effect::ReadServices));
+    assert_eq!(state.apply(Action::ServicesRead(Ok(some_services()))), None);
+}
+
+#[test]
+fn users_are_shown_with_what_they_use() {
+    let mut program = list_with_apps();
+    program.app.find_users = || vec![Account::with(1000, "anna", Some(true))];
+    program.app.act(Action::ShowSection(Section::Users));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "anna") && shows(&program, "At the screen now  ·  3 processes"));
+    assert!(shows(&program, "57.0%"));
+    // Back to the programs, with their apps.
+    program.app.act(Action::ShowSection(Section::Programs));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "Web Browser (3)"));
+}
+
+/// Pictures of the sections beside the programs, for looking at them.
+#[test]
+#[ignore]
+fn system_picture() {
+    let folder = std::path::PathBuf::from(std::env::var_os("GRAPHS").unwrap());
+    let dir = login_folder();
+    let mut program = list_with_apps();
+    program.app.login = Some(Folders::below(dir.path()));
+    program.app.find_services = || Ok(some_services());
+    program.app.find_users = || vec![Account::with(1000, "anna", Some(true))];
+    for (size, name) in [(vec2(1100.0, 560.0), ""), (vec2(640.0, 480.0), "-small")] {
+        program.size = size;
+        for (section, file) in [
+            (Section::Programs, "programs"),
+            (Section::Login, "login"),
+            (Section::Services, "services"),
+            (Section::Users, "users"),
+        ] {
+            program.app.act(Action::ShowSection(section));
+            program.app.finish_jobs();
+            program.wait();
+            let file = folder.join(format!("s-{file}{name}.png"));
+            crate::cli::save(&program.screenshot(), &file).unwrap();
+        }
+    }
+    program.app.act(Action::ShowSection(Section::Services));
+    program.app.finish_jobs();
+    let id = some_services()[1].id.clone();
+    program.app.act(Action::AskOrder(id, Order::Stop));
+    program.wait();
+    crate::cli::save(&program.screenshot(), &folder.join("s-ask.png")).unwrap();
 }

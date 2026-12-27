@@ -13,7 +13,7 @@ Drag the free part of the top row to move the window. A double click there makes
 
 ## SysMon is careful
 - It never deletes anything for good. It only moves things to the trash, and only after you agree.
-- It works without the rights of an administrator. Linux asks for your password only when you install an update or raise a priority.
+- It works without the rights of an administrator. Linux asks for your password only when you install an update, raise a priority or change a service.
 - A value that Linux does not tell is shown as **–**, never as an invented number.
 
 # space: Disk space
@@ -154,6 +154,28 @@ All of this lasts until the program ends.
 2. Agree. The program is asked politely to stop.
 
 What you have not saved in that program is lost. Programs of the system and those that your desktop needs cannot be ended here.
+
+# login: Start and services
+The tab **Processes** has a row at the top. Besides the programs it shows what starts by itself, the services and the users.
+
+## At login
+These programs start after you log in. Many of them make logging in slower.
+
+- Take the tick away and a program no longer starts by itself. It stays installed, and you can start it from the menu.
+- The change counts from the next login. Set the tick again to undo it.
+- What the desktop itself needs has no tick.
+
+## Services
+A service works in the background, for example for printers or Bluetooth.
+
+- **Ended with an error** comes first. **Start** tries it again.
+- **Restart …** often helps when something hangs, for example the sound.
+- **Stop …** lasts until you start it again or, for most, until the computer starts again.
+
+If you do not know a service, leave it as it is. What the whole system needs cannot be stopped here.
+
+## Users
+Everybody who is logged in, and what all their programs use together.
 
 # warnings: Warnings
 SysMon tells you with a message of your desktop when

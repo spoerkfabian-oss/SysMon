@@ -27,6 +27,10 @@
   everybody, expert functions behind a switch; services may also be started and stopped (with the password that Linux
   asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
+- 2026-12-27: Start and services. Switching off writes `Hidden=true`, which all desktops and systemd know. A program
+  of the system is covered by a small file in `~/.config/autostart`; SysMon only takes away a file that is exactly the
+  one it wrote. Services are read with one `systemctl show`, every 10 seconds while they are on the screen.
+  Tested with a real systemd in a namespace of its own (`a_real_service`); the password window of the desktop is not.
 - 2026-12-27: Control of programs. A normal user may lower a priority but not raise it again, so "Usual priority …"
   uses `pkexec renice`. The saver mode therefore only limits the cores (the last quarter), because that can be undone
   without a password. System programs and those of the desktop stay protected, as with ending.

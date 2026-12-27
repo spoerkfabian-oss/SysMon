@@ -525,6 +525,7 @@ mod tests {
             id: id.with_pid(pid),
             parent: 1,
             paused: false,
+            user: Some(if own { 1000 } else { 0 }),
             nice: 0,
             name: name.into(),
             load,

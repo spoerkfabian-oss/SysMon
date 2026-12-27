@@ -3,6 +3,7 @@
 mod app;
 mod apps;
 mod archive;
+mod autostart;
 mod background;
 mod cli;
 mod control;
@@ -18,13 +19,16 @@ mod overlay;
 mod picker;
 mod processes;
 mod raster;
+mod services;
 mod settings;
 mod state;
+mod system;
 mod table;
 mod trace;
 mod trash;
 mod ui;
 mod update;
+mod users;
 mod warnings;
 mod window;
 

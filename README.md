@@ -8,6 +8,7 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with three tabs:
   minimum and maximum, network, graphs of the last minute, fans, power, graphics cards of NVIDIA, AMD
   and Intel, and battery.
 - **Processes**: the running programs sorted into apps and the rest, with what they use, and a way to end, pause and slow them down.
+  Also what starts after logging in, the services and the users.
 
 SysMon needs no root rights. It never deletes your files. It changes them only if you move them to the
 trash yourself, and it asks before that. It also asks before it ends a program.
@@ -50,6 +51,8 @@ update itself.
   it. Click a title such as "CPU" to sort, or type into "Search". The arrow shows the single processes.
 - Click a program for its details at the right: graphs, open files, connections, and the buttons "Pause",
   "Lower priority" and "Saver mode". Tick "Tree" to see which program has started which.
+- In the tab "Processes", "At login" switches off programs that start by themselves, "Services" starts and stops
+  services after a question, and "Users" shows who is logged in.
 - To end a program, click it, then "End program …", and confirm. Programs of the system and those
   your desktop needs cannot be ended here.
 - "Largest files" above the list shows the 500 biggest files of the open folder, wherever they are in it.

@@ -16,13 +16,16 @@ use trace_client::zone;
 use crate::apps::{self, Apps};
 use crate::drives::DriveInfo;
 use crate::picker;
+use crate::services::Service;
 use crate::settings::{Settings, Store};
 use crate::state::{Action, Effect, Generation, Recording, State};
 use crate::table::{self, Saved, Table};
 use crate::trace::Tracer;
 use crate::ui::{self, Cache};
+use crate::users::Account;
 use crate::{
-    archive, background, control, files, monitor, overlay, processes, trash, update, warnings,
+    archive, autostart, background, control, files, monitor, overlay, processes, services, trash,
+    update, users, warnings,
 };
 
 /// How often the numbers of a running scan change on the screen.
@@ -58,6 +61,12 @@ pub(crate) struct App {
     pub(crate) find_apps: fn() -> Apps,
     /// Asks for a place and saves a table there.
     pub(crate) save_table: fn(Table) -> Saved,
+    /// Where the programs are that start after logging in.
+    pub(crate) login: Option<autostart::Folders>,
+    /// Reads the services of the system.
+    pub(crate) find_services: fn() -> Result<Vec<Service>, String>,
+    /// Asks who is logged in.
+    pub(crate) find_users: fn() -> Vec<Account>,
     /// Where the background program keeps its values.
     pub(crate) archive: Option<PathBuf>,
 }
@@ -91,6 +100,18 @@ impl App {
                 apps::find
             },
             save_table: table::save,
+            // Tests must never touch the desktop or the services of the user.
+            login: if cfg!(test) {
+                None
+            } else {
+                autostart::Folders::find()
+            },
+            find_services: if cfg!(test) {
+                || Ok(Vec::new())
+            } else {
+                services::list
+            },
+            find_users: if cfg!(test) { Vec::new } else { users::read },
             // Tests must never touch the values of the user.
             archive: if cfg!(test) { None } else { archive::folder() },
         }
@@ -249,6 +270,33 @@ impl App {
                 let details = Box::new(Details::read(&ids));
                 Some(Action::DetailsRead(choice, details))
             }),
+            Effect::ReadLogin => {
+                let folders = self.login.clone();
+                self.start_job(move || {
+                    let entries = folders.map(|folders| autostart::list(&folders));
+                    Some(Action::LoginRead(entries.unwrap_or_default()))
+                });
+            }
+            Effect::SwitchLogin(file, on) => {
+                let folders = self.login.clone();
+                self.start_job(move || {
+                    let switch = |folders| autostart::switch(&folders, &file, on);
+                    let result = folders.map_or(Ok(()), switch);
+                    let result = result.map_err(|e| format!("This could not be changed ({e})."));
+                    Some(Action::SystemChanged(result))
+                });
+            }
+            Effect::ReadServices => {
+                let find = self.find_services;
+                self.start_job(move || Some(Action::ServicesRead(find())));
+            }
+            Effect::OrderService(id, order) => {
+                self.start_job(move || Some(Action::SystemChanged(services::order(&id, order))));
+            }
+            Effect::ReadUsers => {
+                let find = self.find_users;
+                self.start_job(move || Some(Action::UsersRead(find())));
+            }
             Effect::SaveSettings(settings) => {
                 let Some(store) = self.store.clone() else {
                     return;

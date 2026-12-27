@@ -11,6 +11,7 @@ mod program;
 mod recording;
 mod sensors;
 mod settings;
+mod system;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -20,6 +21,7 @@ use egui::{Align, Color32, Layout, Panel, RichText, Ui, vec2};
 
 use crate::heat::hot_parts;
 use crate::state::{Action, Heat, State, Tab};
+use crate::system::Section;
 
 pub(crate) use disk::Cache;
 pub(crate) use look::apply;
@@ -79,7 +81,10 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
     match state.tab {
         Tab::Disk => disk::show(state, cache, ui, &mut actions),
         Tab::Hardware => hardware::show(state, ui, &mut actions),
-        Tab::Processes => processes::show(state, cache, ui, &mut actions),
+        Tab::Processes if state.system.section == Section::Programs => {
+            processes::show(state, cache, ui, &mut actions);
+        }
+        Tab::Processes => system::show(state, ui, &mut actions),
         Tab::Handbook => handbook::show(state, ui, &mut actions),
     }
     update::dialog(state, ui, &mut actions);

@@ -76,6 +76,8 @@ pub struct Process {
     pub gpu_memory: Option<u64>,
     /// The desktop's name for the app that it was started for, for example `org.gnome.Nautilus`.
     pub app: Option<String>,
+    /// The number of the user that it belongs to.
+    pub user: Option<u32>,
     /// Whether it belongs to the user who runs SysMon.
     pub own: bool,
     /// Whether the name is only that of a runner like `python3` or `bash`. Then another process with
@@ -174,6 +176,7 @@ impl Processes {
             let program = program.map(|path| file_name(&path));
             let script = || parse::script(&text("cmdline")?);
             let (name, runner) = name(&stat.name, program.as_deref(), script);
+            let owner = fs::metadata(&folder).ok().map(|folder| folder.uid());
             processes.push(Process {
                 id,
                 parent: stat.parent,
@@ -188,7 +191,8 @@ impl Processes {
                 gpu: Vec::new(),
                 gpu_memory: None,
                 app: app.clone().ok(),
-                own: fs::metadata(&folder).is_ok_and(|folder| folder.uid() == user),
+                user: owner,
+                own: owner == Some(user),
             });
         }
         let ended = self

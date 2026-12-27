@@ -11,7 +11,7 @@ use sysmon_sensors::{Process, Snapshot};
 
 use super::disk::Cache;
 use super::hardware::speed;
-use super::{look, program, triangle};
+use super::{look, program, system, triangle};
 use crate::apps::Apps;
 use crate::format;
 use crate::history::sum;
@@ -59,6 +59,7 @@ impl AppIcons {
 
 pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut Vec<Action>) {
     CentralPanel::default().frame(look::area()).show(ui, |ui| {
+        system::sections(state, ui, actions);
         let list = &state.processes;
         let nothing = Snapshot::default();
         let snapshot = state.snapshot.as_ref().unwrap_or(&nothing);

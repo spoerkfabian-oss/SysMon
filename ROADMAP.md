@@ -105,9 +105,9 @@ there, the ones marked "expert" only after switching them on in the settings.
 - [x] Details of a program: command, folder, running since, open files, connections, graphs of its own
 
 ## Phase 12 – Start of the computer and services
-- [ ] Programs that start with the desktop, each with a switch; switching off deletes nothing
-- [ ] Services with their state, start and stop; Linux asks for the password
-- [ ] Which users are logged in and what their programs use (only to look at)
+- [x] Programs that start with the desktop, each with a switch; switching off deletes nothing
+- [x] Services with their state, start and stop; Linux asks for the password
+- [x] Which users are logged in and what their programs use (only to look at)
 
 ## Phase 13 – More values
 - [ ] Disk: answer time, accesses per second

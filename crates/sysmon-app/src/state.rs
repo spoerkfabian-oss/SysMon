@@ -13,15 +13,19 @@ use sysmon_sensors::{
 };
 
 use crate::apps::Apps;
+use crate::autostart::Entry;
 use crate::control::Control;
 use crate::drives::DriveInfo;
 use crate::handbook::Key;
 use crate::history::History;
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, Uses, must_not_pause, protection};
+use crate::services::{Order, Service, ServiceId};
 use crate::settings::Settings;
+use crate::system::{Section, System};
 use crate::table::{self, Saved, Table};
 use crate::trash::{Checked, Outcome, Refusal};
 use crate::update::{Origin, Package, Release, UpdateError, explain_result};
+use crate::users::Account;
 
 /// The pages of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +121,21 @@ pub(crate) enum Action {
     Control(Control),
     Controlled(Result<(), String>),
     DetailsRead(Choice, Box<Details>),
+    /// Chooses what the tab with the processes shows.
+    ShowSection(Section),
+    LoginRead(Vec<Entry>),
+    /// Lets the program of this file start after logging in, or not.
+    SwitchLogin(String, bool),
+    ServicesRead(Result<Vec<Service>, String>),
+    SearchServices(String),
+    AskOrder(ServiceId, Order),
+    /// The user said yes.
+    ConfirmOrder,
+    CancelOrder,
+    /// A program was switched, or a service was started or stopped.
+    SystemChanged(Result<(), String>),
+    UsersRead(Vec<Account>),
+    CloseSystemMessage,
     /// Asks the user whether to end what is selected.
     AskEnd,
     /// The user said yes.
@@ -297,6 +316,11 @@ pub(crate) enum Effect {
     EndProcesses(Vec<ProcessId>, bool),
     ControlProcesses(Vec<ProcessId>, Control),
     ReadDetails(Choice, Vec<ProcessId>),
+    ReadLogin,
+    SwitchLogin(String, bool),
+    ReadServices,
+    OrderService(ServiceId, Order),
+    ReadUsers,
     SaveSettings(Settings),
     /// Reads them again, because another window may have changed them.
     LoadSettings,
@@ -461,6 +485,7 @@ pub(crate) struct State {
     pub(crate) notice: Option<String>,
     pub(crate) trash: Option<Trash>,
     pub(crate) processes: ProcessList,
+    pub(crate) system: System,
     pub(crate) handbook: HandbookState,
     pub(crate) settings: Settings,
     /// The settings window, if it is open.
@@ -498,6 +523,7 @@ impl State {
             notice: None,
             trash: None,
             processes: ProcessList::default(),
+            system: System::default(),
             handbook: HandbookState {
                 chapter: "start",
                 search: String::new(),
@@ -567,6 +593,9 @@ impl State {
         match action {
             Action::SelectTab(tab) => {
                 self.tab = tab;
+                if tab == Tab::Processes && self.system.section != Section::Programs {
+                    return self.system.read();
+                }
                 // Every time, because apps are installed and removed.
                 return self.shows_processes().then_some(Effect::FindApps);
             }
@@ -795,6 +824,30 @@ impl State {
             }
             Action::ProcessesEnded(ended) => self.processes_ended(ended),
             Action::CloseProcessMessage => self.processes.message = None,
+            Action::ShowSection(section) => {
+                let effect = self.system.show(section);
+                // The apps may never have been looked for.
+                return effect.or_else(|| self.shows_programs().then_some(Effect::FindApps));
+            }
+            Action::LoginRead(entries) => {
+                self.system.login = Some(entries);
+                return self.system.arrived();
+            }
+            Action::SwitchLogin(file, on) => return self.system.switch(file, on),
+            Action::ServicesRead(services) => {
+                self.system.services = Some(services);
+                return self.system.arrived();
+            }
+            Action::UsersRead(accounts) => {
+                self.system.accounts = accounts;
+                return self.system.arrived();
+            }
+            Action::SearchServices(text) => self.system.search = text,
+            Action::AskOrder(id, order) => return self.system.order(&id, order),
+            Action::ConfirmOrder => return self.system.confirm(),
+            Action::CancelOrder => self.system.asking = None,
+            Action::SystemChanged(result) => return self.system.done(result),
+            Action::CloseSystemMessage => self.system.message = None,
             Action::ShowList(listing) => {
                 if let Some(view) = &mut self.view {
                     view.listing = listing;
@@ -980,10 +1033,14 @@ impl State {
                     table.add(snapshot.time.as_secs() as i64, table::measure(&snapshot));
                     full = table.len() >= LONGEST_RECORDING;
                 }
+                let time = snapshot.time;
                 self.snapshot = Some(*snapshot);
                 self.note_program();
                 if full {
                     return self.apply(Action::StopRecording);
+                }
+                if self.tab == Tab::Processes && self.system.section != Section::Programs {
+                    return self.system.tick(time);
                 }
                 return self.read_details();
             }
@@ -1017,9 +1074,13 @@ impl State {
         }
     }
 
+    fn shows_programs(&self) -> bool {
+        self.tab == Tab::Processes && self.system.section == Section::Programs
+    }
+
     /// Reads more about the chosen program, one at a time.
     fn read_details(&mut self) -> Option<Effect> {
-        if self.tab != Tab::Processes || self.processes.reading {
+        if !self.shows_programs() || self.processes.reading {
             return None;
         }
         let ids: Vec<_> = self.chosen().iter().map(|process| process.id).collect();

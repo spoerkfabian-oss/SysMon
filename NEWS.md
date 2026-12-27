@@ -3,6 +3,9 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Processes: "At login" shows which programs start by themselves, each with a switch.
+- Processes: "Services" shows what works in the background, and can start, restart and stop it.
+- Processes: "Users" shows who is logged in and what their programs use.
 - Processes: click a program for its own graphs, open files, connections and more.
 - Processes: pause a program, lower its priority, choose its cores, or switch on the saver mode.
 - Processes: tick "Tree" to see which program has started which.
