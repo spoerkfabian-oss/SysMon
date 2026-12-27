@@ -1553,6 +1553,61 @@ fn every_name_of_a_graph_hides_one() {
 }
 
 #[test]
+fn the_own_limit_for_heat() {
+    let sys = tempfile::tempdir().unwrap();
+    let chip = sys.path().join("class/hwmon/hwmon9");
+    fs::create_dir_all(&chip).unwrap();
+    for (file, text) in [
+        ("name", "amdgpu"),
+        ("temp1_input", "70000"),
+        ("temp1_label", "edge"),
+        ("temp2_input", "95000"),
+        ("temp2_label", "junction"),
+        ("temp2_crit", "110000"),
+    ] {
+        fs::write(chip.join(file), text).unwrap();
+    }
+    let mut reader = Reader::new(Roots {
+        proc: sys.path().join("proc"),
+        sys: sys.path().into(),
+        ..Roots::default()
+    });
+    let sample = reader.sample(Duration::ZERO);
+    let hot = |limit| {
+        let parts = crate::heat::hot_parts(&sample, limit).into_iter();
+        parts.map(|part| part.value).collect::<Vec<_>>()
+    };
+    assert_eq!(hot(Some(65)), ["70 °C"]);
+    assert!(hot(Some(90)).is_empty(), "the junction is always hotter");
+    assert!(hot(None).is_empty());
+}
+
+#[test]
+fn a_pause_misses_no_peak_and_ends_in_lists_that_are_read_again() {
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let sys = tempfile::tempdir().unwrap();
+    let mut reader = laptop(&sys);
+    let mut sample = |value: f64, paused| {
+        program.app.act(Action::Pause(paused));
+        let file = sys.path().join("class/hwmon/hwmon0/temp1_input");
+        fs::write(file, (value * 1000.0).to_string()).unwrap();
+        let sample = reader.sample(Duration::ZERO);
+        let main = crate::history::cpu_temperature(&sample.sensors)
+            .unwrap()
+            .clone();
+        program.app.act(Action::Sample(Box::new(sample)));
+        program.app.state.range(&main).max
+    };
+    assert_eq!(sample(50.0, false), 50.0);
+    assert_eq!(sample(95.0, true), 95.0);
+    program.app.act(Action::SelectTab(Tab::Processes));
+    program.app.act(Action::Pause(true));
+    program.app.act(Action::ShowSection(Section::Services));
+    assert!(!program.app.state.paused);
+}
+
+#[test]
 fn values_can_stand_still() {
     let mut program = program();
     program.app.act(Action::SelectTab(Tab::Hardware));

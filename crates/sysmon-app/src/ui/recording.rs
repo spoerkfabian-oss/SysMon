@@ -15,7 +15,7 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if ui
                         .button("Record")
                         .on_hover_text(
-                            "Notes all values as often as they are measured, until you stop it.",
+                            "Notes all values, at most once per second, until you stop it.",
                         )
                         .clicked()
                     {

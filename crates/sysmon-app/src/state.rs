@@ -19,7 +19,9 @@ use crate::apps::Apps;
 use crate::autostart::Entry;
 use crate::control::Control;
 use crate::drives::DriveInfo;
+use crate::graphs::HiddenGraphs;
 use crate::handbook::Key;
+use crate::heat::has_own_limit;
 use crate::history::History;
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, Uses, must_not_pause, protection};
 use crate::services::{Order, Service, ServiceId};
@@ -168,6 +170,8 @@ pub(crate) enum Action {
     ExportHistory,
     HistoryExported(Saved),
     /// Asks the user whether to delete the kept values.
+    /// Shows or hides the graph with this name on this page.
+    ShowGraph(Page, &'static str, bool),
     ShowSettings(SettingsGroup),
     /// Asks whether all settings may become as usual, or no longer.
     AskUsual(bool),
@@ -360,6 +364,8 @@ pub(crate) enum Effect {
     ReadUsers,
     ReadUsage,
     SaveSettings(Settings),
+    /// Only these, because another window may have changed the rest.
+    SaveGraphs(HiddenGraphs),
     /// Reads them again, because another window may have changed them.
     LoadSettings,
     /// Shows a warning that means nothing.
@@ -881,6 +887,7 @@ impl State {
             }
             Action::ShowSection(section) => {
                 let effect = self.system.show(section);
+                self.go_on();
                 // The apps may never have been looked for.
                 return effect.or_else(|| self.shows_programs().then_some(Effect::FindApps));
             }
@@ -1013,6 +1020,10 @@ impl State {
                 }
             }
             Action::CloseSettings => self.settings_window = None,
+            Action::ShowGraph(page, name, shown) => {
+                self.settings.hidden = self.settings.hidden.with(&page, name, shown);
+                return Some(Effect::SaveGraphs(self.settings.hidden));
+            }
             Action::ShowSettings(group) => {
                 if let Some(window) = &mut self.settings_window {
                     *window = SettingsWindow {
@@ -1095,11 +1106,6 @@ impl State {
             Action::ResetRanges => self.ranges.clear(),
             Action::Pause(paused) => self.paused = paused,
             Action::Sample(snapshot) => {
-                let full = self.record(&snapshot);
-                if self.paused {
-                    return full.then(|| self.apply(Action::StopRecording))?;
-                }
-                self.history.add(&snapshot);
                 for sensor in &snapshot.sensors {
                     let value = sensor.value;
                     let first = Range {
@@ -1110,6 +1116,11 @@ impl State {
                     range.min = range.min.min(value);
                     range.max = range.max.max(value);
                 }
+                let full = self.record(&snapshot);
+                if self.paused {
+                    return full.then(|| self.apply(Action::StopRecording))?;
+                }
+                self.history.add(&snapshot);
                 let time = snapshot.time;
                 self.snapshot = Some(*snapshot);
                 self.note_program();
@@ -1153,7 +1164,13 @@ impl State {
     /// changed just now.
     fn go_on(&mut self) {
         let snapshot = self.snapshot.as_ref();
-        if self.shows_processes() && snapshot.is_none_or(|s| s.processes.is_empty()) {
+        let empty = self.shows_processes() && snapshot.is_none_or(|s| s.processes.is_empty());
+        // These lists are read again from time to time.
+        let lists = matches!(
+            self.system.section,
+            Section::Login | Section::Services | Section::History
+        );
+        if empty || self.tab == Tab::Processes && lists {
             self.paused = false;
         }
     }
@@ -1440,18 +1457,24 @@ pub(crate) fn heat(value: f64, high: Option<f64>, critical: Option<f64>) -> Heat
     }
 }
 
-/// The urgency of a sensor. Only temperatures can be hot.
-pub(crate) fn sensor_heat(sensor: &Sensor) -> Heat {
-    match sensor.kind {
-        SensorKind::Temperature => heat(sensor.value, sensor.high, sensor.critical),
+/// The urgency of a sensor. Only temperatures can be hot. The user's own `limit` in °C counts instead
+/// of that of the maker where it applies.
+pub(crate) fn sensor_heat(sensor: &Sensor, limit: Option<u8>) -> Heat {
+    let own = limit.filter(|_| has_own_limit(sensor));
+    match (sensor.kind, own) {
+        (SensorKind::Temperature, Some(limit)) => heat(sensor.value, Some(limit.into()), None),
+        (SensorKind::Temperature, None) => heat(sensor.value, sensor.high, sensor.critical),
         _ => Heat::Normal,
     }
 }
 
-/// The urgency of a graphics card.
-pub(crate) fn gpu_heat(gpu: &Gpu) -> Heat {
+/// The urgency of a graphics card, with the user's own `limit` in °C.
+pub(crate) fn gpu_heat(gpu: &Gpu, own: Option<u8>) -> Heat {
     let limit = |limit: Option<f32>| limit.map(f64::from);
     gpu.temperature.map_or(Heat::Normal, |value| {
+        if let Some(limit) = own {
+            return heat(value.into(), Some(limit.into()), None);
+        }
         heat(value.into(), limit(gpu.high), limit(gpu.critical))
     })
 }
@@ -1528,9 +1551,9 @@ mod tests {
             critical,
             ..Gpu::default()
         };
-        assert_eq!(gpu_heat(&gpu(None)), Heat::Hot);
-        assert_eq!(gpu_heat(&gpu(Some(110.0))), Heat::Normal);
-        assert_eq!(gpu_heat(&Gpu::default()), Heat::Normal);
+        assert_eq!(gpu_heat(&gpu(None), None), Heat::Hot);
+        assert_eq!(gpu_heat(&gpu(Some(110.0)), None), Heat::Normal);
+        assert_eq!(gpu_heat(&Gpu::default(), None), Heat::Normal);
     }
 
     #[test]

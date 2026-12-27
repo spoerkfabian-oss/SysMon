@@ -50,6 +50,8 @@ pub(crate) struct App {
     waiting: Option<update::Waiting>,
     /// Whether the samples need the running processes.
     wishes: Arc<Wishes>,
+    /// The size of the text that the window was told last.
+    zoom: f32,
     tracer: Arc<Tracer>,
     /// Where the settings are kept. `None` in tests and pictures.
     store: Option<Arc<Store>>,
@@ -92,6 +94,7 @@ impl App {
             trash_command: trash::command(),
             waiting: None,
             wishes: Arc::default(),
+            zoom: 1.0,
             tracer: Arc::default(),
             store: None,
             start_background: background::start,
@@ -175,6 +178,14 @@ impl App {
     /// Draws one frame and does what the user wants.
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
         self.news();
+        // Bigger text needs a bigger window. Only now, because a new size of the text counts from the
+        // next frame on.
+        let zoom = self.ctx.zoom_factor();
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            let command = egui::ViewportCommand::MinInnerSize(LEAST_SIZE);
+            self.ctx.send_viewport_cmd(command);
+        }
         for action in ui::show(&self.state, &mut self.cache, ui) {
             self.act(action);
             ui.ctx().request_repaint();
@@ -214,9 +225,6 @@ impl App {
         }
         if settings.size != before.size {
             self.ctx.set_zoom_factor(f32::from(settings.size) / 100.0);
-            // Bigger text needs a bigger window.
-            let command = egui::ViewportCommand::MinInnerSize(LEAST_SIZE);
-            self.ctx.send_viewport_cmd(command);
         }
         format::use_fahrenheit(settings.fahrenheit);
         self.wishes
@@ -327,6 +335,17 @@ impl App {
                 self.start_job(move || {
                     let days = folder.map_or(Vec::new(), |folder| usage::load(&folder));
                     Some(Action::UsageRead(days))
+                });
+            }
+            Effect::SaveGraphs(graphs) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                store.set_graphs(graphs);
+                self.start_job(move || {
+                    let problem = store.save().err();
+                    let problem = problem.map(|e| format!("This could not be changed ({e})."));
+                    Some(Action::SettingsLoaded(store.load(), problem))
                 });
             }
             Effect::SaveSettings(settings) => {

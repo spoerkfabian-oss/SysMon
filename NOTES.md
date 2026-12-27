@@ -28,8 +28,8 @@
   asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
 - 2026-12-27: Finer settings. Limits are a few fixed choices and not free numbers: easier to click, and nothing
-  senseless can be entered. An own heat limit replaces the maker's for processor and graphics card in messages and in
-  the red line; the colour of a single number still follows the maker. "Usual settings" never switches the keeping of
+  senseless can be entered. An own heat limit replaces the maker's for processor and graphics card everywhere,
+  except for the two hottest places inside AMD cards. "Usual settings" never switches the keeping of
   values on again. Saved tables keep °C, so that old and new ones fit together.
 - 2026-12-27: What programs used in the last days. The background process keeps only names and sums, one small file
   per day, written every minute. It does not know the apps, because their icons need memory; the window adds

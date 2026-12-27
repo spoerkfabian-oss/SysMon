@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::state::Page;
 
-/// The graphs that can be hidden, by the names of their pages. The biggest one of a page always stays.
+/// The graphs that can be hidden, by the names of their pages. The biggest one of a part always stays.
 const ALL: [(&str, &str); 39] = [
     ("Overview", "CPU, every core"),
     ("Overview", "Memory and swap"),

@@ -263,12 +263,10 @@ impl View<'_> {
         let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
         let button = egui::Button::new(RichText::new("Graphs …").size(look::SMALL)).small();
         MenuButton::from_button(button).config(config).ui(ui, |ui| {
-            let mut settings = self.state.settings;
             for name in names {
-                let mut shown = settings.hidden.shows(self.page, name);
+                let mut shown = self.shows(name);
                 if ui.checkbox(&mut shown, name).changed() {
-                    settings.hidden = settings.hidden.with(self.page, name, shown);
-                    actions.push(Action::ChangeSettings(settings));
+                    actions.push(Action::ShowGraph(self.page.clone(), name, shown));
                 }
             }
         });
@@ -287,7 +285,7 @@ impl View<'_> {
             }),
             Page::Gpu(id) => {
                 let gpu = snapshot.gpus.iter().find(|gpu| gpu.id == *id);
-                gpu.map(|gpu| about_gpu(gpu, ui))
+                gpu.map(|gpu| about_gpu(gpu, self.heat_limit(), ui))
             }
             Page::Battery(name) => self.battery(name).map(|b| self.about_battery(b)),
             Page::Sensors => Some(About {
@@ -460,6 +458,10 @@ impl View<'_> {
         }
     }
 
+    fn heat_limit(&self) -> Option<u8> {
+        self.state.settings.heat_limit
+    }
+
     /// Whether the user wants this graph.
     fn shows(&self, name: &str) -> bool {
         self.state.settings.hidden.shows(self.page, name)
@@ -478,7 +480,7 @@ impl View<'_> {
         let sensor = cpu_temperature(&snapshot.sensors);
         let mut tiles = vec![meter("CPU", snapshot.cpu.load, "%", ACCENT)];
         if let Some(sensor) = sensor {
-            let color = temperature_color(sensor_heat(sensor), ACCENT);
+            let color = temperature_color(sensor_heat(sensor, self.heat_limit()), ACCENT);
             tiles.push(Meter {
                 text: format::degrees(Some(sensor.value)),
                 ..meter("CPU temperature", Some(sensor.value as f32), "", color)
@@ -640,7 +642,7 @@ impl View<'_> {
 
     fn about_cpu(&self, cpu: &Cpu, ui: &Ui) -> About {
         let temperature = cpu_temperature(&self.snapshot.sensors);
-        let heat = temperature.map_or(Heat::Normal, sensor_heat);
+        let heat = temperature.map_or(Heat::Normal, |s| sensor_heat(s, self.heat_limit()));
         let degrees = temperature.map(|sensor| format::sensor(sensor.kind, sensor.value));
         let mut hints = Vec::new();
         if !sensors::shows_cpu_power(&self.snapshot.sensors) {
@@ -692,7 +694,8 @@ impl View<'_> {
         let title = ("Programs that work the most", Sorting::Load, ACCENT);
         self.top(ui, title, Some(100.0), actions);
         let sensors = &self.snapshot.sensors;
-        let heat = cpu_temperature(sensors).map_or(Heat::Normal, sensor_heat);
+        let heat = cpu_temperature(sensors);
+        let heat = heat.map_or(Heat::Normal, |s| sensor_heat(s, self.heat_limit()));
         let color = temperature_color(heat, ACCENT);
         let clock_of = |(place, core): (usize, &Core)| {
             let color = rainbow(place, cpu.cores.len());
@@ -1029,7 +1032,7 @@ impl View<'_> {
             Some(total) => Scale::Fixed(total as f64),
             None => Scale::Highest(LEAST_GPU_MEMORY),
         };
-        let color = temperature_color(gpu_heat(gpu), GPU);
+        let color = temperature_color(gpu_heat(gpu, self.heat_limit()), GPU);
         let temperature = line(Series::GpuTemperature(gpu.id), color, "Temperature");
         let fan = vec![line(Series::GpuFan(gpu.id), GPU, "Fan")];
         charts.extend([
@@ -1168,7 +1171,7 @@ fn about_network(network: &Network, addresses: &[(String, IpAddr)]) -> About {
     }
 }
 
-fn about_gpu(gpu: &Gpu, ui: &Ui) -> About {
+fn about_gpu(gpu: &Gpu, heat_limit: Option<u8>, ui: &Ui) -> About {
     let mut about = About {
         title: "GPU".into(),
         product: Some(gpu_name(gpu).to_owned()),
@@ -1210,7 +1213,7 @@ fn about_gpu(gpu: &Gpu, ui: &Ui) -> About {
         about.values.push(value("Memory", text).line(MEMORY));
     }
     about.values.extend([
-        value("Temperature", degrees_of(gpu)).heat(gpu_heat(gpu), ui),
+        value("Temperature", degrees_of(gpu)).heat(gpu_heat(gpu, heat_limit), ui),
         value("Power", format::optional(gpu.power, 1, "W")),
         value("Fan", fan),
     ]);

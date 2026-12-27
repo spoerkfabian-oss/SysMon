@@ -223,7 +223,7 @@ Both stay on your computer. **Settings …** switches the last days off and can 
 - **Usual settings …** brings everything back as it was in the beginning. What is kept about the last days stays as you chose it.
 
 ## Which graphs you see
-Each page in the tab Hardware has **Graphs …** at its top right. Take away the tick of what you do not need. The biggest graph always stays.
+Each page in the tab Hardware has **Graphs …** at its top right. Take away the tick of what you do not need. The biggest graph of a part, for example of the processor, always stays.
 
 ## Holding the values
 **Pause values** holds all numbers and graphs on the screen, so that you can look at them calmly. Warnings and a running recording go on. **Continue values** lets them move again.

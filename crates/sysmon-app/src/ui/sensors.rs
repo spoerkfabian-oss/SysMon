@@ -5,7 +5,7 @@ use sysmon_sensors::{Disk, Sensor, SensorKind, Snapshot};
 
 use super::{heat_color, look};
 use crate::format;
-use crate::heat::device;
+use crate::heat::{device, has_own_limit};
 use crate::state::{Action, HOT, Heat, State, sensor_heat};
 
 const ROW: f32 = 21.0;
@@ -89,7 +89,8 @@ fn kinds(state: &State, sensors: &[&Sensor], ui: &mut Ui) {
                 ui.weak(RichText::new(title).size(look::SMALL));
             }
             let range = state.range(sensor);
-            let heat = sensor_heat(sensor);
+            let limit = state.settings.heat_limit;
+            let heat = sensor_heat(sensor, limit);
             let mut value = format::sensor(kind, sensor.value);
             if heat == Heat::Hot {
                 value.push_str(" hot");
@@ -97,7 +98,7 @@ fn kinds(state: &State, sensors: &[&Sensor], ui: &mut Ui) {
             let name = |ui: &mut Ui| {
                 ui.add_space(12.0);
                 ui.add(Label::new(label(sensor)).truncate())
-                    .on_hover_text(limit_text(sensor));
+                    .on_hover_text(limit_text(sensor, limit));
             };
             let numbers = [
                 RichText::new(value).color(heat_color(heat, ui)).strong(),
@@ -155,9 +156,12 @@ pub(super) fn shows_cpu_power(sensors: &[Sensor]) -> bool {
 }
 
 /// From when on a value is shown as hot.
-fn limit_text(sensor: &Sensor) -> String {
+fn limit_text(sensor: &Sensor, own: Option<u8>) -> String {
     if sensor.kind != SensorKind::Temperature {
         return sensor.chip.clone();
+    }
+    if let Some(limit) = own.filter(|_| has_own_limit(sensor)) {
+        return format!("Hot from {} (your own limit)", format::degrees(Some(limit)));
     }
     let limits = sensor.high.into_iter().chain(sensor.critical);
     match limits.reduce(f64::min) {

@@ -107,7 +107,7 @@ fn entries(snapshot: &Snapshot, heat_limit: Option<u8>) -> Vec<Entry> {
                 format!("{}   {}", percent(cpu.load), clock(cpu_clock(cpu))),
                 degrees.unwrap_or_default(),
             ],
-            hot: temperature.is_some_and(|sensor| sensor_heat(sensor) == Heat::Hot),
+            hot: temperature.is_some_and(|sensor| sensor_heat(sensor, heat_limit) == Heat::Hot),
             color: ACCENT,
             graph: Some((Series::CpuLoad, Scale::Fixed(100.0))),
         },
@@ -176,7 +176,7 @@ fn entries(snapshot: &Snapshot, heat_limit: Option<u8>) -> Vec<Entry> {
                 gpu_name(gpu).to_owned(),
                 format!("{value}   {}", degrees.unwrap_or_default()),
             ],
-            hot: gpu_heat(gpu) == Heat::Hot,
+            hot: gpu_heat(gpu, heat_limit) == Heat::Hot,
             color: GPU,
             graph,
         });

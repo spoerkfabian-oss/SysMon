@@ -47,14 +47,14 @@ struct Line {
     heat: Heat,
 }
 
-fn lines(snapshot: &Snapshot) -> Vec<Line> {
+fn lines(snapshot: &Snapshot, heat_limit: Option<u8>) -> Vec<Line> {
     let percent = |value: Option<f32>| format::optional(value, 0, "%");
     let sensor = cpu_temperature(&snapshot.sensors);
     let mut lines = vec![Line {
         name: "CPU".into(),
         load: percent(snapshot.cpu.load),
         temperature: format::degrees(sensor.map(|sensor| sensor.value)),
-        heat: sensor.map_or(Heat::Normal, sensor_heat),
+        heat: sensor.map_or(Heat::Normal, |sensor| sensor_heat(sensor, heat_limit)),
     }];
     for (number, gpu) in snapshot.gpus.iter().enumerate() {
         lines.push(Line {
@@ -67,7 +67,7 @@ fn lines(snapshot: &Snapshot) -> Vec<Line> {
                 false => percent(gpu.load),
             },
             temperature: format::degrees(gpu.temperature),
-            heat: gpu_heat(gpu),
+            heat: gpu_heat(gpu, heat_limit),
         });
     }
     if let Some(memory) = snapshot.memory.filter(|memory| memory.total > 0) {
@@ -169,7 +169,7 @@ impl eframe::App for Overlay {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         };
-        let size = show(self.snapshot.as_ref(), ui);
+        let size = show(self.snapshot.as_ref(), settings.heat_limit, ui);
         let Some(window) = frame.winit_window() else {
             return;
         };
@@ -197,8 +197,9 @@ impl eframe::App for Overlay {
 }
 
 /// Draws the values and returns the size that they need.
-fn show(snapshot: Option<&Snapshot>, ui: &mut egui::Ui) -> Vec2 {
-    let lines = snapshot.map(lines).unwrap_or_default();
+fn show(snapshot: Option<&Snapshot>, heat_limit: Option<u8>, ui: &mut egui::Ui) -> Vec2 {
+    let lines = snapshot.map(|snapshot| lines(snapshot, heat_limit));
+    let lines = lines.unwrap_or_default();
     let frame = egui::Frame::new()
         .fill(Color32::from_black_alpha(170))
         .corner_radius(6.0)
@@ -257,14 +258,14 @@ mod tests {
             ],
             ..Snapshot::default()
         };
-        let text: Vec<_> = lines(&snapshot)
+        let text: Vec<_> = lines(&snapshot, None)
             .iter()
             .map(|line| format!("{} {} {}", line.name, line.load, line.temperature))
             .collect();
         // A missing temperature is a dash, never 0.
         let expected = ["CPU 42% –", "GPU 0 98% 95 °C", "GPU 1 asleep –", "RAM 75% "];
         assert_eq!(text, expected);
-        assert_eq!(lines(&snapshot)[1].heat, Heat::Hot);
+        assert_eq!(lines(&snapshot, None)[1].heat, Heat::Hot);
     }
 
     #[test]

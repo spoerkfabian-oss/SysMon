@@ -235,6 +235,8 @@ pub(crate) struct Store {
     file: PathBuf,
     /// What the user has changed and is not in the file yet.
     unsaved: Mutex<Option<Settings>>,
+    /// The same for the hidden graphs alone.
+    unsaved_graphs: Mutex<Option<HiddenGraphs>>,
     writing: Mutex<()>,
 }
 
@@ -243,6 +245,7 @@ impl Store {
         Self {
             file,
             unsaved: Mutex::default(),
+            unsaved_graphs: Mutex::default(),
             writing: Mutex::default(),
         }
     }
@@ -252,18 +255,40 @@ impl Store {
         *self.unsaved() = Some(settings);
     }
 
+    /// The same for the hidden graphs alone, so that everything else stays as another window left it.
+    pub(crate) fn set_graphs(&self, graphs: HiddenGraphs) {
+        *self.unsaved_graphs() = Some(graphs);
+    }
+
     /// Writes what was set last. What cannot be written is given up.
     pub(crate) fn save(&self) -> io::Result<()> {
         let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let settings = self.unsaved().take();
+        let (all, graphs) = (self.unsaved().take(), self.unsaved_graphs().take());
+        let settings = self.with(all, graphs);
         settings.map_or(Ok(()), |settings| settings.save(&self.file))
     }
 
     /// The settings that count now. Another window may have changed them.
     pub(crate) fn load(&self) -> Settings {
         let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let unsaved = *self.unsaved();
-        unsaved.unwrap_or_else(|| Settings::load(&self.file))
+        let (all, graphs) = (*self.unsaved(), *self.unsaved_graphs());
+        let changed = self.with(all, graphs);
+        changed.unwrap_or_else(|| Settings::load(&self.file))
+    }
+
+    /// The file with these changes, or nothing if there are none.
+    fn with(&self, all: Option<Settings>, graphs: Option<HiddenGraphs>) -> Option<Settings> {
+        let mut settings = match (all, graphs) {
+            (None, None) => return None,
+            (all, _) => all.unwrap_or_else(|| Settings::load(&self.file)),
+        };
+        settings.hidden = graphs.unwrap_or(settings.hidden);
+        Some(settings)
+    }
+
+    fn unsaved_graphs(&self) -> MutexGuard<'_, Option<HiddenGraphs>> {
+        let graphs = self.unsaved_graphs.lock();
+        graphs.unwrap_or_else(PoisonError::into_inner)
     }
 
     fn unsaved(&self) -> MutexGuard<'_, Option<Settings>> {
@@ -327,6 +352,24 @@ mod tests {
         assert_eq!(Settings::load(&file), Settings::default());
         fs::write(&file, "{ broken").unwrap();
         assert_eq!(Settings::load(&file), Settings::default());
+    }
+
+    #[test]
+    fn hiding_a_graph_changes_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let this_window = Store::new(file.clone());
+        let other = Settings {
+            usage: false,
+            ..Settings::default()
+        };
+        other.save(&file).unwrap();
+        let hidden = HiddenGraphs::default().with(&crate::state::Page::Cpu, "Fans", false);
+        this_window.set_graphs(hidden);
+        let expected = Settings { hidden, ..other };
+        assert_eq!(this_window.load(), expected);
+        this_window.save().unwrap();
+        assert_eq!(Settings::load(&file), expected);
     }
 
     #[test]

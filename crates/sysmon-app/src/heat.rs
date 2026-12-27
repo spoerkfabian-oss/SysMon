@@ -1,6 +1,6 @@
 //! Which parts are too hot, with names that say something to people.
 
-use sysmon_sensors::{GpuMaker, Sensor, SensorKind, Snapshot};
+use sysmon_sensors::{Gpu, GpuMaker, Sensor, Snapshot};
 
 use crate::format;
 use crate::state::{Heat, gpu_heat, sensor_heat};
@@ -17,14 +17,9 @@ pub(crate) struct HotPart {
 /// Everything that is too hot, each device once with its hottest sensor. The user's own `limit` in °C
 /// counts for processors and graphics cards instead of that of the maker.
 pub(crate) fn hot_parts(snapshot: &Snapshot, limit: Option<u8>) -> Vec<HotPart> {
-    let limit = limit.map(f64::from);
-    let is_hot = |sensor: &Sensor| match limit.filter(|_| has_own_limit(sensor)) {
-        Some(limit) => sensor.kind == SensorKind::Temperature && sensor.value >= limit,
-        None => sensor_heat(sensor) == Heat::Hot,
-    };
     let mut hottest: Vec<&Sensor> = Vec::new();
     for sensor in &snapshot.sensors {
-        if !is_hot(sensor) {
+        if sensor_heat(sensor, limit) != Heat::Hot {
             continue;
         }
         let known = hottest
@@ -43,15 +38,10 @@ pub(crate) fn hot_parts(snapshot: &Snapshot, limit: Option<u8>) -> Vec<HotPart> 
     let mut hot: Vec<_> = hottest.into_iter().map(part).collect();
     // Cards of AMD and Intel are already there as sensors.
     let gpus = snapshot.gpus.iter();
-    let gpus = gpus.filter(|gpu| {
-        let hot = match limit {
-            Some(limit) => gpu
-                .temperature
-                .is_some_and(|value| f64::from(value) >= limit),
-            None => gpu_heat(gpu) == Heat::Hot,
-        };
-        gpu.maker == GpuMaker::Nvidia && hot
-    });
+    let is_hot = |gpu: &&Gpu| gpu_heat(gpu, limit) == Heat::Hot;
+    let gpus = gpus
+        .filter(|gpu| gpu.maker == GpuMaker::Nvidia)
+        .filter(is_hot);
     hot.extend(gpus.map(|gpu| HotPart {
         name: "Graphics card".into(),
         value: format::degrees(gpu.temperature),
@@ -59,10 +49,12 @@ pub(crate) fn hot_parts(snapshot: &Snapshot, limit: Option<u8>) -> Vec<HotPart> 
     hot
 }
 
-/// Whether this is a processor or a graphics card.
-fn has_own_limit(sensor: &Sensor) -> bool {
+/// Whether the user's own limit counts for this: for processors and graphics cards. Two places inside
+/// cards of AMD are always much hotter than the rest, so those keep the limit of the maker.
+pub(crate) fn has_own_limit(sensor: &Sensor) -> bool {
+    let inside = sensor.chip == "amdgpu" && ["junction", "mem"].contains(&sensor.label.as_str());
     CPU_CHIPS.contains(&sensor.chip.as_str())
-        || GPU_CHIPS.contains(&sensor.chip.as_str())
+        || GPU_CHIPS.contains(&sensor.chip.as_str()) && !inside
         || sensor.chip == "thermal" && sensor.label.starts_with("x86_pkg_temp")
 }
 
