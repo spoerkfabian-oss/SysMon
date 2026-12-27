@@ -100,9 +100,9 @@ The phases 11 to 16 are what the owner chose on 2026-12-27 (16 questions, see `N
 there, the ones marked "expert" only after switching them on in the settings.
 
 ## Phase 11 – Control programs
-- [ ] Pause and continue; lower priority and back; choose the cores; saver mode with one click
-- [ ] Switch between "apps first" and a tree of who started whom
-- [ ] Details of a program: command, folder, running since, open files, connections, graphs of its own
+- [x] Pause and continue; lower priority and back; choose the cores; saver mode with one click
+- [x] Switch between "apps first" and a tree of who started whom
+- [x] Details of a program: command, folder, running since, open files, connections, graphs of its own
 
 ## Phase 12 – Start of the computer and services
 - [ ] Programs that start with the desktop, each with a switch; switching off deletes nothing

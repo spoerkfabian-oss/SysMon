@@ -4,6 +4,7 @@
 //! It is never replaced by 0.
 
 mod clients;
+mod details;
 mod gpu;
 mod nvidia;
 pub mod parse;
@@ -12,6 +13,7 @@ mod process;
 mod reader;
 mod snapshot;
 
+pub use details::{Connection, Details, threads};
 pub use nvidia::NvidiaWatcher;
 pub use process::{GpuShare, Process, ProcessId};
 pub use reader::{Reader, Roots};

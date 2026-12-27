@@ -137,6 +137,17 @@ A process is a running program. The apps from your menu come first, each with ev
 - Click a title such as **CPU** or **Memory** to sort.
 - Type into **Search** to find a program.
 - The small arrow shows the single processes of a program.
+- Tick **Tree** to see which program has started which.
+
+## More about a program
+Click a program. Beside the list you see graphs only for it, how long it has been running, its open files and its connections. This also helps when a file is said to be in use.
+
+- **Pause** lets it stand still until you click **Continue**. Nothing is lost.
+- **Lower priority** lets other programs go first. Linux asks for your password when you undo this.
+- **Saver mode** allows it only a quarter of the processor cores, so that others get more. You can switch it off at any time.
+- **Cores** lets you choose each core yourself.
+
+All of this lasts until the program ends.
 
 ## Ending a program
 1. Click the program, then **End program …**

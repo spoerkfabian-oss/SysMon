@@ -3,6 +3,9 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Processes: click a program for its own graphs, open files, connections and more.
+- Processes: pause a program, lower its priority, choose its cores, or switch on the saver mode.
+- Processes: tick "Tree" to see which program has started which.
 - Handbook: a small book in SysMon that explains everything, with a search. The "?" on each hardware page opens its chapter.
 - Hardware: the pages for processor, disks and graphics card show which programs use them the most.
 - Hardware: more about the processor (cores, cache, running time), disks (size, kind, free space) and network.

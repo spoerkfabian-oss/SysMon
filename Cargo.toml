@@ -20,7 +20,7 @@ png = "0.18"
 rayon = "1.11"
 resvg = { version = "0.51", default-features = false }
 rfd = "0.18"
-rustix = { version = "1.1", features = ["event", "fs", "param", "process", "time"] }
+rustix = { version = "1.1", features = ["event", "fs", "param", "process", "thread", "time"] }
 jiff = "1.1"
 serde_json = "1.0"
 sha2 = "0.10"

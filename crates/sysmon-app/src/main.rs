@@ -5,6 +5,7 @@ mod apps;
 mod archive;
 mod background;
 mod cli;
+mod control;
 mod drives;
 mod files;
 mod format;

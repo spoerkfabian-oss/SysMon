@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::details::{Connection, address};
 use crate::snapshot::{Gpu, GpuId, GpuMaker, Memory, MemoryModule, MemoryModules};
 
 /// The kernel counts disk sectors of this size, whatever the disk uses.
@@ -106,6 +107,42 @@ pub fn pressure(text: &str) -> Option<f32> {
     let mut fields = some.split_ascii_whitespace();
     let value = fields.find_map(|field| field.strip_prefix("avg10="))?;
     value.parse().ok().filter(|value: &f32| value.is_finite())
+}
+
+/// A line of `/proc/<number>/status`.
+pub fn status<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut lines = text.lines();
+    lines.find_map(|line| Some(line.strip_prefix(name)?.strip_prefix(':')?.trim()))
+}
+
+/// A list of cores such as `0-3,8`.
+pub fn core_list(text: &str) -> Vec<u32> {
+    // More than any computer has. Wrong input must not fill the memory.
+    const MOST: u32 = 8192;
+    let mut cores = Vec::new();
+    for part in text.trim().split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        if let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) {
+            cores.extend(first..=last.min(MOST));
+        }
+    }
+    cores
+}
+
+/// `/proc/net/tcp` and its siblings: connections by the number of their socket.
+pub fn sockets(text: &str, udp: bool) -> Vec<(u64, Connection)> {
+    let line = |line: &str| {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        let remote = address(fields.get(2)?)?;
+        let connection = Connection {
+            local: address(fields.get(1)?)?,
+            // Without another side, its port is 0.
+            remote: (remote.port() != 0).then_some(remote),
+            udp,
+        };
+        Some((fields.get(9)?.parse().ok()?, connection))
+    };
+    text.lines().skip(1).filter_map(line).collect()
 }
 
 /// `/proc/uptime`: how long the computer has been running.
@@ -299,8 +336,12 @@ pub struct ProcessStat {
     pub kernel: bool,
     /// Whether it has ended and only its number is left.
     pub ended: bool,
+    /// Whether somebody has paused it.
+    pub paused: bool,
     /// The process that started it.
     pub parent: u32,
+    /// How much it lets others go first: from -20 (not at all) to 19.
+    pub nice: i32,
     /// Processor time in clock ticks.
     pub ticks: u64,
     /// Start in clock ticks since the start of the computer.
@@ -320,6 +361,8 @@ pub fn process_stat(text: &str) -> Option<ProcessStat> {
         name: name.to_owned(),
         kernel: number(9)? & KERNEL != 0,
         ended: matches!(*fields.first()?, "Z" | "X"),
+        paused: *fields.first()? == "T",
+        nice: fields.get(19 - 3)?.parse().ok()?,
         parent: number(4)?.try_into().ok()?,
         ticks: number(14)?.checked_add(number(15)?)?,
         started: number(22)?,
@@ -625,6 +668,26 @@ Hugepagesize:       2048 kB
             meminfo("MemTotal: 1 kB\nMemFree: 1 kB").unwrap().cached,
             None
         );
+    }
+
+    #[test]
+    fn lists_of_cores_and_sockets() {
+        assert_eq!(core_list("0-3,8\n"), [0, 1, 2, 3, 8]);
+        assert_eq!(core_list("5"), [5]);
+        assert!(core_list("").is_empty() && core_list("3-1").is_empty());
+        assert_eq!(status("Name:\tx\nThreads:\t12\n", "Threads"), Some("12"));
+        let text = "\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1
+   1: 00000000:A000 08080808:01BB 01 00000000:00000000 00:00000000 00000000  1000        0 4243 1
+broken
+";
+        let sockets = sockets(text, false);
+        assert_eq!(sockets.len(), 2);
+        assert_eq!((sockets[0].0, sockets[0].1.remote), (4242, None));
+        assert_eq!(sockets[0].1.local.port(), 8080);
+        let remote = sockets[1].1.remote.unwrap();
+        assert_eq!(remote.to_string(), "8.8.8.8:443");
     }
 
     #[test]

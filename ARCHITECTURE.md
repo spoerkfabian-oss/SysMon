@@ -27,6 +27,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `gpu` | AMD and Intel cards below `/sys/class/drm` |
 | `clients` | What the user's programs use of the graphics cards, from `/proc/<pid>/fdinfo`. Only a window needs it |
 | `power` | Decides once per sample and device whether it may be asked, so that laptop cards can sleep |
+| `details` | Command, folder, open files and connections of a few processes, only while somebody looks at them |
 | `process` | Running programs, read only while somebody looks at them. `ProcessId` is number and start time |
 | `nvidia` | `NvidiaWatcher`: runs `nvidia-smi` on its own thread with a timeout |
 | `snapshot` | The data types |
@@ -42,6 +43,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `trash` | Checks and moves files to the trash with `gio trash`. The only place that changes files of the user |
 | `apps` | The apps in the menu of the desktop with names and icons, and which process belongs to which. Read in the background each time the tab is opened |
 | `processes` | Groups and sorts processes, says which are protected, and ends them. The only place that ends programs |
+| `control` | Pauses programs, changes their priority and their cores. Asks for the password with `pkexec` only to raise a priority |
 | `background` | The process without a window that warns and keeps values (`--background`). One per user, ends after logging out |
 | `warnings` | Pure decisions about what is wrong and when to tell it; sends messages with `gdbus` |
 | `settings` | What is switched on, in `~/.config/sysmon-desktop/settings.json` |

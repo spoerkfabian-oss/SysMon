@@ -8,13 +8,16 @@ use sysmon_scan::{
     Compared, DuplicateFile, Filter, Found, Kind, NodeId, Progress, ScanError, ScanResult,
     Selection, Shown, Tree, candidates,
 };
-use sysmon_sensors::{Gpu, GpuId, ProcessId, Sensor, SensorId, SensorKind, Snapshot};
+use sysmon_sensors::{
+    Details, Gpu, GpuId, Process, ProcessId, Sensor, SensorId, SensorKind, Snapshot,
+};
 
 use crate::apps::Apps;
+use crate::control::Control;
 use crate::drives::DriveInfo;
 use crate::handbook::Key;
 use crate::history::History;
-use crate::processes::{Choice, Ended, ProgramKey, Sorting, protection};
+use crate::processes::{Choice, Ended, ProgramKey, Sorting, Uses, protection};
 use crate::settings::Settings;
 use crate::table::{self, Saved, Table};
 use crate::trash::{Checked, Outcome, Refusal};
@@ -105,6 +108,15 @@ pub(crate) enum Action {
     /// Shows or hides the single processes of a program.
     ToggleProgram(ProgramKey),
     SelectProcess(Choice),
+    DeselectProcess,
+    /// Shows who started whom, or the apps and programs.
+    ShowTree(bool),
+    /// Shows or hides what a process has started.
+    ToggleBranch(ProcessId),
+    /// Changes the chosen program.
+    Control(Control),
+    Controlled(Result<(), String>),
+    DetailsRead(Choice, Box<Details>),
     /// Asks the user whether to end what is selected.
     AskEnd,
     /// The user said yes.
@@ -173,9 +185,44 @@ pub(crate) struct ProcessList {
     /// The programs whose single processes are shown.
     pub(crate) open: HashSet<ProgramKey>,
     pub(crate) selected: Option<Choice>,
+    /// Whether it shows who started whom.
+    pub(crate) tree: bool,
+    /// The processes in the tree whose children are hidden.
+    pub(crate) closed: HashSet<ProcessId>,
+    /// More about the chosen program.
+    pub(crate) details: Option<Details>,
+    /// Whether they are being read.
+    reading: bool,
+    /// What the chosen program has used since it was chosen.
+    pub(crate) history: History,
+    /// Whether a program is being changed.
+    pub(crate) controlling: bool,
     pub(crate) ending: Option<Ending>,
     /// How the last attempt went: good news, or else a problem.
     pub(crate) message: Option<Result<String, String>>,
+}
+
+impl ProcessList {
+    /// The name of what is chosen, if any of it still runs.
+    pub(crate) fn name(&self, chosen: &[&Process]) -> Option<String> {
+        let first = chosen.first()?;
+        Some(match self.selected.as_ref()? {
+            Choice::Program(ProgramKey::App(id)) => {
+                let app = self.apps.get(id);
+                app.map_or(&first.name, |app| &app.name).clone()
+            }
+            Choice::Program(_) => first.name.clone(),
+            Choice::One(id) => format!("Process {} of {}", id.pid, first.name),
+        })
+    }
+
+    fn select(&mut self, choice: Option<Choice>) {
+        if self.selected != choice {
+            self.selected = choice;
+            self.details = None;
+            self.history = History::default();
+        }
+    }
 }
 
 /// A program that is to be ended.
@@ -246,6 +293,8 @@ pub(crate) enum Effect {
     MoveToTrash(Target, Checked),
     /// Ends processes, by force or not.
     EndProcesses(Vec<ProcessId>, bool),
+    ControlProcesses(Vec<ProcessId>, Control),
+    ReadDetails(Choice, Vec<ProcessId>),
     SaveSettings(Settings),
     /// Reads them again, because another window may have changed them.
     LoadSettings,
@@ -679,16 +728,61 @@ impl State {
             Action::SearchProcesses(text) => {
                 self.processes.search = text;
                 // It may be hidden now, and nobody should end what they do not see.
-                self.processes.selected = None;
+                self.processes.select(None);
             }
             Action::ToggleProgram(key) => {
                 if !self.processes.open.remove(&key) {
                     self.processes.open.insert(key);
                 } else if matches!(self.processes.selected, Some(Choice::One(_))) {
-                    self.processes.selected = None;
+                    self.processes.select(None);
                 }
             }
-            Action::SelectProcess(choice) => self.processes.selected = Some(choice),
+            Action::SelectProcess(choice) => {
+                self.processes.select(Some(choice));
+                self.note_program();
+                return self.read_details();
+            }
+            Action::DeselectProcess => self.processes.select(None),
+            Action::ShowTree(tree) => {
+                self.processes.tree = tree;
+                // A line of the other list.
+                self.processes.select(None);
+            }
+            Action::ToggleBranch(id) => {
+                let list = &mut self.processes;
+                if !list.closed.remove(&id) {
+                    list.closed.insert(id);
+                    // It may be one of those that are hidden now.
+                    if list.selected != Some(Choice::One(id)) {
+                        list.select(None);
+                    }
+                }
+            }
+            Action::Control(control) => {
+                let chosen = self.chosen();
+                if chosen.is_empty() || self.processes.controlling || protection(&chosen).is_some()
+                {
+                    return None;
+                }
+                let ids = chosen.iter().map(|process| process.id).collect();
+                self.processes.controlling = true;
+                self.processes.message = None;
+                return Some(Effect::ControlProcesses(ids, control));
+            }
+            Action::Controlled(result) => {
+                self.processes.controlling = false;
+                self.processes.message = result.err().map(Err);
+                return self.read_details();
+            }
+            Action::DetailsRead(choice, details) => {
+                self.processes.reading = false;
+                if self.processes.selected.as_ref() == Some(&choice) {
+                    self.processes.details = Some(*details);
+                } else {
+                    // Meanwhile something else was chosen.
+                    return self.read_details();
+                }
+            }
             Action::AskEnd => self.ask_end(),
             Action::ConfirmEnd => {
                 let ending = self.processes.ending.as_mut().filter(|e| !e.running)?;
@@ -886,9 +980,11 @@ impl State {
                     full = table.len() >= LONGEST_RECORDING;
                 }
                 self.snapshot = Some(*snapshot);
+                self.note_program();
                 if full {
                     return self.apply(Action::StopRecording);
                 }
+                return self.read_details();
             }
         }
         None
@@ -903,6 +999,38 @@ impl State {
         self.tab == Tab::Processes || self.tab == Tab::Hardware && page
     }
 
+    /// The processes that are chosen in the list and still run.
+    pub(crate) fn chosen(&self) -> Vec<&Process> {
+        let (Some(choice), Some(snapshot)) = (&self.processes.selected, &self.snapshot) else {
+            return Vec::new();
+        };
+        choice.of(&snapshot.processes, &self.processes.apps)
+    }
+
+    /// Keeps what the chosen program uses now for its graphs.
+    fn note_program(&mut self) {
+        let chosen = self.chosen();
+        if let (false, Some(snapshot)) = (chosen.is_empty(), &self.snapshot) {
+            let (time, uses) = (snapshot.time, Uses::of(chosen));
+            self.processes.history.add_program(time, &uses);
+        }
+    }
+
+    /// Reads more about the chosen program, one at a time.
+    fn read_details(&mut self) -> Option<Effect> {
+        if self.tab != Tab::Processes || self.processes.reading {
+            return None;
+        }
+        let ids: Vec<_> = self.chosen().iter().map(|process| process.id).collect();
+        let choice = self
+            .processes
+            .selected
+            .clone()
+            .filter(|_| !ids.is_empty())?;
+        self.processes.reading = true;
+        Some(Effect::ReadDetails(choice, ids))
+    }
+
     fn ask_end(&mut self) {
         let list = &mut self.processes;
         let (Some(choice), Some(snapshot), None) = (&list.selected, &self.snapshot, &list.ending)
@@ -913,19 +1041,15 @@ impl State {
         let Some(first) = processes.first() else {
             return;
         };
+        let Some(name) = list.name(&processes) else {
+            return;
+        };
         if protection(&processes).is_some() {
             return;
         }
         list.message = None;
         list.ending = Some(Ending {
-            name: match choice {
-                Choice::Program(ProgramKey::App(id)) => {
-                    let app = list.apps.get(id);
-                    app.map_or(&first.name, |app| &app.name).clone()
-                }
-                Choice::Program(_) => first.name.clone(),
-                Choice::One(id) => format!("Process {} of {}", id.pid, first.name),
-            },
+            name,
             ids: processes.iter().map(|process| process.id).collect(),
             mixed: processes.iter().any(|process| process.name != first.name),
             force: false,

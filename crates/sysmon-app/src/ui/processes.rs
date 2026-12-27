@@ -4,18 +4,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::{
-    Align2, Button, CentralPanel, FontId, Rect, Role, ScrollArea, Sense, TextEdit, TextureHandle,
-    TextureOptions, Ui, WidgetInfo, pos2, vec2,
+    Align2, Button, CentralPanel, FontId, Panel, Rect, Role, ScrollArea, Sense, TextEdit,
+    TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
 };
 use sysmon_sensors::{Process, Snapshot};
 
 use super::disk::Cache;
 use super::hardware::speed;
-use super::{look, triangle};
+use super::{look, program, triangle};
 use crate::apps::Apps;
 use crate::format;
 use crate::history::sum;
-use crate::processes::{Choice, Program, ProgramKey, Sorting, Uses, programs, protection};
+use crate::processes::{
+    Branch, Choice, Program, ProgramKey, Sorting, Uses, programs, protection, tree,
+};
 use crate::state::{Action, Ending, ProcessList, State};
 
 const ROW: f32 = 24.0;
@@ -26,6 +28,8 @@ const NAME: f32 = 230.0;
 const HEAD: f32 = 42.0;
 const ICON: f32 = 18.0;
 const ARROW: f32 = 20.0;
+/// How far a process in the tree stands to the right of the one that started it.
+const STEP: f32 = 16.0;
 /// Very wide lines are hard to follow.
 const WIDTH: f32 = 1100.0;
 /// This speed gets the strongest colour.
@@ -58,6 +62,26 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
         let list = &state.processes;
         let nothing = Snapshot::default();
         let snapshot = state.snapshot.as_ref().unwrap_or(&nothing);
+        if list.selected.is_some() {
+            /// Below this width the list would be too narrow beside the details.
+            const WIDE: f32 = 900.0;
+            let size = ui.available_size();
+            let panel = match size.x >= WIDE {
+                true => Panel::right("program")
+                    .default_size(380.0)
+                    .size_range(300.0..=560.0),
+                false => {
+                    let most = (size.y * 0.7).max(120.0);
+                    Panel::bottom("program below")
+                        .default_size(size.y * 0.45)
+                        .size_range(100.0..=most)
+                }
+            };
+            let chosen = state.chosen();
+            panel.resizable(true).show(ui, |ui| {
+                program::show(list, snapshot, &chosen, ui, actions);
+            });
+        }
         page(list, snapshot, &mut cache.app_icons, ui, actions);
     });
 }
@@ -89,12 +113,19 @@ fn page(
     }
     let columns = Columns::new(snapshot, ui.available_width().min(WIDTH));
     columns.head(list.sorting, snapshot, ui, actions);
-    let programs = programs(processes, &list.apps, &list.search, list.sorting);
-    if programs.is_empty() {
+    let branches = match list.tree {
+        true => tree(processes, &list.closed, &list.search, list.sorting),
+        false => Vec::new(),
+    };
+    let programs = match list.tree {
+        true => Vec::new(),
+        false => programs(processes, &list.apps, &list.search, list.sorting),
+    };
+    if programs.is_empty() && branches.is_empty() {
         ui.weak("No running program has this name.");
     }
     let (apps, others): (Vec<_>, Vec<_>) = programs.iter().partition(|program| program.is_app());
-    let mut lines = Vec::new();
+    let mut lines: Vec<_> = branches.iter().map(Line::Branch).collect();
     for (title, programs) in [("Apps", &apps), ("Other programs", &others)] {
         // Without apps there is nothing to tell apart.
         if !programs.is_empty() && !apps.is_empty() {
@@ -150,6 +181,11 @@ fn toolbar(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut
         let button = button.on_disabled_hover_text(reason.unwrap_or("Please wait …"));
         if button.clicked() {
             actions.push(Action::AskEnd);
+        }
+        let mut tree = list.tree;
+        let help = "Shows which program has started which.";
+        if ui.checkbox(&mut tree, "Tree").on_hover_text(help).changed() {
+            actions.push(Action::ShowTree(tree));
         }
         if list.ending.as_ref().is_some_and(|ending| ending.running) {
             ui.spinner();
@@ -329,6 +365,7 @@ enum Line<'a> {
     /// A program and whether its processes are shown.
     Program(&'a Program<'a>, bool),
     One(&'a Program<'a>, &'a Process),
+    Branch(&'a Branch<'a>),
 }
 
 impl Line<'_> {
@@ -369,6 +406,19 @@ impl Line<'_> {
                 }
                 (Choice::One(process.id), text, Uses::of([*process]))
             }
+            Self::Branch(branch) => {
+                let process = branch.process;
+                let mut text = format!("{}  {}", process.name, process.id.pid);
+                if branch.closed && branch.below > 0 {
+                    text = format!("{text}  (+{})", branch.below);
+                }
+                (Choice::One(process.id), text, branch.uses)
+            }
+        };
+        let paused = match self {
+            Self::Title(_) => false,
+            Self::Program(program, _) => program.processes.iter().all(|process| process.paused),
+            Self::One(_, process) | Self::Branch(Branch { process, .. }) => process.paused,
         };
         let text = format::name(text.as_ref());
         let chosen = list.selected.as_ref() == Some(&choice);
@@ -387,9 +437,14 @@ impl Line<'_> {
         let own = match self {
             Self::Title(_) => true,
             Self::Program(program, _) => program.own(),
-            Self::One(_, process) => process.own,
+            Self::One(_, process) | Self::Branch(Branch { process, .. }) => process.own,
         };
-        let mut left = name.left() + ARROW;
+        let indent = match self {
+            // Deep ones must not leave the column.
+            Self::Branch(branch) => f32::from(branch.depth.min(10)) * STEP,
+            _ => 0.0,
+        };
+        let mut left = name.left() + ARROW + indent;
         if let Self::Program(
             Program {
                 key: ProgramKey::App(id),
@@ -417,29 +472,43 @@ impl Line<'_> {
         let at = pos2(left, name.center().y);
         let color = if own { strong } else { weak };
         let end = painter.text(at, Align2::LEFT_CENTER, &text, font, color);
-        if !own && matches!(self, Self::Program(..)) {
-            let at = pos2(end.right() + 8.0, at.y);
-            let small = FontId::proportional(look::SMALL);
-            painter.text(at, Align2::LEFT_CENTER, "system", small, weak);
+        let mut notes = Vec::new();
+        if paused {
+            notes.push("paused");
         }
+        if !own && matches!(self, Self::Program(..)) {
+            notes.push("system");
+        }
+        let at = pos2(end.right() + 8.0, at.y);
+        let small = FontId::proportional(look::SMALL);
+        painter.text(at, Align2::LEFT_CENTER, notes.join(", "), small, weak);
         columns.numbers(&uses, rect, ui);
         let mut arrow_clicked = false;
-        if let Self::Program(program, open) = self
-            && program.processes.len() > 1
-        {
-            let place = Rect::from_min_size(rect.min, vec2(ARROW, ROW));
-            let id = ui.scope_id().with(("arrow", &program.key));
+        let opens = match self {
+            Self::Program(program, open) if program.processes.len() > 1 => {
+                let toggle = Action::ToggleProgram(program.key.clone());
+                Some((program.name, *open, toggle))
+            }
+            Self::Branch(branch) if branch.below > 0 => {
+                let toggle = Action::ToggleBranch(branch.process.id);
+                Some((branch.process.name.as_str(), !branch.closed, toggle))
+            }
+            _ => None,
+        };
+        if let Some((name, open, toggle)) = opens {
+            let place = Rect::from_min_size(rect.min + vec2(indent, 0.0), vec2(ARROW, ROW));
+            let id = ui.scope_id().with(("arrow", &choice));
             let arrow = ui.interact(place, id, Sense::click());
-            let action = if *open { "Collapse" } else { "Expand" };
+            let action = if open { "Collapse" } else { "Expand" };
             arrow.widget_info(|| {
-                let label = format!("{action}: {}", program.name);
+                let label = format!("{action}: {name}");
                 WidgetInfo::labeled(Role::Button, true, label)
             });
             let color = if arrow.hovered() { strong } else { weak };
-            ui.painter().add(triangle(place.center(), *open, color));
+            ui.painter().add(triangle(place.center(), open, color));
             arrow_clicked = arrow.clicked();
             if arrow_clicked {
-                actions.push(Action::ToggleProgram(program.key.clone()));
+                actions.push(toggle);
             }
         }
         if response.clicked() && !arrow_clicked {

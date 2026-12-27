@@ -1,7 +1,7 @@
 //! Sorts processes by programs, and ends them. The only place that ends programs.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Add;
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
@@ -114,7 +114,7 @@ impl ProgramKey {
 }
 
 /// A line in the list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Choice {
     Program(ProgramKey),
     One(ProcessId),
@@ -198,6 +198,89 @@ pub(crate) fn programs<'a>(
         app.then_with(|| order(sorting, &a.uses, &b.uses))
     });
     programs
+}
+
+/// A process in the tree of who started whom.
+#[derive(Debug)]
+pub(crate) struct Branch<'a> {
+    pub(crate) process: &'a Process,
+    pub(crate) depth: u16,
+    /// How many were started from it, also by those in between.
+    pub(crate) below: usize,
+    /// Whether those are left out.
+    pub(crate) closed: bool,
+    /// Of the process, or if it is closed, together with all below it.
+    pub(crate) uses: Uses,
+}
+
+/// All processes, each followed by those that it started. A search keeps those with such a name and
+/// everything above them.
+pub(crate) fn tree<'a>(
+    processes: &'a [Process],
+    closed: &HashSet<ProcessId>,
+    search: &str,
+    sorting: Sorting,
+) -> Vec<Branch<'a>> {
+    let search = search.trim().to_lowercase();
+    let known: HashMap<u32, &Process> = processes.iter().map(|p| (p.id.pid, p)).collect();
+    let parent = |process: &Process| {
+        let parent = known.get(&process.parent)?;
+        // The number may have been used again by something younger.
+        (parent.id != process.id).then_some(parent.id.pid)
+    };
+    let mut shown = HashSet::new();
+    for process in processes {
+        if process.name.to_lowercase().contains(&search) {
+            let mut next = Some(process.id.pid);
+            while let Some(pid) = next.filter(|pid| shown.insert(*pid)) {
+                next = known.get(&pid).and_then(|process| parent(process));
+            }
+        }
+    }
+    let mut children: HashMap<Option<u32>, Vec<&Process>> = HashMap::new();
+    for process in processes.iter().filter(|p| shown.contains(&p.id.pid)) {
+        children.entry(parent(process)).or_default().push(process);
+    }
+    for processes in children.values_mut() {
+        processes.sort_by_cached_key(|process| (process.name.to_lowercase(), process.id));
+        processes.sort_by(|a, b| order(sorting, &Uses::of([*a]), &Uses::of([*b])));
+        processes.reverse();
+    }
+    let below = |process: &Process| {
+        let mut found: Vec<&Process> = Vec::new();
+        let mut next = vec![process.id.pid];
+        while let Some(pid) = next.pop() {
+            let children = children.get(&Some(pid)).into_iter().flatten();
+            for child in children {
+                found.push(child);
+                next.push(child.id.pid);
+            }
+        }
+        found
+    };
+    let mut branches = Vec::new();
+    // Not by functions that call themselves, because a tree can be very deep.
+    let mut next: Vec<(&Process, u16)> = Vec::new();
+    next.extend(children.get(&None).into_iter().flatten().map(|p| (*p, 0)));
+    while let Some((process, depth)) = next.pop() {
+        let closed = closed.contains(&process.id);
+        let below = below(process);
+        branches.push(Branch {
+            process,
+            depth,
+            below: below.len(),
+            closed,
+            uses: match closed {
+                true => Uses::of(below.iter().copied().chain([process])),
+                false => Uses::of([process]),
+            },
+        });
+        if !closed {
+            let children = children.get(&Some(process.id.pid)).into_iter().flatten();
+            next.extend(children.map(|child| (*child, depth.saturating_add(1))));
+        }
+    }
+    branches
 }
 
 /// The programs that use the most of something, the biggest first. Without those that use nothing.
@@ -302,7 +385,11 @@ fn end_within(processes: &[ProcessId], force: bool, patience: Duration) -> Ended
     let mut waiting = Vec::new();
     for &id in processes {
         match send(id, signal) {
-            Ok(Some(process)) => waiting.push((id, process)),
+            Ok(Some(process)) => {
+                // A paused one hears nothing before it goes on. It may be gone already.
+                let _ = pidfd_send_signal(&process, Signal::CONT);
+                waiting.push((id, process));
+            }
             // Already gone.
             Ok(None) | Err(Errno::SRCH) => {}
             Err(_) => ended.refused = true,
@@ -318,7 +405,7 @@ fn end_within(processes: &[ProcessId], force: bool, patience: Duration) -> Ended
 }
 
 /// Sends the signal to exactly this process, even if its number is used again meanwhile.
-fn send(id: ProcessId, signal: Signal) -> Result<Option<OwnedFd>, Errno> {
+pub(crate) fn send(id: ProcessId, signal: Signal) -> Result<Option<OwnedFd>, Errno> {
     let Some(pid) = i32::try_from(id.pid).ok().and_then(Pid::from_raw) else {
         return Ok(None);
     };
@@ -397,6 +484,9 @@ mod tests {
         let id = ProcessId::current(std::process::id()).unwrap();
         Process {
             id: id.with_pid(pid),
+            parent: 1,
+            paused: false,
+            nice: 0,
             name: name.into(),
             load,
             memory: Some(memory),
@@ -408,6 +498,46 @@ mod tests {
             gpu_memory: None,
             app: None,
         }
+    }
+
+    #[test]
+    fn the_tree_shows_who_started_whom() {
+        let child = |name: &str, pid, parent, load| Process {
+            parent,
+            ..process(name, pid, Some(load), 1, true)
+        };
+        let all = [
+            child("tab", 12, 11, 3.0),
+            child("desktop", 10, 1, 1.0),
+            child("web", 11, 10, 2.0),
+            child("game", 13, 10, 9.0),
+            child("alone", 14, 77, 0.0),
+        ];
+        let show = |closed: &[u32], search: &str| -> Vec<_> {
+            let closed = all.iter().filter(|p| closed.contains(&p.id.pid));
+            let closed = closed.map(|p| p.id).collect();
+            let tree = tree(&all, &closed, search, Sorting::Load);
+            let line = |b: &Branch| (b.process.name.clone(), b.depth, b.below, b.uses.load);
+            tree.iter().map(line).collect()
+        };
+        let line = |name: &str, depth, below, load| (name.to_owned(), depth, below, Some(load));
+        let whole = [
+            line("desktop", 0, 3, 1.0),
+            line("game", 1, 0, 9.0),
+            line("web", 1, 1, 2.0),
+            line("tab", 2, 0, 3.0),
+            line("alone", 0, 0, 0.0),
+        ];
+        assert_eq!(show(&[], ""), whole);
+        let closed = [
+            line("desktop", 0, 3, 1.0),
+            line("game", 1, 0, 9.0),
+            line("web", 1, 1, 5.0),
+            line("alone", 0, 0, 0.0),
+        ];
+        assert_eq!(show(&[11], ""), closed);
+        let found = [line("desktop", 0, 1, 1.0), line("game", 1, 0, 9.0)];
+        assert_eq!(show(&[], "GAM"), found);
     }
 
     #[test]

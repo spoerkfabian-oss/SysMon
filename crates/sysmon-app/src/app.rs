@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use sysmon_scan::{DuplicateSearch, ScanHandle};
-use sysmon_sensors::Snapshot;
+use sysmon_sensors::{Details, Snapshot};
 use trace_client::zone;
 
 use crate::apps::{self, Apps};
@@ -21,7 +21,9 @@ use crate::state::{Action, Effect, Generation, Recording, State};
 use crate::table::{self, Saved, Table};
 use crate::trace::Tracer;
 use crate::ui::{self, Cache};
-use crate::{archive, background, files, monitor, overlay, processes, trash, update, warnings};
+use crate::{
+    archive, background, control, files, monitor, overlay, processes, trash, update, warnings,
+};
 
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -240,6 +242,13 @@ impl App {
             Effect::EndProcesses(ids, force) => {
                 self.start_job(move || Some(Action::ProcessesEnded(processes::end(&ids, force))));
             }
+            Effect::ControlProcesses(ids, control) => {
+                self.start_job(move || Some(Action::Controlled(control::control(&ids, &control))));
+            }
+            Effect::ReadDetails(choice, ids) => self.start_job(move || {
+                let details = Box::new(Details::read(&ids));
+                Some(Action::DetailsRead(choice, details))
+            }),
             Effect::SaveSettings(settings) => {
                 let Some(store) = self.store.clone() else {
                     return;

@@ -6,16 +6,17 @@ use std::time::Duration;
 use egui::{Color32, Event, Key, vec2};
 use sysmon_scan::{Drive, Found, Hint, Kind, Reason, Tree};
 use sysmon_sensors::{
-    Battery, Core, Cpu, Gpu, GpuId, GpuMaker, GpuShare, Memory, Process, ProcessId, Reader, Roots,
-    Snapshot,
+    Battery, Connection, Core, Cpu, Details, Gpu, GpuId, GpuMaker, GpuShare, Memory, Process,
+    ProcessId, Reader, Roots, Snapshot,
 };
 use tempfile::TempDir;
 
 use crate::apps::Apps;
 use crate::archive::Archive;
+use crate::control::Control;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
-use crate::processes::Ended;
+use crate::processes::{Choice, Ended};
 use crate::settings::{Corner, Settings};
 use crate::state::{Action, Asked, Effect, Listing, Page, Recording, Search, Tab, Update};
 use crate::table::Saved;
@@ -861,6 +862,45 @@ fn graph_picture() {
     click(&mut program, "Processes");
     click(&mut program, "Expand: Web Browser");
     crate::cli::save(&program.screenshot(), &folder.join("apps.png")).unwrap();
+    let own = ProcessId::current(std::process::id()).unwrap();
+    let details = Box::new(Details {
+        cores: (0..16).collect(),
+        ..Details::read(&[own])
+    });
+    for (tree, size, file) in [
+        (false, vec2(1280.0, 800.0), "program.png"),
+        (true, vec2(1280.0, 800.0), "tree.png"),
+        (true, vec2(640.0, 480.0), "tree-small.png"),
+    ] {
+        program.size = size;
+        program.app.act(Action::ShowTree(tree));
+        program.wait();
+        for process in &mut program.app.state.snapshot.as_mut().unwrap().processes {
+            if process.id.pid == 904 {
+                process.parent = 901;
+                process.paused = true;
+            }
+        }
+        click(
+            &mut program,
+            if tree { "web  901" } else { "Web Browser (3)" },
+        );
+        for second in 70..130 {
+            let mut sample = busy_computer(second);
+            sample.processes = program.app.state.snapshot.take().unwrap().processes;
+            for process in &mut sample.processes {
+                process.load = Some((second * 7919 % 23) as f32);
+            }
+            program.app.act(Action::Sample(Box::new(sample)));
+        }
+        program.app.finish_jobs();
+        let choice = program.app.state.processes.selected.clone().unwrap();
+        program
+            .app
+            .act(Action::DetailsRead(choice, details.clone()));
+        program.wait();
+        crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
+    }
 }
 
 /// The sensors of a usual laptop.
@@ -1134,6 +1174,9 @@ fn process_list() -> (Headless, Vec<ProcessId>) {
     let id = ProcessId::current(std::process::id()).unwrap();
     let process = |name: &str, pid, load, own| Process {
         id: id.with_pid(pid),
+        parent: 1,
+        paused: false,
+        nice: 0,
         name: name.into(),
         load: Some(load),
         memory: Some(3 << 28),
@@ -1862,4 +1905,94 @@ fn the_last_copy_is_not_trashed_as_a_duplicate() {
     program.wait();
     assert!(shows(&program, "may be the only one"));
     assert!(copy.exists());
+}
+
+#[test]
+fn a_program_is_changed_with_the_buttons_beside_the_list() {
+    let mut program = list_with_apps();
+    assert!(!shows(&program, "Running for") && program.button("Pause").is_none());
+    click(&mut program, "service");
+    assert!(shows(&program, "It belongs to the system"));
+    assert!(
+        program.button("Pause").is_none(),
+        "not for programs of others"
+    );
+    click(&mut program, "Web Browser (3)");
+    program.app.finish_jobs();
+    let details = Details {
+        command: Some("/usr/bin/web --new".into()),
+        cores: (0..16).collect(),
+        threads: Some(42),
+        connections: [Connection {
+            local: "10.0.0.2:4000".parse().unwrap(),
+            remote: Some("93.184.216.34:443".parse().unwrap()),
+            udp: false,
+        }]
+        .into(),
+        ..Details::default()
+    };
+    let choice = program.app.state.processes.selected.clone().unwrap();
+    program.app.act(Action::DetailsRead(
+        choice.clone(),
+        Box::new(details.clone()),
+    ));
+    program.wait();
+    assert!(shows(&program, "/usr/bin/web --new") && shows(&program, "CPU  57.0%"));
+    let connections = program.text("Connections (1)").unwrap();
+    program.click(connections);
+    assert!(shows(&program, "93.184.216.34:443  (TCP)"));
+
+    let state = &mut program.app.state;
+    let effect = state.apply(Action::Control(Control::Pause));
+    let Some(Effect::ControlProcesses(ids, Control::Pause)) = effect else {
+        panic!("{effect:?}");
+    };
+    assert_eq!(ids.len(), 3);
+    let again = state.apply(Action::Control(Control::Pause));
+    assert_eq!(again, None, "one after the other");
+    let failed = Err("Linux did not allow this.".to_owned());
+    let read = state.apply(Action::Controlled(failed));
+    assert!(matches!(read, Some(Effect::ReadDetails(..))));
+    let sample = state.snapshot.as_mut().unwrap();
+    for process in &mut sample.processes {
+        process.paused = true;
+        process.nice = 10;
+    }
+    // An answer for something else is not shown.
+    let other = Choice::One(ids[0]);
+    state.apply(Action::DetailsRead(other, Box::default()));
+    assert_eq!(state.processes.details, Some(details));
+    program.wait();
+    assert!(shows(&program, "Linux did not allow this."));
+    for button in ["Continue", "Usual priority …", "Saver mode"] {
+        assert!(program.button(button).is_some(), "{button}");
+    }
+    let state = &mut program.app.state;
+    state.apply(Action::SelectProcess(Choice::One(ids[1])));
+    assert_eq!(state.processes.details, None, "of the one before");
+    click(&mut program, "Hide details");
+    assert!(program.button("Continue").is_none());
+}
+
+#[test]
+fn the_tree_can_be_opened_and_closed() {
+    let mut program = list_with_apps();
+    let sample = program.app.state.snapshot.as_mut().unwrap();
+    sample.processes[3].parent = 901;
+    program.app.act(Action::ShowTree(true));
+    program.wait();
+    assert!(program.button("helper  904").is_some());
+    click(&mut program, "helper  904");
+    assert!(program.app.state.processes.selected.is_some());
+    click(&mut program, "Collapse: web");
+    assert!(program.button("helper  904").is_none());
+    assert!(
+        program.app.state.processes.selected.is_none(),
+        "it is hidden"
+    );
+    assert!(program.button("web  901  (+1)").is_some());
+    // In a small window the details are below the list.
+    program.size = vec2(640.0, 480.0);
+    click(&mut program, "web  901  (+1)");
+    assert!(program.button("Pause").is_some());
 }

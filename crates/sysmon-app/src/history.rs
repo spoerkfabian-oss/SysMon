@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use sysmon_sensors::{Cpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
 
+use crate::processes::Uses;
+
 /// How far the graphs go back.
 pub(crate) const LENGTH: Duration = Duration::from_secs(60);
 /// Older values that stay, so that a line reaches the left edge.
@@ -73,6 +75,14 @@ pub(crate) enum Series {
     Charge(String),
     /// Watts.
     BatteryPower(String),
+    /// Of the chosen program. Percent.
+    ProgramLoad,
+    /// Bytes.
+    ProgramMemory,
+    /// Bytes per second.
+    ProgramDisk,
+    /// Percent.
+    ProgramGpu,
 }
 
 /// All values of a snapshot that can be drawn.
@@ -198,7 +208,22 @@ pub(crate) struct History(HashMap<Series, Points>);
 impl History {
     /// Adds a snapshot and forgets what is too old.
     pub(crate) fn add(&mut self, snapshot: &Snapshot) {
-        let mut now: HashMap<_, _> = values(snapshot).into_iter().collect();
+        self.note(snapshot.time, values(snapshot));
+    }
+
+    /// Adds what some processes use together.
+    pub(crate) fn add_program(&mut self, now: Duration, uses: &Uses) {
+        let values = vec![
+            (Series::ProgramLoad, uses.load.map(f64::from)),
+            (Series::ProgramMemory, uses.memory.map(|bytes| bytes as f64)),
+            (Series::ProgramDisk, uses.disk),
+            (Series::ProgramGpu, uses.gpu.map(f64::from)),
+        ];
+        self.note(now, values);
+    }
+
+    fn note(&mut self, time: Duration, values: Vec<(Series, Option<f64>)>) {
+        let mut now: HashMap<_, _> = values.into_iter().collect();
         for series in now.keys() {
             if !self.0.contains_key(series) {
                 self.0.insert(series.clone(), Points::new());
@@ -207,9 +232,9 @@ impl History {
         // Also those of a part that is gone, so that its line ends.
         for (series, points) in &mut self.0 {
             // Time never runs backwards, so this is the same moment again.
-            points.pop_back_if(|(time, _)| *time >= snapshot.time);
-            points.push_back((snapshot.time, now.remove(series).flatten()));
-            let start = snapshot.time.saturating_sub(LENGTH + SPARE);
+            points.pop_back_if(|(last, _)| *last >= time);
+            points.push_back((time, now.remove(series).flatten()));
+            let start = time.saturating_sub(LENGTH + SPARE);
             while points.get(1).is_some_and(|(time, _)| *time <= start) {
                 points.pop_front();
             }

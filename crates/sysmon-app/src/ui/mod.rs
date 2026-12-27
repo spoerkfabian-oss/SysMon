@@ -7,6 +7,7 @@ mod hardware;
 mod look;
 mod pages;
 mod processes;
+mod program;
 mod recording;
 mod sensors;
 mod settings;

@@ -16,7 +16,7 @@ pub struct ProcessId {
     /// The number that Linux gave it.
     pub pid: u32,
     /// Start in clock ticks since the start of the computer.
-    started: u64,
+    pub(crate) started: u64,
 }
 
 impl ProcessId {
@@ -31,7 +31,7 @@ impl ProcessId {
         Self { pid, ..self }
     }
 
-    fn find(proc: &Path, pid: u32) -> Option<Self> {
+    pub(crate) fn find(proc: &Path, pid: u32) -> Option<Self> {
         let started = stat(&proc.join(pid.to_string()))?.started;
         Some(Self { pid, started })
     }
@@ -54,6 +54,12 @@ pub struct GpuShare {
 pub struct Process {
     /// Which one it is.
     pub id: ProcessId,
+    /// The number of the process that started it, or that has taken it over.
+    pub parent: u32,
+    /// Whether somebody has paused it.
+    pub paused: bool,
+    /// How much it lets others go first: 0 is usual, 19 the most.
+    pub nice: i32,
     /// Name of the program, for example `firefox` for all processes of Firefox.
     pub name: String,
     /// Share of the whole processor in percent since the last sample.
@@ -170,6 +176,9 @@ impl Processes {
             let (name, runner) = name(&stat.name, program.as_deref(), script);
             processes.push(Process {
                 id,
+                parent: stat.parent,
+                paused: stat.paused,
+                nice: stat.nice,
                 name,
                 runner,
                 load,
