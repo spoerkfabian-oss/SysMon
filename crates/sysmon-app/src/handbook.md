@@ -172,7 +172,7 @@ A service works in the background, for example for printers or Bluetooth.
 - **Restart …** often helps when something hangs, for example the sound.
 - **Stop …** lasts until you start it again or, for most, until the computer starts again.
 
-If you do not know a service, leave it as it is. What the whole system needs cannot be stopped here.
+If you do not know a service, leave it as it is. What the whole system needs cannot be changed here.
 
 ## Users
 Everybody who is logged in, and what all their programs use together.

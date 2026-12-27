@@ -97,8 +97,9 @@ pub(crate) fn list(folders: &Folders) -> Vec<Entry> {
 /// `texts` are the files with this name, the one that counts first.
 fn entry(file: String, texts: &[(bool, String)], desktops: &[String]) -> Option<Entry> {
     let (_, first) = texts.first()?;
-    let on = is_on(&desktop_values(first));
-    // One that only switches off does not tell what.
+    let first = desktop_values(first);
+    // One without a command covers the others, but starts nothing itself.
+    let on = is_on(&first) && first.contains_key("Exec");
     let values = |text| Some(desktop_values(text)).filter(|values| values.contains_key("Exec"));
     let (shared, values) = texts
         .iter()
@@ -119,13 +120,11 @@ fn entry(file: String, texts: &[(bool, String)], desktops: &[String]) -> Option<
     if get("TryExec").is_some_and(|program| !exists(program)) {
         return None;
     }
-    let phase = |key: &&str| {
-        let early = key.eq_ignore_ascii_case("X-KDE-autostart-phase");
-        early
-            || matches!(
-                *key,
-                "X-GNOME-Autostart-Phase" | "X-GNOME-HiddenUnderSystemd"
-            )
+    // The last phase is the one of usual apps.
+    let phase = |(key, value): (&&str, &&str)| match *key {
+        "X-GNOME-Autostart-Phase" => *value != "Applications",
+        "X-GNOME-HiddenUnderSystemd" => true,
+        key => key.eq_ignore_ascii_case("X-KDE-autostart-phase") && *value != "2",
     };
     Some(Entry {
         name: get("Name").unwrap_or(&file).to_owned(),
@@ -133,7 +132,7 @@ fn entry(file: String, texts: &[(bool, String)], desktops: &[String]) -> Option<
         command: get("Exec")?.to_owned(),
         on,
         shared: shared || texts.iter().any(|(shared, _)| *shared),
-        needed: shared && values.keys().any(phase),
+        needed: shared && values.iter().any(phase),
         file,
     })
 }
@@ -155,16 +154,38 @@ pub(crate) fn switch(folders: &Folders, file: &str, on: bool) -> io::Result<()> 
     if path.parent() != Some(folders.own.as_path()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    match fs::read_to_string(&path) {
+    let own = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut shared = folders.shared.iter().map(|folder| folder.join(file));
+    let shared = shared.find_map(|path| fs::read_to_string(path).ok());
+    let starts = |text: &str| desktop_values(text).contains_key("Exec");
+    let text = match (own, shared) {
+        (None, None) => return Err(io::ErrorKind::NotFound.into()),
+        (Some(own), _) if starts(&own) => switched(&own, on),
+        (_, _) if !on => COVER.to_owned(),
         // SysMon has written this file itself, and nobody has changed it since.
-        Ok(text) if on && text == COVER => fs::remove_file(&path),
-        Ok(text) => write(&path, &switched(&text, on)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !on => {
-            fs::create_dir_all(&folders.own)?;
-            write(&path, COVER)
+        (Some(own), Some(shared)) if own == COVER && is_on(&desktop_values(&shared)) => {
+            return fs::remove_file(&path);
         }
-        Err(error) => Err(error),
-    }
+        // Without a command it would only cover the one of the system.
+        (own, Some(shared)) => {
+            let mut text = switched(&shared, true);
+            for line in own
+                .iter()
+                .filter(|own| *own != COVER)
+                .flat_map(|own| own.lines())
+            {
+                text += &format!("# {line}\n");
+            }
+            text
+        }
+        (Some(_), None) => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    fs::create_dir_all(&folders.own)?;
+    write(&path, &text)
 }
 
 /// Never leaves half a file. A link becomes a file, so that what it points to stays as it is.
@@ -258,17 +279,36 @@ mod tests {
         switch(&folders, "cloud.desktop", false).unwrap();
         let entry = &list(&folders)[0];
         assert!(!entry.on && entry.shared && entry.command == "cloud --quiet");
-        // What the user has changed in it is not lost.
+        // What others have written also covers it, but starts nothing after taking the lines away.
         let own = folders.own.join("cloud.desktop");
-        fs::write(&own, format!("{COVER}Comment=mine\n")).unwrap();
-        switch(&folders, "cloud.desktop", true).unwrap();
-        assert!(fs::read_to_string(&own).unwrap().contains("Comment=mine"));
-        assert_eq!(states(&folders), [("Cloud".into(), true)]);
+        let changed = format!("{COVER}Comment=mine\n");
+        for text in [changed.as_str(), "", "[Desktop Entry]\nHidden=true\n"] {
+            fs::write(&own, text).unwrap();
+            assert_eq!(states(&folders), [("Cloud".into(), false)]);
+            switch(&folders, "cloud.desktop", true).unwrap();
+            assert_eq!(states(&folders), [("Cloud".into(), true)]);
+            let new = fs::read_to_string(&own).unwrap();
+            assert_eq!(desktop_values(&new).get("Exec"), Some(&"cloud --quiet"));
+            assert_eq!(new.contains("# Comment=mine"), text == changed);
+        }
         fs::write(&own, COVER).unwrap();
         switch(&folders, "cloud.desktop", true).unwrap();
         assert!(!own.exists());
         assert_eq!(states(&folders), [("Cloud".into(), true)]);
         assert_eq!(fs::read_to_string(&file).unwrap(), CLOUD);
+    }
+
+    #[test]
+    fn one_that_the_system_has_switched_off_can_be_switched_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::below(dir.path());
+        let off = switched(CLOUD, false);
+        fs::write(folders.shared[0].join("cloud.desktop"), off).unwrap();
+        for on in [true, false, true] {
+            switch(&folders, "cloud.desktop", on).unwrap();
+            assert_eq!(states(&folders), [("Cloud".into(), on)]);
+        }
+        assert!(switch(&folders, "unknown.desktop", false).is_err());
     }
 
     #[test]
@@ -284,7 +324,10 @@ mod tests {
         write("missing", "TryExec=/nonexistent/program");
         write("shell", "OnlyShowIn=Unity;GNOME;\nTryExec=sh");
         write("part", "X-GNOME-Autostart-Phase=Initialization");
-        write("old", "X-GNOME-Autostart-enabled=false");
+        write(
+            "old",
+            "X-GNOME-Autostart-enabled=false\nX-GNOME-Autostart-Phase=Applications",
+        );
         fs::write(folders.shared[0].join("empty.desktop"), "").unwrap();
         let entries = list(&folders);
         let found: Vec<_> = entries.iter().map(|e| (&*e.name, e.on, e.needed)).collect();

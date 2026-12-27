@@ -95,17 +95,15 @@ impl System {
         Some(Effect::SwitchLogin(file, on))
     }
 
-    /// Starting harms nothing. For everything else the user must agree.
-    pub(crate) fn order(&mut self, id: &ServiceId, order: Order) -> Option<Effect> {
-        let all = self.services.as_ref()?.as_ref().ok()?;
-        let service = all.iter().find(|service| service.id == *id)?.clone();
-        if self.working.is_some() || !service.orders().contains(&order) {
-            return None;
-        }
-        self.asking = Some((service, order));
-        match order {
-            Order::Start => self.confirm(),
-            Order::Stop | Order::Restart => None,
+    /// Asks the user first.
+    pub(crate) fn ask(&mut self, id: &ServiceId, order: Order) {
+        let Some(Ok(all)) = &self.services else {
+            return;
+        };
+        let service = all.iter().find(|service| service.id == *id);
+        let service = service.filter(|service| service.orders().contains(&order));
+        if let (Some(service), None) = (service, &self.working) {
+            self.asking = Some((service.clone(), order));
         }
     }
 

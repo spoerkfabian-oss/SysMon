@@ -2118,13 +2118,18 @@ fn a_service_is_only_stopped_after_a_question() {
         state.apply(Action::AskOrder(ssh.clone(), Order::Start)),
         None
     );
+    assert!(state.system.asking.is_none());
     let problem = Err("Nothing was changed: the password was not entered.".into());
     let read = state.apply(Action::SystemChanged(problem));
     assert_eq!(read, Some(Effect::ReadServices));
     program.wait();
     assert!(shows(&program, "the password was not entered"));
     let state = &mut program.app.state;
-    let start = state.apply(Action::AskOrder(ssh.clone(), Order::Start));
+    assert_eq!(
+        state.apply(Action::AskOrder(ssh.clone(), Order::Start)),
+        None
+    );
+    let start = state.apply(Action::ConfirmOrder);
     assert_eq!(start, Some(Effect::OrderService(ssh.clone(), Order::Start)));
     // This list is older than the start, so it is read once more.
     state.apply(Action::SystemChanged(Ok(())));
@@ -2136,11 +2141,11 @@ fn a_service_is_only_stopped_after_a_question() {
 #[test]
 fn users_are_shown_with_what_they_use() {
     let mut program = list_with_apps();
-    program.app.find_users = || vec![Account::with(1000, "anna", Some(true))];
+    program.app.find_users = || vec![Account::with(1000, "anna", true)];
     program.app.act(Action::ShowSection(Section::Users));
     program.app.finish_jobs();
     program.wait();
-    assert!(shows(&program, "anna") && shows(&program, "At the screen now  ·  3 processes"));
+    assert!(shows(&program, "anna") && shows(&program, "Logged in  ·  3 processes"));
     assert!(shows(&program, "57.0%"));
     // Back to the programs, with their apps.
     program.app.act(Action::ShowSection(Section::Programs));
@@ -2158,7 +2163,7 @@ fn system_picture() {
     let mut program = list_with_apps();
     program.app.login = Some(Folders::below(dir.path()));
     program.app.find_services = || Ok(some_services());
-    program.app.find_users = || vec![Account::with(1000, "anna", Some(true))];
+    program.app.find_users = || vec![Account::with(1000, "anna", true)];
     for (size, name) in [(vec2(1100.0, 560.0), ""), (vec2(640.0, 480.0), "-small")] {
         program.size = size;
         for (section, file) in [

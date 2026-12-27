@@ -239,6 +239,7 @@ fn services(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
             Scope::System => "",
         };
         let start = match service.at_start {
+            Some(true) if service.id.scope == Scope::User => "  ·  starts when you log in",
             Some(true) => "  ·  starts with the computer",
             Some(false) => "  ·  does not start by itself",
             None => "",
@@ -279,7 +280,7 @@ fn services(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 fn word(order: Order) -> &'static str {
     match order {
-        Order::Start => "Start",
+        Order::Start => "Start …",
         Order::Stop => "Stop …",
         Order::Restart => "Restart …",
     }
@@ -333,15 +334,23 @@ fn dialog(service: &Service, order: Order, ui: &mut Ui, actions: &mut Vec<Action
         ui.heading(format!("{verb} “{}”?", clean(&service.title)));
         ui.add_space(6.0);
         ui.weak(clean(&service.id.name));
-        ui.label(match (order, service.at_start) {
-            (Order::Restart, _) => "What needs it stops working for a moment.",
-            (_, Some(true)) => {
+        ui.label(match (order, service.at_start, service.id.scope) {
+            (Order::Start, ..) => {
+                "It works in the background until you stop it or the computer shuts down."
+            }
+            (Order::Restart, ..) => "What needs it stops working for a moment.",
+            (Order::Stop, Some(true), Scope::System) => {
                 "What needs it stops working until you start it again. It also starts again with \
                  the computer."
             }
-            _ => "What needs it stops working until you start it again.",
+            (Order::Stop, Some(true), Scope::User) => {
+                "What needs it stops working until you start it again. It also starts again when \
+                 you log in."
+            }
+            (Order::Stop, ..) => "What needs it stops working until you start it again.",
         });
-        if let Some(warning) = warning(&service.id.name) {
+        let warning = warning(&service.id.name).filter(|_| order != Order::Start);
+        if let Some(warning) = warning {
             ui.colored_label(ui.visuals().warn_fg_color, warning);
         }
         if service.id.scope == Scope::System {
@@ -357,7 +366,12 @@ fn dialog(service: &Service, order: Order, ui: &mut Ui, actions: &mut Vec<Action
             if cancel.clicked() {
                 actions.push(Action::CancelOrder);
             }
-            if look::danger_button(ui, &format!("{verb} service")).clicked() {
+            let text = format!("{verb} service");
+            let agree = match order {
+                Order::Start => look::main_button(ui, &text),
+                Order::Stop | Order::Restart => look::danger_button(ui, &text),
+            };
+            if agree.clicked() {
                 actions.push(Action::ConfirmOrder);
             }
         });

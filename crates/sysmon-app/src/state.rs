@@ -843,7 +843,7 @@ impl State {
                 return self.system.arrived();
             }
             Action::SearchServices(text) => self.system.search = text,
-            Action::AskOrder(id, order) => return self.system.order(&id, order),
+            Action::AskOrder(id, order) => self.system.ask(&id, order),
             Action::ConfirmOrder => return self.system.confirm(),
             Action::CancelOrder => self.system.asking = None,
             Action::SystemChanged(result) => return self.system.done(result),

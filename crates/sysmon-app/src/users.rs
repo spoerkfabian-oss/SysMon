@@ -15,8 +15,7 @@ const PEOPLE: std::ops::RangeInclusive<u32> = 1000..=60000;
 pub(crate) struct Account {
     number: u32,
     name: String,
-    /// Whether they are logged in, and if so, whether they are the one at the screen.
-    login: Option<bool>,
+    logged_in: bool,
 }
 
 /// A line in the list.
@@ -63,12 +62,8 @@ fn accounts(passwd: &str, states: &str) -> Vec<Account> {
         let get = |key: &str| part.lines().find_map(|line| line.strip_prefix(key));
         if let Some(number) = get("UID=").and_then(|number| number.parse::<u32>().ok()) {
             // Somebody who has left can still have services that run.
-            let login = match get("State=") {
-                Some("active") => Some(true),
-                Some("online") => Some(false),
-                _ => None,
-            };
-            logins.insert(number, login);
+            let here = matches!(get("State="), Some("active" | "online"));
+            logins.insert(number, here);
         }
     }
     let account = |line: &str| {
@@ -77,7 +72,7 @@ fn accounts(passwd: &str, states: &str) -> Vec<Account> {
         Some(Account {
             number,
             name: name.to_owned(),
-            login: logins.get(&number).copied().flatten(),
+            logged_in: logins.get(&number) == Some(&true),
         })
     };
     passwd.lines().filter_map(account).collect()
@@ -97,7 +92,7 @@ pub(crate) fn lines(accounts: &[Account], processes: &[Process]) -> Vec<UserLine
             None => {}
         }
     }
-    let here = accounts.iter().filter(|account| account.login.is_some());
+    let here = accounts.iter().filter(|account| account.logged_in);
     for account in here.filter(|account| PEOPLE.contains(&account.number)) {
         people.entry(account.number).or_default();
     }
@@ -111,10 +106,9 @@ pub(crate) fn lines(accounts: &[Account], processes: &[Process]) -> Vec<UserLine
     for (number, processes) in people {
         let account = accounts.iter().find(|account| account.number == number);
         let name = account.map_or(format!("User {number}"), |account| account.name.clone());
-        let state = match account.and_then(|account| account.login) {
-            Some(true) => "At the screen now",
-            Some(false) => "Logged in",
-            None => "Only programs in the background",
+        let state = match account.is_some_and(|account| account.logged_in) {
+            true => "Logged in",
+            false => "Only programs in the background",
         };
         lines.push(line(name, state, processes));
     }
@@ -124,12 +118,12 @@ pub(crate) fn lines(accounts: &[Account], processes: &[Process]) -> Vec<UserLine
 
 #[cfg(test)]
 impl Account {
-    pub(crate) fn with(number: u32, name: &str, login: Option<bool>) -> Self {
+    pub(crate) fn with(number: u32, name: &str, logged_in: bool) -> Self {
         let name = name.into();
         Self {
             number,
             name,
-            login,
+            logged_in,
         }
     }
 }
@@ -144,9 +138,9 @@ mod tests {
                       ben:x:1001:1001::/home/ben:/bin/sh\nodd\n";
         let states = "UID=1000\nState=active\n\nUID=1001\nState=lingering\n";
         let expected = [
-            Account::with(0, "root", None),
-            Account::with(1000, "anna", Some(true)),
-            Account::with(1001, "ben", None),
+            Account::with(0, "root", false),
+            Account::with(1000, "anna", true),
+            Account::with(1001, "ben", false),
         ];
         assert_eq!(accounts(passwd, states), expected);
     }
@@ -154,8 +148,8 @@ mod tests {
     #[test]
     fn who_is_here_is_shown_even_without_programs() {
         let accounts = [
-            Account::with(1000, "anna", Some(false)),
-            Account::with(1001, "ben", None),
+            Account::with(1000, "anna", true),
+            Account::with(1001, "ben", false),
         ];
         let lines = lines(&accounts, &[]);
         let names: Vec<_> = lines.iter().map(|line| (&*line.name, line.state)).collect();

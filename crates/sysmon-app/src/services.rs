@@ -53,14 +53,19 @@ pub(crate) enum Order {
 }
 
 impl Service {
-    /// Why it cannot be stopped here, if so.
+    /// Why it cannot be changed here, if so.
     pub(crate) fn protection(&self) -> Option<&'static str> {
-        const STARTS: [&str; 18] = [
+        const STARTS: [&str; 29] = [
+            // Among these are services that switch the computer off or end the session.
             "systemd-",
+            "rescue",
+            "emergency",
+            "debug-shell",
             "dbus",
             "polkit",
             "user@",
             "user-runtime-dir@",
+            "getty@",
             "init",
             "gdm",
             "sddm",
@@ -68,27 +73,40 @@ impl Service {
             "lxdm",
             "greetd",
             "display-manager",
+            "accounts-daemon",
             "gnome-session",
             "gnome-shell",
+            "gnome-keyring",
+            "gnome-terminal",
             "org.gnome.Shell",
             "org.gnome.SettingsDaemon",
             "plasma-",
             "xdg-desktop-portal",
+            // They belong to going to sleep. Alone they would freeze the picture.
+            "nvidia-suspend",
+            "nvidia-hibernate",
+            "nvidia-resume",
+            "nvidia-persistenced",
         ];
         if STARTS.iter().any(|start| self.id.name.starts_with(start)) {
             Some("Your desktop or the whole system needs it.")
-        } else if !self.can_stop {
+        } else if self.condition == Condition::Running && !self.can_stop {
             Some("The system does not allow stopping it.")
         } else {
             None
         }
     }
 
-    /// What makes sense now.
+    /// What makes sense now. Services that others start, for example while the computer shuts down,
+    /// are never started here, and so not stopped either.
     pub(crate) fn orders(&self) -> &'static [Order] {
-        match self.condition {
-            Condition::Running if self.protection().is_none() => &[Order::Restart, Order::Stop],
-            Condition::Failed | Condition::Stopped if self.can_start => &[Order::Start],
+        if self.protection().is_some() || !self.can_start {
+            return &[];
+        }
+        match (self.condition, self.at_start) {
+            (Condition::Running, Some(_)) => &[Order::Restart, Order::Stop],
+            (Condition::Running, None) => &[Order::Restart],
+            (Condition::Failed | Condition::Stopped, Some(_)) => &[Order::Start],
             _ => &[],
         }
     }
@@ -302,6 +320,19 @@ RefuseManualStart=yes
             ("dbus.service", Condition::Failed)
         );
         assert!(bus.orders().is_empty() && bus.protection().is_some());
+        // Starting one of these would switch the computer off or end the session.
+        for name in [
+            "systemd-poweroff.service",
+            "systemd-exit.service",
+            "rescue.service",
+        ] {
+            let mut service = Service::with(name, "", Condition::Stopped);
+            assert!(service.orders().is_empty(), "{name}");
+            service.id.name = "other.service".into();
+            assert_eq!(service.orders(), [Order::Start]);
+            service.at_start = None;
+            assert!(service.orders().is_empty(), "others start it");
+        }
     }
 
     #[test]
