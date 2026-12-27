@@ -23,6 +23,8 @@
 - 2026-12-26: Ideas from Mission Center and the system monitor of GNOME: more and better graphs over the
   whole height with the numbers at the right, an overview, more about the memory, the load of Intel
   graphics, and processes sorted into apps and the rest. Every release says what is new.
+- 2026-12-26: Handbook as a tab of its own, in English like the rest of the window. Its text is one file in the
+  program, so it always fits the version and needs no internet.
 - 2026-12-26: The pages of processor, memory, disks and graphics cards read the running programs, but only
   while they are open. With several graphics cards the list is left out, because it is not known per card.
 - 2026-12-26: More about the memory. The

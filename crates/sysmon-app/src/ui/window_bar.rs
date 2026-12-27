@@ -99,11 +99,8 @@ fn button(ui: &mut Ui, rect: Rect, kind: Button, name: &str) -> Response {
         ui.painter().rect_filled(rect, 0.0, shade);
     }
     let corner = (rect.center() - vec2(ICON, ICON) / 2.0).round();
-    let icon = Rect::from_min_size(corner, vec2(ICON, ICON));
-    let parts = kind.shape(icon);
-    let whole = parts.iter().copied().reduce(|a, b| a.union(b));
-    let whole = whole.unwrap_or(icon);
-    gradient(ui.painter(), whole, &parts, kind.colors(resp.hovered()));
+    let place = Rect::from_min_size(corner, vec2(ICON, ICON));
+    icon(ui.painter(), place, kind, resp.hovered());
     resp.on_hover_text(name)
 }
 
@@ -125,6 +122,28 @@ fn on_top(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui)) {
     let layer = LayerId::new(Order::Tooltip, Id::unique("window bar"));
     // Not a scope, because that would change where the row goes on.
     add(&mut ui.new_child(UiBuilder::new().layer_id(layer).max_rect(rect)));
+}
+
+/// The three buttons at the right end of `row`, only to look at.
+pub(super) fn picture(painter: &Painter, row: Rect) {
+    let kinds = [Button::Close, Button::Maximize, Button::Minimize];
+    for (kind, place) in kinds.into_iter().zip(0u8..) {
+        let x = row.right() - BUTTON * (f32::from(place) + 0.5);
+        let corner = (pos2(x, row.center().y) - vec2(ICON, ICON) / 2.0).round();
+        icon(
+            painter,
+            Rect::from_min_size(corner, vec2(ICON, ICON)),
+            kind,
+            true,
+        );
+    }
+}
+
+fn icon(painter: &Painter, icon: Rect, kind: Button, hovered: bool) {
+    let parts = kind.shape(icon);
+    let whole = parts.iter().copied().reduce(|a, b| a.union(b));
+    let whole = whole.unwrap_or(icon);
+    gradient(painter, whole, &parts, kind.colors(hovered));
 }
 
 /// The buttons at the right end of the row. The layout must go from right to left.

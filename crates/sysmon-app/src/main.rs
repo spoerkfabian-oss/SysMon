@@ -8,6 +8,7 @@ mod cli;
 mod drives;
 mod files;
 mod format;
+mod handbook;
 mod headless;
 mod heat;
 mod history;

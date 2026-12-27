@@ -2,6 +2,7 @@
 
 mod disk;
 mod graph;
+mod handbook;
 mod hardware;
 mod look;
 mod pages;
@@ -35,10 +36,13 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
         let row = Layout::left_to_right(Align::Center);
         ui.allocate_ui_with_layout(size, row, |ui| {
             ui.add_space(9.0);
+            // In the smallest window there is room for a sign only.
+            let narrow = ui.available_width() < 720.0;
             for (tab, text) in [
                 (Tab::Disk, "Disk space"),
                 (Tab::Hardware, "Hardware"),
                 (Tab::Processes, "Processes"),
+                (Tab::Handbook, if narrow { "?" } else { "Handbook" }),
             ] {
                 let mut text = RichText::new(text).font(look::title_font(look::TITLE));
                 let hot = state.snapshot.as_ref().map(hot_parts);
@@ -75,6 +79,7 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
         Tab::Disk => disk::show(state, cache, ui, &mut actions),
         Tab::Hardware => hardware::show(state, ui, &mut actions),
         Tab::Processes => processes::show(state, cache, ui, &mut actions),
+        Tab::Handbook => handbook::show(state, ui, &mut actions),
     }
     update::dialog(state, ui, &mut actions);
     settings::dialog(state, ui, &mut actions);

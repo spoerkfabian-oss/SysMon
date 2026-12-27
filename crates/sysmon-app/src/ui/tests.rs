@@ -830,6 +830,12 @@ fn graph_picture() {
         click(&mut program, page);
         crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
     }
+    for chapter in crate::handbook::chapters() {
+        program.app.act(Action::ReadChapter(chapter.key));
+        program.wait();
+        let file = format!("book-{}.png", chapter.key);
+        crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
+    }
     let mut program = list_with_apps();
     program.size = vec2(1280.0, 1300.0);
     program.app.act(Action::SelectTab(Tab::Hardware));
@@ -1699,6 +1705,34 @@ fn the_small_display_starts_when_it_is_switched_on() {
         "Saved, but the small display could not be started (no X11)"
     ));
     assert_eq!(Settings::load(&file), settings);
+}
+
+#[test]
+fn the_handbook_can_be_read_and_searched() {
+    let mut program = program();
+    click(&mut program, "Hardware");
+    program.app.act(Action::Sample(Box::new(busy_computer(3))));
+    program.app.act(Action::SelectPage(Page::Memory));
+    program.wait();
+    click(&mut program, "?");
+    assert_eq!(program.app.state.tab, Tab::Handbook);
+    assert!(shows(&program, "What is swap?"), "{:?}", program.texts());
+    click(&mut program, "First steps");
+    assert!(shows(&program, "Moving the window"));
+
+    program.app.act(Action::SearchHandbook("dust".into()));
+    program.wait();
+    assert!(shows(&program, "If something is red"));
+    assert!(program.text("First steps").is_none(), "only what was found");
+    program.app.act(Action::SearchHandbook("nonsense".into()));
+    program.wait();
+    assert!(shows(&program, "No chapter has these words."));
+    program.app.act(Action::SearchHandbook(String::new()));
+    program.app.act(Action::ReadChapter("battery"));
+    program.size = vec2(1280.0, 1200.0);
+    program.wait();
+    click(&mut program, "Next: Processes");
+    assert!(shows(&program, "Ending a program"));
 }
 
 #[test]

@@ -16,7 +16,7 @@ SysMon shows what takes up disk space and how the hardware is doing.
 
   sysmon [FOLDER]             open the window and scan the folder
   sysmon --screenshot FILE    save a picture (PNG) without a screen
-      --tab disk|hardware|processes
+      --tab disk|hardware|processes|handbook
                               what the window or the picture shows first
       --size WIDTHxHEIGHT     size of the picture, for example 1280x800
   sysmon --background         only warn and keep values, without a window, until you log out
@@ -88,7 +88,8 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
                     Some("disk") => Tab::Disk,
                     Some("hardware") => Tab::Hardware,
                     Some("processes") => Tab::Processes,
-                    _ => bail!("--tab knows only disk, hardware and processes"),
+                    Some("handbook") => Tab::Handbook,
+                    _ => bail!("--tab knows only disk, hardware, processes and handbook"),
                 }
             }
             Some("--size") => {
@@ -120,7 +121,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
 fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
     let mut program = Headless::new(arguments.size, 1.0);
     program.app.act(Action::SelectTab(arguments.tab));
-    if arguments.tab != Tab::Disk {
+    if matches!(arguments.tab, Tab::Hardware | Tab::Processes) {
         for snapshot in monitor::two_samples() {
             program.app.act(Action::Sample(Box::new(snapshot)));
         }

@@ -12,6 +12,7 @@ use sysmon_sensors::{Gpu, GpuId, ProcessId, Sensor, SensorId, SensorKind, Snapsh
 
 use crate::apps::Apps;
 use crate::drives::DriveInfo;
+use crate::handbook::Key;
 use crate::history::History;
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, protection};
 use crate::settings::Settings;
@@ -19,13 +20,21 @@ use crate::table::{self, Saved, Table};
 use crate::trash::{Checked, Outcome, Refusal};
 use crate::update::{Origin, Package, Release, UpdateError, explain_result};
 
-/// The three pages.
+/// The pages of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
     Disk,
     Hardware,
     /// The running programs.
     Processes,
+    Handbook,
+}
+
+/// What is open in the handbook.
+#[derive(Debug)]
+pub(crate) struct HandbookState {
+    pub(crate) chapter: Key,
+    pub(crate) search: String,
 }
 
 /// What the hardware tab shows.
@@ -53,6 +62,9 @@ pub(crate) enum Action {
     SelectTab(Tab),
     /// Shows this part of the computer in the hardware tab.
     SelectPage(Page),
+    /// Opens the handbook at this chapter.
+    ReadChapter(Key),
+    SearchHandbook(String),
     SetPath(String),
     /// Scans the folder in the path field.
     StartScan,
@@ -398,6 +410,7 @@ pub(crate) struct State {
     pub(crate) notice: Option<String>,
     pub(crate) trash: Option<Trash>,
     pub(crate) processes: ProcessList,
+    pub(crate) handbook: HandbookState,
     pub(crate) settings: Settings,
     /// The settings window, if it is open.
     pub(crate) settings_window: Option<SettingsWindow>,
@@ -434,6 +447,10 @@ impl State {
             notice: None,
             trash: None,
             processes: ProcessList::default(),
+            handbook: HandbookState {
+                chapter: "start",
+                search: String::new(),
+            },
             settings: Settings::default(),
             settings_window: None,
             update: Update::None,
@@ -503,6 +520,11 @@ impl State {
                 return self.shows_processes().then_some(Effect::FindApps);
             }
             Action::AppsFound(apps) => self.processes.apps = Arc::new(apps),
+            Action::ReadChapter(chapter) => {
+                self.tab = Tab::Handbook;
+                self.handbook.chapter = chapter;
+            }
+            Action::SearchHandbook(text) => self.handbook.search = text,
             Action::SelectPage(page) => {
                 self.page = page;
                 return self.shows_processes().then_some(Effect::FindApps);

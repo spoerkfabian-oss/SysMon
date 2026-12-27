@@ -15,6 +15,7 @@ use super::look::{self, ACCENT, HOT, WARM};
 use super::{heat_color, sensors};
 use crate::drives::DriveInfo;
 use crate::format;
+use crate::handbook;
 use crate::heat::device;
 use crate::history::{Series, cpu_clock, cpu_temperature, sum};
 use crate::processes::{Program, Sorting, Uses, biggest};
@@ -182,7 +183,18 @@ pub(super) struct View<'a> {
 impl View<'_> {
     pub(super) fn show(&self, page: &Page, ui: &mut Ui, actions: &mut Vec<Action>) {
         let about = self.about(page, ui);
-        title(ui, &about.title, about.product.as_deref());
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let help = ui.small_button("?").on_hover_text("What does this mean?");
+                if help.clicked() {
+                    actions.push(Action::SearchHandbook(String::new()));
+                    actions.push(Action::ReadChapter(handbook::about(page)));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    title(ui, &about.title, about.product.as_deref());
+                });
+            });
+        });
         let wide = ui.available_width() >= WIDE;
         let numbers = !about.values.is_empty() || !about.details.is_empty();
         if wide && (numbers || !about.hints.is_empty()) {

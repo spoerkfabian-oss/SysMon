@@ -38,6 +38,8 @@ update itself.
 - The top row is also the title bar: drag it to move the window, double-click it for full size, pull at the
   edges of the window to change its size. The three buttons at its right end minimize, maximize and close.
   "Settings …" → "Title bar of the system" brings the usual frame back.
+- "Handbook" explains everything in short chapters, with a search. The "?" at the right of each page of the tab
+  "Hardware" opens its chapter.
 - Click "Hardware" for the live values. "Overview" shows everything at a glance. Click a part on the
   left to see its graphs with the numbers beside them. Move the mouse over a graph to see what was
   measured at that moment. "All sensors"
