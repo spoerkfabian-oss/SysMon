@@ -16,13 +16,12 @@ use sysmon_sensors::{Process, Snapshot};
 
 use crate::apps::Apps;
 use crate::archive::DAYS;
+use crate::background::STANDBY;
 
 const PREFIX: &str = "programs-";
 const ENDING: &str = ".json";
 /// The file is written again after this time.
 const WRITE: Duration = Duration::from_secs(5 * 60);
-/// A longer time between two samples was standby, when nothing was running.
-const STANDBY: Duration = Duration::from_secs(60);
 
 /// What tells programs apart. Which app it belongs to is found out later, by the window.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -133,7 +132,7 @@ impl Day {
             let amounts = Amounts {
                 cpu: load / 100.0 * cores as f64 * seconds,
                 disk: process.disk.map(|speed| speed * seconds),
-                open: if elapsed < STANDBY { seconds } else { 0.0 },
+                open: seconds,
             };
             let all = now.entry(Key::of(process)).or_default();
             *all = all.beside(amounts);
@@ -290,8 +289,10 @@ impl Usage {
         }
         if let Some(last) = self.last.replace(now) {
             let elapsed = now.saturating_sub(last);
-            let cores = snapshot.cpu.cores.len();
-            self.day.add(&snapshot.processes, cores, elapsed);
+            if elapsed <= STANDBY {
+                let cores = snapshot.cpu.cores.len();
+                self.day.add(&snapshot.processes, cores, elapsed);
+            }
         }
         let written = *self.written.get_or_insert(now);
         if now.saturating_sub(written) >= WRITE {
@@ -413,7 +414,7 @@ mod tests {
         usage.finish().unwrap();
         let mut usage = Usage::new(dir.path().into(), TODAY);
         usage.add(TODAY, &sample(30, &processes)).unwrap();
-        // Standby counts as work that was done, but not as open.
+        // Standby does not count.
         usage.add(TODAY, &sample(400, &processes)).unwrap();
 
         let days = load(dir.path());
@@ -423,8 +424,8 @@ mod tests {
         assert_eq!(lines.len(), 1, "without those that did nothing");
         assert_eq!(lines[0].name, "Web Browser");
         let expected = Amounts {
-            cpu: 380.0,
-            disk: Some(760e6),
+            cpu: 10.0,
+            disk: Some(20e6),
             open: 10.0,
         };
         assert_eq!(lines[0].amounts, expected);

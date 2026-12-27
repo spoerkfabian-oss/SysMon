@@ -27,6 +27,9 @@ use crate::{drives, monitor, table};
 
 const OPTION: &str = "--background";
 const INTERVAL: Duration = Duration::from_secs(10);
+/// A longer time between two samples was standby.
+pub(crate) const STANDBY: Duration = Duration::from_secs(30);
+const _: () = assert!(STANDBY.as_secs() > INTERVAL.as_secs());
 /// NVIDIA's tool takes more time than everything else together.
 const NVIDIA: Duration = Duration::from_secs(15);
 
@@ -67,6 +70,7 @@ pub(crate) fn run() -> Result<()> {
     let screen = Screen::find(&runtime, |name| std::env::var_os(name));
     let screen = screen.context("there is no desktop")?;
     let mut source = monitor::Source::new(NVIDIA);
+    source.set_pause(STANDBY);
     let news = drives::start(egui::Context::default());
     let mut drives = Vec::new();
     let mut watch = Watch::default();

@@ -51,7 +51,8 @@ struct Counters {
     swapped: Option<(u64, u64)>,
 }
 
-/// After a longer pause the computer was in standby. An average over that time says nothing.
+/// After a longer pause the computer was in standby. An average over that time says nothing. Who asks
+/// less often than this needs `Reader::set_pause`.
 const PAUSE: Duration = Duration::from_secs(5);
 
 /// Intel's driver always reports 20 degrees for this zone; nothing is measured.
@@ -69,6 +70,8 @@ pub struct Reader {
     gpus: Gpus,
     /// Only while somebody looks at them, because it takes the longest.
     processes: Option<Processes>,
+    /// The longest time between two samples that belong together.
+    pause: Duration,
     /// Only for a window, for the same reason.
     clients: Option<Clients>,
     /// Nobody changes it while the computer runs.
@@ -93,7 +96,14 @@ impl Reader {
             held: HashMap::new(),
             gpus: Gpus::default(),
             processes: None,
+            pause: PAUSE,
         }
+    }
+
+    /// Sets the longest time between two samples that is not taken for standby. It must be longer than
+    /// the usual time between them, else there are never any loads or speeds.
+    pub fn set_pause(&mut self, pause: Duration) {
+        self.pause = pause;
     }
 
     /// From now on, the samples have the running processes, or no longer.
@@ -125,7 +135,7 @@ impl Reader {
             swapped: parse::swapped_pages(&self.proc("vmstat")),
         };
         let last = self.before.as_ref().map(|before| before.time);
-        if last.is_some_and(|last| now.saturating_sub(last) > PAUSE) {
+        if last.is_some_and(|last| now.saturating_sub(last) > self.pause) {
             self.before = None;
             self.gpus.forget_energy();
             if let Some(processes) = &mut self.processes {
@@ -744,6 +754,21 @@ mod tests {
         // No time has passed.
         let again = reader.sample(Duration::from_secs(12) + Duration::from_millis(500));
         assert_eq!(again.disks[0].read, None);
+    }
+
+    #[test]
+    fn who_asks_rarely_gets_loads_too() {
+        let fake = Fake::new();
+        let load = |reader: &mut Reader, second, busy| {
+            fake.write("proc/stat", &format!("cpu {busy} 0 0 100 0 0 0 0 0 0\n"));
+            reader.sample(Duration::from_secs(second)).cpu.load
+        };
+        let mut reader = fake.reader();
+        assert_eq!(load(&mut reader, 10, 100), None);
+        assert_eq!(load(&mut reader, 20, 200), None, "taken for standby");
+        reader.set_pause(Duration::from_secs(30));
+        assert_eq!(load(&mut reader, 30, 300), Some(100.0));
+        assert_eq!(load(&mut reader, 61, 400), None);
     }
 
     #[test]

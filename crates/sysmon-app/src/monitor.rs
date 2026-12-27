@@ -78,6 +78,12 @@ impl Source {
         }
     }
 
+    /// For who takes samples less often than every few seconds: the longest time between two of them
+    /// that was not standby.
+    pub(crate) fn set_pause(&mut self, pause: Duration) {
+        self.reader.set_pause(pause);
+    }
+
     /// Whether the next samples have the running programs.
     pub(crate) fn watch_processes(&mut self, watch: bool) {
         self.reader.watch_processes(watch);
