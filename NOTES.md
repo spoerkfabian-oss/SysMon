@@ -27,6 +27,9 @@
   everybody, expert functions behind a switch; services may also be started and stopped (with the password that Linux
   asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
+- 2026-12-27: What programs used in the last days. The background process keeps only names and sums, one small file
+  per day, written every 5 minutes. It does not know the apps, because their icons need memory; the window adds
+  them. A program that ends between two looks (10 seconds) is not counted for that time.
 - 2026-12-27: More values. The addresses come from the C library through the crate `nix`, because `/proc/net` is
   empty for IPv4 addresses per device. Which programs are connected is read every 4 seconds, only while a network
   page is open. Only IPv4 addresses are shown: a device has several long ones of IPv6 that change.
@@ -176,6 +179,7 @@
   for the processes. Recording, background and display were played through in real windows.
 - 2026-12-26, phase 9: overview, bigger graphs, load of Intel graphics, apps, news. Reading 419 processes
   with the new values takes 11 ms per second, still only while the list is open.
+- 2026-12-27, phases 10 to 13: handbook, control of programs, start and services, more values, last days.
 
 ## Known issues
 - The load of Intel graphics, the apps with their icons, and the type of the memory are tested only with

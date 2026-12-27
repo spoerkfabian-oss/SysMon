@@ -3,6 +3,7 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Processes: "Last days" shows what each program used today, in 7 or in 30 days, only on your computer. You can switch it off and delete it in the settings.
 - Hardware: disks show how fast they answer, the network page shows your address and which programs are connected.
 - Hardware: batteries show the time left and the charge cycles, the processor page all caches and the share of the system.
 - Processes: "At login" shows which programs start by themselves, each with a switch.

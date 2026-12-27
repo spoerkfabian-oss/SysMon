@@ -21,6 +21,7 @@ use rustix::io::Errno;
 
 use crate::archive::{self, Archive};
 use crate::settings::Settings;
+use crate::usage::{self, Usage};
 use crate::warnings::{Watch, problems, show};
 use crate::{drives, monitor, table};
 
@@ -70,6 +71,7 @@ pub(crate) fn run() -> Result<()> {
     let mut drives = Vec::new();
     let mut watch = Watch::default();
     let mut archive = None;
+    let mut programs = None;
     // After logging out the lock file is gone. The next login has a new one and its own process.
     while screen.is_there() && is_same(&only, &lock_path) {
         let settings = Settings::load(&settings);
@@ -79,11 +81,13 @@ pub(crate) fn run() -> Result<()> {
         if was_replaced() {
             // After an update the new version takes over, after a removal nobody.
             finish(&mut archive);
+            finish_programs(&mut programs);
             return replace(OPTION);
         }
         if let Some(newest) = news.try_iter().last() {
             drives = newest;
         }
+        source.watch_processes(settings.usage);
         let snapshot = source.sample();
         if settings.history {
             let kept = archive.get_or_insert_with(|| archive::folder().map(Archive::new));
@@ -94,6 +98,16 @@ pub(crate) fn run() -> Result<()> {
         } else {
             finish(&mut archive);
         }
+        if settings.usage {
+            let today = usage::today();
+            let kept = programs
+                .get_or_insert_with(|| archive::folder().map(|folder| Usage::new(folder, today)));
+            if let Some(kept) = kept {
+                let _ = kept.add(today, &snapshot);
+            }
+        } else {
+            finish_programs(&mut programs);
+        }
         let wrong = problems(settings, &snapshot, &drives);
         for problem in watch.due(snapshot.time, wrong) {
             if show(&problem) {
@@ -103,6 +117,7 @@ pub(crate) fn run() -> Result<()> {
         thread::sleep(INTERVAL);
     }
     finish(&mut archive);
+    finish_programs(&mut programs);
     Ok(())
 }
 
@@ -110,6 +125,13 @@ pub(crate) fn run() -> Result<()> {
 fn finish(archive: &mut Option<Option<Archive>>) {
     if let Some(Some(mut archive)) = archive.take() {
         let _ = archive.finish();
+    }
+}
+
+/// The same for what the programs use.
+fn finish_programs(programs: &mut Option<Option<Usage>>) {
+    if let Some(Some(mut programs)) = programs.take() {
+        let _ = programs.finish();
     }
 }
 

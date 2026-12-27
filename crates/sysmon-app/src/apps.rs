@@ -42,23 +42,24 @@ impl Apps {
 
     /// The app that this process belongs to. Only the user's own processes belong to apps.
     pub(crate) fn of(&self, process: &Process) -> Option<&str> {
-        if !process.own {
-            return None;
-        }
+        let own = process.own.then_some(process)?;
+        self.find(own.app.as_deref(), &own.name, own.runner)
+    }
+
+    /// The app of a program of the user. `told` is what the desktop says, `runner` is as in
+    /// `Process`.
+    pub(crate) fn find(&self, told: Option<&str>, name: &str, runner: bool) -> Option<&str> {
         // The desktop knows it best, but not every desktop tells it.
-        let told = process
-            .app
-            .as_ref()
-            .and_then(|id| self.apps.get_key_value(id));
+        let told = told.and_then(|id| self.apps.get_key_value(id));
         if let Some((id, _)) = told {
             return Some(id);
         }
-        if process.runner {
+        if runner {
             return None;
         }
         // `gnome-terminal` only starts `gnome-terminal-server`.
-        let short = process.name.strip_suffix("-server");
-        let names = [Some(process.name.as_str()), short];
+        let short = name.strip_suffix("-server");
+        let names = [Some(name), short];
         let mut names = names.into_iter().flatten();
         names
             .find_map(|name| self.programs.get(name))

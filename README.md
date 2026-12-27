@@ -8,7 +8,7 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with three tabs:
   minimum and maximum, network, graphs of the last minute, fans, power, graphics cards of NVIDIA, AMD
   and Intel, and battery.
 - **Processes**: the running programs sorted into apps and the rest, with what they use, and a way to end, pause and slow them down.
-  Also what starts after logging in, the services and the users.
+  Also what starts after logging in, the services, the users, and what each program used in the last 30 days.
 
 SysMon needs no root rights. It never deletes your files. It changes them only if you move them to the
 trash yourself, and it asks before that. It also asks before it ends a program.

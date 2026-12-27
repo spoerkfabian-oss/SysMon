@@ -45,6 +45,8 @@ pub(crate) struct Settings {
     pub(crate) memory: bool,
     /// Whether the values of the last days are kept.
     pub(crate) history: bool,
+    /// Whether it is kept what each program has used in the last days.
+    pub(crate) usage: bool,
     /// The small display over other windows, if it is on.
     pub(crate) overlay: Option<Corner>,
     /// Whether Timesaver may measure SysMon.
@@ -61,6 +63,7 @@ impl Default for Settings {
             drives: true,
             memory: true,
             history: true,
+            usage: true,
             overlay: None,
             timesaver: true,
             system_bar: false,
@@ -84,7 +87,7 @@ impl Settings {
 
     /// Whether the program in the background has something to do.
     pub(crate) fn needs_background(self) -> bool {
-        self.warns() || self.history
+        self.warns() || self.history || self.usage
     }
 
     /// Reads the file. What is missing or broken in it counts as never changed.
@@ -99,6 +102,7 @@ impl Settings {
             drives: on("drives"),
             memory: on("memory"),
             history: is_on(&json["history"]),
+            usage: is_on(&json["usage"]),
             overlay: Corner::ALL
                 .into_iter()
                 .find(|c| json["overlay"] == c.name()),
@@ -109,7 +113,7 @@ impl Settings {
 
     /// Replaces the file in one step, so that nobody ever reads half of it.
     fn save(self, file: &Path) -> io::Result<()> {
-        let json = json!({ "history": self.history, "overlay": self.overlay.map(Corner::name), "timesaver": self.timesaver, "system title bar": self.system_bar, "warnings": {
+        let json = json!({ "history": self.history, "usage": self.usage, "overlay": self.overlay.map(Corner::name), "timesaver": self.timesaver, "system title bar": self.system_bar, "warnings": {
             "on": self.warn,
             "heat": self.heat,
             "drives": self.drives,

@@ -114,7 +114,7 @@ there, the ones marked "expert" only after switching them on in the settings.
 - [x] Network: own addresses, lost packets, which programs are connected
 - [x] Battery: time left, charge cycles, health
 - [x] Processor: share of system and programs, all caches, number of processes and threads
-- [ ] What each app used in the last 30 days, only on this computer, can be switched off and deleted
+- [x] What each app used in the last 30 days, only on this computer, can be switched off and deleted
 
 ## Phase 14 – Finer settings
 - [ ] Own limits for warnings: temperature, free space, memory

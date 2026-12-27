@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::civil::Date;
 use sysmon_scan::{
     Compared, DuplicateFile, Filter, Found, Kind, NodeId, Progress, ScanError, ScanResult,
     Selection, Shown, Tree, candidates,
@@ -23,10 +24,11 @@ use crate::history::History;
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, Uses, must_not_pause, protection};
 use crate::services::{Order, Service, ServiceId};
 use crate::settings::Settings;
-use crate::system::{Section, System};
+use crate::system::{Period, Section, System};
 use crate::table::{self, Saved, Table};
 use crate::trash::{Checked, Outcome, Refusal};
 use crate::update::{Origin, Package, Release, UpdateError, explain_result};
+use crate::usage::Day;
 use crate::users::Account;
 
 /// The pages of the window.
@@ -138,6 +140,8 @@ pub(crate) enum Action {
     /// A program was switched, or a service was started or stopped.
     SystemChanged(Result<(), String>),
     UsersRead(Vec<Account>),
+    UsageRead(Vec<(Date, Day)>),
+    ShowPeriod(Period),
     CloseSystemMessage,
     /// Asks the user whether to end what is selected.
     AskEnd,
@@ -334,6 +338,7 @@ pub(crate) enum Effect {
     ReadServices,
     OrderService(ServiceId, Order),
     ReadUsers,
+    ReadUsage,
     SaveSettings(Settings),
     /// Reads them again, because another window may have changed them.
     LoadSettings,
@@ -865,6 +870,11 @@ impl State {
                 self.system.accounts = accounts;
                 return self.system.arrived();
             }
+            Action::UsageRead(days) => {
+                self.system.usage = Some(days);
+                return self.system.arrived();
+            }
+            Action::ShowPeriod(period) => self.system.period = period,
             Action::SearchServices(text) => self.system.search = text,
             Action::AskOrder(id, order) => self.system.ask(&id, order),
             Action::ConfirmOrder => return self.system.confirm(),

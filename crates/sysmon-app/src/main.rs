@@ -28,6 +28,7 @@ mod trace;
 mod trash;
 mod ui;
 mod update;
+mod usage;
 mod users;
 mod warnings;
 mod window;

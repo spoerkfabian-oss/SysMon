@@ -40,9 +40,16 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             "Temperatures, loads and so on, one average for each minute, only on this computer. \
              “Save the last days …” in the tab “Hardware” makes a table of them.",
         );
+        ui.add_space(6.0);
+        let text = format!("Keep what each program used in the last {} days", archive::DAYS);
+        ui.checkbox(&mut settings.usage, text);
+        ui.weak(
+            "Its name, work and disk use, only on this computer. You find it in the tab \
+             “Processes” under “Last days”.",
+        );
         if window.asks_delete {
             ui.horizontal(|ui| {
-                ui.label("Delete all kept values for good?");
+                ui.label("Delete all of this for good?");
                 if ui.button("Keep them").clicked() {
                     actions.push(Action::KeepHistory);
                 }

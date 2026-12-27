@@ -59,6 +59,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `overlay` | The small display over other windows (`--overlay`), a process of its own |
 | `table` | Measured values as a table with changing columns, saved as CSV |
 | `archive` | The values of the last 30 days, written by the background process |
+| `usage` | What each program used on each of the last 30 days, written by the background process. The window finds the apps for the names |
 | `monitor` | Thread that reads the sensors once per second |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
 | `update` | Looks for a newer release on GitHub, downloads and checks it, and hands it to the scripts in `packaging/` |

@@ -78,6 +78,11 @@ impl Source {
         }
     }
 
+    /// Whether the next samples have the running programs.
+    pub(crate) fn watch_processes(&mut self, watch: bool) {
+        self.reader.watch_processes(watch);
+    }
+
     pub(crate) fn sample(&mut self) -> Snapshot {
         let mut snapshot = self.reader.sample(now());
         snapshot.gpus.extend(self.nvidia.latest());

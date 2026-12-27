@@ -1,10 +1,14 @@
-//! The parts of the tab "Processes" beside the programs: what starts after logging in, services, users.
+//! The parts of the tab "Processes" beside the programs: what starts after logging in, services, users,
+//! and what the programs have used in the last days.
 
 use std::time::Duration;
+
+use jiff::civil::Date;
 
 use crate::autostart::Entry;
 use crate::services::{Order, Service, ServiceId};
 use crate::state::Effect;
+use crate::usage::Day;
 use crate::users::Account;
 
 /// Services and users are read again after this time while they are on the screen.
@@ -19,6 +23,34 @@ pub(crate) enum Section {
     Login,
     Services,
     Users,
+    /// What the programs have used in the last days.
+    History,
+}
+
+/// The days that are shown together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Period {
+    Today,
+    #[default]
+    Week,
+    Month,
+}
+
+impl Period {
+    pub(crate) const ALL: [(Self, &str); 3] = [
+        (Self::Today, "Today"),
+        (Self::Week, "7 days"),
+        (Self::Month, "30 days"),
+    ];
+
+    /// The number of days, with today.
+    pub(crate) fn days(self) -> i64 {
+        match self {
+            Self::Today => 1,
+            Self::Week => 7,
+            Self::Month => 30,
+        }
+    }
 }
 
 /// `None` in it stands for something that was not read yet.
@@ -28,6 +60,10 @@ pub(crate) struct System {
     pub(crate) login: Option<Vec<Entry>>,
     pub(crate) services: Option<Result<Vec<Service>, String>>,
     pub(crate) accounts: Vec<Account>,
+    /// What the programs have used on each day.
+    pub(crate) usage: Option<Vec<(Date, Day)>>,
+    /// Which days are shown.
+    pub(crate) period: Period,
     pub(crate) search: String,
     /// The user must agree first.
     pub(crate) asking: Option<(Service, Order)>,
@@ -59,6 +95,7 @@ impl System {
             Section::Login => Effect::ReadLogin,
             Section::Services => Effect::ReadServices,
             Section::Users => Effect::ReadUsers,
+            Section::History => Effect::ReadUsage,
         };
         if self.reading {
             self.outdated = true;

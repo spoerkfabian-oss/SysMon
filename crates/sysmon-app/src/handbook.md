@@ -186,6 +186,15 @@ If you do not know a service, leave it as it is. What the whole system needs can
 ## Users
 Everybody who is logged in, and what all their programs use together.
 
+## Last days
+Shows what each program has used today, in 7 days or in 30 days, also while SysMon was closed.
+
+- **CPU time** is how long the processor worked for it. Four cores that work for one minute count as four minutes.
+- **Disk** is what it has read and written together. Linux tells it only about your own programs.
+- **Open for** is how long it was running, not how long you have used it.
+
+Only the names and these sums are kept, only on your computer. **Settings …** switches it off and can delete it.
+
 # warnings: Warnings
 SysMon tells you with a message of your desktop when
 

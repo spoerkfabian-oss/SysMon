@@ -1,5 +1,7 @@
 //! What starts after logging in, the services and the users.
 
+use std::time::Duration;
+
 use egui::{
     Align, Button, CentralPanel, Checkbox, Label, Layout, Rect, RichText, ScrollArea, Sense,
     TextEdit, Ui, UiBuilder, vec2,
@@ -12,8 +14,8 @@ use crate::autostart::Entry;
 use crate::format;
 use crate::services::{Condition, Order, Scope, Service};
 use crate::state::{Action, State};
-use crate::system::{Section, System};
-use crate::users;
+use crate::system::{Period, Section, System};
+use crate::{usage, users};
 
 const ROW: f32 = 42.0;
 /// Very wide lines are hard to follow.
@@ -28,6 +30,7 @@ pub(super) fn sections(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             (Section::Login, "At login"),
             (Section::Services, "Services"),
             (Section::Users, "Users"),
+            (Section::History, "Last days"),
         ] {
             if ui
                 .selectable_label(state.system.section == section, text)
@@ -64,6 +67,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             Section::Login => login(system, ui, actions),
             Section::Services => services(system, ui, actions),
             Section::Users => people(state, ui),
+            Section::History => last_days(state, ui, actions),
         }
     });
     if let Some((service, order)) = &state.system.asking {
@@ -316,6 +320,71 @@ fn people(state: &State, ui: &mut Ui) {
         ] {
             ui.allocate_ui(vec2(96.0, ROW), |ui| {
                 ui.set_min_width(96.0);
+                ui.strong(value);
+                ui.weak(RichText::new(name).size(look::SMALL));
+            });
+        }
+    });
+}
+
+fn last_days(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let system = &state.system;
+    ui.weak(
+        "What your programs have used, counted by a small part of SysMon that also works while this \
+         window is closed. It looks every 10 seconds, so very short work is missing.",
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        for (period, text) in Period::ALL {
+            let chosen = system.period == period;
+            if ui.selectable_label(chosen, text).clicked() {
+                actions.push(Action::ShowPeriod(period));
+            }
+        }
+        if !state.settings.usage {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Switched off in the settings, so nothing new is added.",
+            );
+        }
+    });
+    ui.add_space(4.0);
+    let Some(days) = &system.usage else {
+        ui.weak("Reading …");
+        return;
+    };
+    let today = usage::today();
+    let all = usage::lines(days, &state.processes.apps, today, system.period.days());
+    if all.is_empty() {
+        ui.weak("Nothing was kept yet. The first values come after a few minutes.");
+        return;
+    }
+    let of = |wanted: fn(&usage::Line) -> bool| all.iter().filter(|line| wanted(line)).collect();
+    let lines = parts(vec![
+        ("Apps", of(|line| line.app.is_some())),
+        (
+            "Your other programs",
+            of(|line| line.app.is_none() && line.own),
+        ),
+        ("System", of(|line| !line.own)),
+    ]);
+    let texts = |line: &usage::Line| {
+        let open = Duration::from_secs_f64(line.amounts.open);
+        (
+            clean(&line.name),
+            "",
+            format!("open for {}", format::long(open)),
+        )
+    };
+    list(&lines, ui, texts, |line, ui| {
+        let disk = line.amounts.disk.map(|bytes| format::bytes(bytes as u64));
+        let work = format::long(Duration::from_secs_f64(line.amounts.cpu));
+        for (name, value) in [
+            ("Disk", disk.unwrap_or(format::MISSING.into())),
+            ("CPU time", work),
+        ] {
+            ui.allocate_ui(vec2(112.0, ROW), |ui| {
+                ui.set_min_width(112.0);
                 ui.strong(value);
                 ui.weak(RichText::new(name).size(look::SMALL));
             });

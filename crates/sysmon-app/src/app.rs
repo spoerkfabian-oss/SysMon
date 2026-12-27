@@ -25,7 +25,7 @@ use crate::ui::{self, Cache};
 use crate::users::Account;
 use crate::{
     archive, autostart, background, control, files, monitor, overlay, processes, services, trash,
-    update, users, warnings,
+    update, usage, users, warnings,
 };
 
 /// How often the numbers of a running scan change on the screen.
@@ -136,6 +136,7 @@ impl App {
             self.start_job(move || {
                 // Also when no new values are kept. What fails is tried again at the next start.
                 let _ = archive::delete_old(&folder, table::now());
+                let _ = usage::delete_old(&folder, usage::today());
                 None
             });
         }
@@ -303,6 +304,13 @@ impl App {
                 let find = self.find_users;
                 self.start_job(move || Some(Action::UsersRead(find())));
             }
+            Effect::ReadUsage => {
+                let folder = self.archive.clone();
+                self.start_job(move || {
+                    let days = folder.map_or(Vec::new(), |folder| usage::load(&folder));
+                    Some(Action::UsageRead(days))
+                });
+            }
             Effect::SaveSettings(settings) => {
                 let Some(store) = self.store.clone() else {
                     return;
@@ -357,7 +365,9 @@ impl App {
             Effect::DeleteHistory => {
                 let folder = self.archive.clone();
                 self.start_job(move || {
-                    let result = folder.map_or(Ok(()), |folder| archive::delete(&folder));
+                    let result = folder.map_or(Ok(()), |folder| {
+                        archive::delete(&folder).and(usage::delete(&folder))
+                    });
                     Some(Action::SettingsReport(match result {
                         Ok(()) => Ok("The kept values are deleted.".into()),
                         Err(error) => Err(format!("They could not be deleted ({error}).")),

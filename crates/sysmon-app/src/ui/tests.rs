@@ -26,6 +26,7 @@ use crate::state::{
 use crate::system::Section;
 use crate::table::Saved;
 use crate::update::{Origin, Package, Release, UpdateError};
+use crate::usage::Day;
 use crate::users::Account;
 
 fn program() -> Headless {
@@ -1504,6 +1505,7 @@ fn settings_are_kept_and_shared_between_windows() {
     let off = Settings {
         warn: false,
         history: false,
+        usage: false,
         ..Settings::default()
     };
     first.app.act(Action::OpenSettings);
@@ -2182,9 +2184,13 @@ fn system_picture() {
             (Section::Login, "login"),
             (Section::Services, "services"),
             (Section::Users, "users"),
+            (Section::History, "days"),
         ] {
             program.app.act(Action::ShowSection(section));
             program.app.finish_jobs();
+            if section == Section::History {
+                program.app.act(Action::UsageRead(some_days()));
+            }
             program.wait();
             let file = folder.join(format!("s-{file}{name}.png"));
             crate::cli::save(&program.screenshot(), &file).unwrap();
@@ -2196,6 +2202,52 @@ fn system_picture() {
     program.app.act(Action::AskOrder(id, Order::Stop));
     program.wait();
     crate::cli::save(&program.screenshot(), &folder.join("s-ask.png")).unwrap();
+}
+
+/// What was used today and three days ago.
+fn some_days() -> Vec<(jiff::civil::Date, Day)> {
+    let today = crate::usage::today();
+    let before = today.saturating_sub(jiff::Span::new().days(3));
+    let web = ("web", 1.5, Some(3e9), 4.0);
+    vec![
+        (today, Day::with(&[web, ("sync", 0.2, Some(5e8), 8.0)])),
+        (before, Day::with(&[web, ("kernel", 0.1, None, 9.0)])),
+    ]
+}
+
+#[test]
+fn the_last_days_of_every_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = list_with_apps();
+    program.app.archive = Some(dir.path().into());
+    click(&mut program, "Last days");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "Nothing was kept yet"));
+    program.app.act(Action::UsageRead(some_days()));
+    program.wait();
+    assert!(shows(&program, "Apps (1)") && shows(&program, "Web Browser"));
+    assert!(shows(&program, "System (1)"));
+    assert!(shows(&program, "3 h 0 min") && shows(&program, "open for 8 h 0 min"));
+    click(&mut program, "Today");
+    assert!(shows(&program, "1 h 30 min") && !shows(&program, "System (1)"));
+
+    // The button in the settings deletes this too.
+    assert!(!shows(&program, "Switched off"));
+    let file = dir.path().join("programs-2026-12-27.json");
+    std::fs::write(&file, "{}").unwrap();
+    click(&mut program, "Settings …");
+    click(&mut program, "Delete the kept values …");
+    click(&mut program, "Delete");
+    program.app.finish_jobs();
+    assert!(!file.exists());
+    program.app.act(Action::ChangeSettings(Settings {
+        usage: false,
+        ..Settings::default()
+    }));
+    program.app.act(Action::CloseSettings);
+    program.wait();
+    assert!(shows(&program, "Switched off"));
 }
 
 /// A network page with a browser that is connected to two others.
