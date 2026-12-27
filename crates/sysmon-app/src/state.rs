@@ -17,7 +17,7 @@ use crate::control::Control;
 use crate::drives::DriveInfo;
 use crate::handbook::Key;
 use crate::history::History;
-use crate::processes::{Choice, Ended, ProgramKey, Sorting, Uses, protection};
+use crate::processes::{Choice, Ended, ProgramKey, Sorting, Uses, must_not_pause, protection};
 use crate::settings::Settings;
 use crate::table::{self, Saved, Table};
 use crate::trash::{Checked, Outcome, Refusal};
@@ -213,6 +213,8 @@ impl ProcessList {
             }
             Choice::Program(_) => first.name.clone(),
             Choice::One(id) => format!("Process {} of {}", id.pid, first.name),
+            Choice::Branch(_) if chosen.len() == 1 => first.name.clone(),
+            Choice::Branch(_) => format!("{} and {} below it", first.name, chosen.len() - 1),
         })
     }
 
@@ -752,16 +754,15 @@ impl State {
                 let list = &mut self.processes;
                 if !list.closed.remove(&id) {
                     list.closed.insert(id);
-                    // It may be one of those that are hidden now.
-                    if list.selected != Some(Choice::One(id)) {
-                        list.select(None);
-                    }
                 }
+                // It may be hidden now, and a closed line means more than an open one.
+                list.select(None);
             }
             Action::Control(control) => {
                 let chosen = self.chosen();
-                if chosen.is_empty() || self.processes.controlling || protection(&chosen).is_some()
-                {
+                let forbidden = protection(&chosen).is_some()
+                    || control == Control::Pause && must_not_pause(&chosen);
+                if chosen.is_empty() || self.processes.controlling || forbidden {
                     return None;
                 }
                 let ids = chosen.iter().map(|process| process.id).collect();

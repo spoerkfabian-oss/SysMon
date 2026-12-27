@@ -1995,4 +1995,10 @@ fn the_tree_can_be_opened_and_closed() {
     program.size = vec2(640.0, 480.0);
     click(&mut program, "web  901  (+1)");
     assert!(program.button("Pause").is_some());
+    assert!(shows(&program, "web and 1 below it"));
+    assert_eq!(
+        program.app.state.chosen().len(),
+        2,
+        "all that the line shows"
+    );
 }

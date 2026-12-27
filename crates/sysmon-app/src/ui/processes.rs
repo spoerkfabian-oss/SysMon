@@ -412,7 +412,11 @@ impl Line<'_> {
                 if branch.closed && branch.below > 0 {
                     text = format!("{text}  (+{})", branch.below);
                 }
-                (Choice::One(process.id), text, branch.uses)
+                let choice = match branch.closed {
+                    true => Choice::Branch(process.id),
+                    false => Choice::One(process.id),
+                };
+                (choice, text, branch.uses)
             }
         };
         let paused = match self {

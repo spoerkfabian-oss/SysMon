@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, setpriority_process};
+use rustix::process::{Pid, Signal, getpriority_process, setpriority_process};
 use rustix::thread::{CpuSet, sched_setaffinity};
 use sysmon_sensors::{ProcessId, threads};
 
@@ -105,9 +105,19 @@ fn raise_priority(ids: &[ProcessId], [pkexec, renice]: [&Path; 2]) -> Result<(),
         .stderr(Stdio::null())
         .status();
     match status.map(|status| status.code()) {
-        Ok(Some(126 | 127)) => Err("Nothing was changed: the password was not entered.".into()),
-        // `renice` fails if one of many threads has ended meanwhile, which does no harm.
-        Ok(Some(_)) => Ok(()),
+        Ok(Some(127)) => Err("Nothing was changed: Linux did not allow it.".into()),
+        Ok(Some(126)) => Err("Nothing was changed: the password was not entered.".into()),
+        // `renice` also fails if one of many threads has ended meanwhile, which does no harm.
+        Ok(Some(_)) => {
+            let low = |thread: &u32| {
+                let thread = i32::try_from(*thread).ok().and_then(Pid::from_raw);
+                thread.is_some_and(|thread| getpriority_process(Some(thread)).is_ok_and(|n| n > 0))
+            };
+            match threads.iter().any(low) {
+                true => Err("The priority could not be changed.".into()),
+                false => Ok(()),
+            }
+        }
         Ok(None) => Err("Nothing was changed.".into()),
         Err(error) => Err(format!("Linux could not ask for the password ({error}).")),
     }
@@ -192,7 +202,7 @@ mod tests {
     fn the_password_is_asked_for_with_the_threads_only() {
         let dir = tempfile::tempdir().unwrap();
         let (_child, id) = Sleeper::new();
-        for (code, good) in [(0, true), (1, true), (126, false)] {
+        for (code, good) in [(0, true), (1, true), (126, false), (127, false)] {
             let pkexec = dir.path().join(format!("pkexec{code}"));
             let asked = dir.path().join("asked");
             let script = format!(
@@ -206,6 +216,9 @@ mod tests {
             let asked = fs::read_to_string(asked).unwrap();
             assert_eq!(asked, format!("/usr/bin/renice -n 0 -p {}\n", id.pid));
         }
+        control(&[id], &Control::LowerPriority).unwrap();
+        let nothing = [Path::new("/bin/true"), Path::new("/usr/bin/renice")];
+        assert!(raise_priority(&[id], nothing).is_err(), "it is still low");
     }
 
     #[test]

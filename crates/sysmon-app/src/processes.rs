@@ -118,14 +118,21 @@ impl ProgramKey {
 pub(crate) enum Choice {
     Program(ProgramKey),
     One(ProcessId),
+    /// This process and everything that was started from it.
+    Branch(ProcessId),
 }
 
 impl Choice {
     /// The processes that are meant.
     pub(crate) fn of<'a>(&self, processes: &'a [Process], apps: &Apps) -> Vec<&'a Process> {
+        if let Self::Branch(id) = self {
+            let root = processes.iter().find(|process| process.id == *id);
+            let family = Family::new(processes);
+            return root.map_or(Vec::new(), |root| family.branch(root));
+        }
         let meant = |process: &&Process| match self {
             Self::Program(key) => ProgramKey::of(process, apps) == *key,
-            Self::One(id) => process.id == *id,
+            Self::One(id) | Self::Branch(id) => process.id == *id,
         };
         processes.iter().filter(meant).collect()
     }
@@ -213,8 +220,43 @@ pub(crate) struct Branch<'a> {
     pub(crate) uses: Uses,
 }
 
+/// Who was started by whom.
+struct Family<'a> {
+    /// `None` for those whose parent is not known.
+    children: HashMap<Option<u32>, Vec<&'a Process>>,
+}
+
+impl<'a> Family<'a> {
+    fn new(processes: &'a [Process]) -> Self {
+        let known: HashSet<u32> = processes.iter().map(|process| process.id.pid).collect();
+        let mut children: HashMap<_, Vec<_>> = HashMap::new();
+        for process in processes {
+            let parent = Some(process.parent).filter(|parent| known.contains(parent));
+            children.entry(parent).or_default().push(process);
+        }
+        Self { children }
+    }
+
+    fn of(&self, parent: Option<u32>) -> &[&'a Process] {
+        self.children.get(&parent).map_or(&[], Vec::as_slice)
+    }
+
+    /// This process and all below it.
+    fn branch(&self, process: &'a Process) -> Vec<&'a Process> {
+        let mut seen = HashSet::from([process.id]);
+        let mut found = vec![process];
+        let mut next = 0;
+        while let Some(process) = found.get(next) {
+            let children = self.of(Some(process.id.pid)).iter().copied();
+            found.extend(children.filter(|child| seen.insert(child.id)));
+            next += 1;
+        }
+        found
+    }
+}
+
 /// All processes, each followed by those that it started. A search keeps those with such a name and
-/// everything above them.
+/// everything above them, and opens what is closed.
 pub(crate) fn tree<'a>(
     processes: &'a [Process],
     closed: &HashSet<ProcessId>,
@@ -223,62 +265,52 @@ pub(crate) fn tree<'a>(
 ) -> Vec<Branch<'a>> {
     let search = search.trim().to_lowercase();
     let known: HashMap<u32, &Process> = processes.iter().map(|p| (p.id.pid, p)).collect();
-    let parent = |process: &Process| {
-        let parent = known.get(&process.parent)?;
-        // The number may have been used again by something younger.
-        (parent.id != process.id).then_some(parent.id.pid)
-    };
     let mut shown = HashSet::new();
     for process in processes {
         if process.name.to_lowercase().contains(&search) {
-            let mut next = Some(process.id.pid);
-            while let Some(pid) = next.filter(|pid| shown.insert(*pid)) {
-                next = known.get(&pid).and_then(|process| parent(process));
+            let mut next = Some(process);
+            while let Some(process) = next.filter(|process| shown.insert(process.id)) {
+                next = known.get(&process.parent).copied();
             }
         }
     }
-    let mut children: HashMap<Option<u32>, Vec<&Process>> = HashMap::new();
-    for process in processes.iter().filter(|p| shown.contains(&p.id.pid)) {
-        children.entry(parent(process)).or_default().push(process);
-    }
-    for processes in children.values_mut() {
-        processes.sort_by_cached_key(|process| (process.name.to_lowercase(), process.id));
-        processes.sort_by(|a, b| order(sorting, &Uses::of([*a]), &Uses::of([*b])));
-        processes.reverse();
-    }
-    let below = |process: &Process| {
-        let mut found: Vec<&Process> = Vec::new();
-        let mut next = vec![process.id.pid];
-        while let Some(pid) = next.pop() {
-            let children = children.get(&Some(pid)).into_iter().flatten();
-            for child in children {
-                found.push(child);
-                next.push(child.id.pid);
-            }
-        }
-        found
+    let family = Family::new(processes);
+    // The first in the list comes last, because the next one is taken from the end.
+    let sorted = |parent, depth| {
+        let children = family.of(parent).iter().copied();
+        let mut branches: Vec<_> = children
+            .filter(|process| shown.contains(&process.id))
+            .map(|process| {
+                let closed = search.is_empty() && closed.contains(&process.id);
+                let all = family.branch(process);
+                Branch {
+                    process,
+                    depth,
+                    below: all.len() - 1,
+                    closed,
+                    uses: match closed {
+                        true => Uses::of(all),
+                        false => Uses::of([process]),
+                    },
+                }
+            })
+            .collect();
+        branches.sort_by_cached_key(|b| (b.process.name.to_lowercase(), b.process.id));
+        branches.sort_by(|a, b| order(sorting, &a.uses, &b.uses));
+        branches.reverse();
+        branches
     };
     let mut branches = Vec::new();
     // Not by functions that call themselves, because a tree can be very deep.
-    let mut next: Vec<(&Process, u16)> = Vec::new();
-    next.extend(children.get(&None).into_iter().flatten().map(|p| (*p, 0)));
-    while let Some((process, depth)) = next.pop() {
-        let closed = closed.contains(&process.id);
-        let below = below(process);
-        branches.push(Branch {
-            process,
-            depth,
-            below: below.len(),
-            closed,
-            uses: match closed {
-                true => Uses::of(below.iter().copied().chain([process])),
-                false => Uses::of([process]),
-            },
-        });
-        if !closed {
-            let children = children.get(&Some(process.id.pid)).into_iter().flatten();
-            next.extend(children.map(|child| (*child, depth.saturating_add(1))));
+    let mut next: Vec<Branch> = sorted(None, 0);
+    while let Some(branch) = next.pop() {
+        if !branch.closed {
+            next.extend(sorted(
+                Some(branch.process.id.pid),
+                branch.depth.saturating_add(1),
+            ));
         }
+        branches.push(branch);
     }
     branches
 }
@@ -362,6 +394,13 @@ fn carries_session(name: &str) -> bool {
     // Linux cuts names after 15 letters if the program file cannot be read.
     let same = |known: &&str| *known == name || (name.len() == 15 && known.starts_with(name));
     NAMES.iter().any(same) || STARTS.iter().any(|start| name.starts_with(start))
+}
+
+/// Whether typing or the windows of other programs would hang if one of these stood still.
+pub(crate) fn must_not_pause(processes: &[&Process]) -> bool {
+    const STARTS: [&str; 5] = ["ibus-", "fcitx", "xdg-desktop-por", "gvfsd", "at-spi"];
+    let needed = |process: &&Process| STARTS.iter().any(|start| process.name.starts_with(start));
+    processes.iter().any(needed)
 }
 
 /// How an attempt to end programs went.
@@ -536,8 +575,30 @@ mod tests {
             line("alone", 0, 0, 0.0),
         ];
         assert_eq!(show(&[11], ""), closed);
-        let found = [line("desktop", 0, 1, 1.0), line("game", 1, 0, 9.0)];
-        assert_eq!(show(&[], "GAM"), found);
+        // A search looks into closed ones, too.
+        let found = [
+            line("desktop", 0, 3, 1.0),
+            line("web", 1, 1, 2.0),
+            line("tab", 2, 0, 3.0),
+        ];
+        assert_eq!(show(&[11], "TAB"), found);
+        // Closed, it has the most and comes first.
+        let web = |id| all.iter().find(|p| p.id.pid == id).unwrap().id;
+        let first = tree(&all, &HashSet::from([web(10)]), "", Sorting::Load);
+        assert_eq!((first[0].below, first[0].uses.load), (3, Some(15.0)));
+        let numbers = |choice: Choice| -> Vec<_> {
+            let chosen = choice.of(&all, &Apps::default());
+            chosen.iter().map(|process| process.id.pid).collect()
+        };
+        assert_eq!(numbers(Choice::Branch(web(11))), [11, 12]);
+        assert_eq!(numbers(Choice::One(web(11))), [11]);
+    }
+
+    #[test]
+    fn what_typing_needs_is_not_paused() {
+        let keyboard = process("ibus-daemon", 1, None, 1, true);
+        let game = process("game", 2, None, 1, true);
+        assert!(must_not_pause(&[&game, &keyboard]) && !must_not_pause(&[&game]));
     }
 
     #[test]

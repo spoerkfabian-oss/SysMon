@@ -11,7 +11,7 @@ use super::look;
 use crate::control::{Control, saver_cores};
 use crate::format;
 use crate::history::Series;
-use crate::processes::{Uses, protection};
+use crate::processes::{Uses, must_not_pause, protection};
 use crate::state::{Action, ProcessList};
 
 /// Longer lists would only slow the window down.
@@ -82,7 +82,7 @@ fn buttons(
             if chosen.iter().any(|process| process.paused) {
                 let help = "It goes on exactly where it was.";
                 button(ui, "Continue", help, Control::Continue);
-            } else {
+            } else if !must_not_pause(chosen) {
                 let help = "It stands still and uses no processor until you continue it.";
                 button(ui, "Pause", help, Control::Pause);
             }
@@ -90,7 +90,8 @@ fn buttons(
                 let help = "Linux asks for your password for this.";
                 button(ui, "Usual priority …", help, Control::UsualPriority);
             } else {
-                let help = "Other programs go first. Linux asks for your password to undo this.";
+                let help =
+                    "Others go first when the processor is busy. Undoing it needs your password.";
                 button(ui, "Lower priority", help, Control::LowerPriority);
             }
             if let Some(cores) = &cores {
@@ -248,7 +249,7 @@ fn facts(details: &Details, chosen: &[&Process], ui: &mut Ui) {
 
 fn lists(details: &Details, ui: &mut Ui) {
     if details.hidden {
-        ui.weak("Linux does not tell what programs of the system or of others have open.");
+        ui.weak("Linux does not tell everything that this program has open.");
         if details.files.is_empty() && details.connections.is_empty() {
             return;
         }
