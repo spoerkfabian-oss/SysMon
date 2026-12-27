@@ -411,19 +411,23 @@ fn inside(insight: &Insight, ui: &mut Ui) {
     section("Loaded libraries", libraries, insight.libraries.len(), ui);
 }
 
-fn dump_button(list: &ProcessList, chosen: &[&Process], ui: &mut Ui, actions: &mut Vec<Action>) {
-    ui.add_space(6.0);
+/// The memory is being saved. This stays visible whatever is chosen meanwhile.
+pub(super) fn dump_progress(list: &ProcessList, ui: &mut Ui, actions: &mut Vec<Action>) {
     let saving = |dump: &&Dump| dump.step == DumpStep::Saving;
     if let Some(dump) = list.dump.as_ref().filter(saving) {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(format!("Saving the memory of {} …", dump.name));
+            let name = format::name(dump.name.as_ref());
+            ui.label(format!("Saving the memory of “{name}” …"));
             if ui.button("Cancel").clicked() {
                 actions.push(Action::CancelDump);
             }
         });
-        return;
     }
+}
+
+fn dump_button(list: &ProcessList, chosen: &[&Process], ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.add_space(6.0);
     let reason = match chosen {
         [process] if !process.own => Some("Only for your own programs."),
         [_] => None,

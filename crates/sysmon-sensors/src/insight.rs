@@ -79,7 +79,7 @@ impl Insight {
             let program = program.as_deref().map(library);
             let maps = parse::maps(&String::from_utf8_lossy(&maps));
             let code = maps.iter().filter(|part| part.execute);
-            let files = code.filter(|part| part.path.starts_with('/'));
+            let files = code.filter(|part| is_library(&part.path));
             let files = files.map(|part| library(Path::new(&part.path)));
             let others = files.filter(|file| Some(file) != program.as_ref());
             insight.libraries.extend(others);
@@ -89,10 +89,21 @@ impl Insight {
 
     /// Finds out the load of the threads since an earlier look.
     pub fn compare(&mut self, before: &Self) {
-        let passed = self.time.saturating_sub(before.time).as_secs_f32();
-        if passed <= 0.0 {
+        /// Linux counts in steps of 10 ms, so a shorter time says nothing.
+        const SHORT: Duration = Duration::from_millis(400);
+        let passed = self.time.saturating_sub(before.time);
+        if passed < SHORT {
+            // The next look is compared with the old one.
+            self.time = before.time;
+            let old: HashMap<_, _> = before.threads.iter().map(|t| (t.id, t)).collect();
+            for thread in &mut self.threads {
+                if let Some(old) = old.get(&thread.id) {
+                    (thread.used, thread.load) = (old.used, old.load);
+                }
+            }
             return;
         }
+        let passed = passed.as_secs_f32();
         let before: HashMap<_, _> = before.threads.iter().map(|t| (t.id, t.used)).collect();
         for thread in &mut self.threads {
             // Less than before means another thread with the same number.
@@ -118,6 +129,16 @@ fn thread(folder: &Path) -> Option<Thread> {
         waits_in: Some(waits_in.trim().to_owned())
             .filter(|name| !matches!(name.as_str(), "" | "0")),
     })
+}
+
+/// Some programs make code while they run and give it a name that looks like a file.
+fn is_library(path: &str) -> bool {
+    let made = ["/memfd:", "/dev/", "/SYSV"];
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    path.starts_with('/')
+        && !made.iter().any(|start| path.starts_with(start))
+        && (name.ends_with(".so") || name.contains(".so."))
 }
 
 fn library(path: &Path) -> Library {
@@ -163,8 +184,33 @@ mod tests {
         assert_eq!(insight.threads[0].load, Some(50.0));
         assert_eq!(insight.threads[1].load, None, "a new one");
 
+        let mut soon = insight.clone();
+        soon.time += Duration::from_millis(5);
+        soon.threads[0].used += Duration::from_millis(10);
+        soon.threads[0].load = None;
+        soon.compare(&insight);
+        assert_eq!(soon.threads[0], insight.threads[0], "too soon to tell");
+        assert_eq!(soon.time, insight.time);
+
         let other = ProcessId { started: 1, ..id };
         assert!(Insight::read(&[other]).threads.is_empty());
+    }
+
+    #[test]
+    fn code_that_was_made_is_no_library() {
+        for path in ["/usr/lib/libc.so.6", "/opt/a.so", "/opt/a.so (deleted)"] {
+            assert!(is_library(path), "{path}");
+        }
+        for path in [
+            "/memfd:doublemapper (deleted)",
+            "/memfd:a.so (deleted)",
+            "/dev/zero (deleted)",
+            "/usr/bin/helper",
+            "[vdso]",
+            "",
+        ] {
+            assert!(!is_library(path), "{path}");
+        }
     }
 
     #[test]

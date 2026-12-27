@@ -1,6 +1,7 @@
 //! Finds out which package a program comes from. Asks only this computer.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -18,6 +19,12 @@ pub(crate) fn find(id: ProcessId, program: &Path) -> Option<String> {
     let program = program.strip_suffix(" (deleted)").unwrap_or(&program);
     if let Some(name) = by_path(program) {
         return Some(name);
+    }
+    // The list of this system says nothing about programs in a container.
+    let place = |path: &Path| path.metadata().ok().map(|data| (data.dev(), data.ino()));
+    let root = place(&folder.join("root/"));
+    if root.is_some() && root != place(Path::new("/")) {
+        return None;
     }
     let mut answered = false;
     for path in names(program) {

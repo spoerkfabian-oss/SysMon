@@ -2340,6 +2340,14 @@ fn experts_see_more_of_a_program_and_can_save_its_memory() {
     state.apply(Action::DumpChecked(Ok(1)));
     let save = Effect::SaveDump(ids[0], "web".into());
     assert_eq!(state.apply(Action::ConfirmDump), Some(save));
+    // It can be cancelled whatever is chosen and switched meanwhile.
+    state.apply(Action::DeselectProcess);
+    state.settings.expert = false;
+    program.wait();
+    assert!(shows(&program, "Saving the memory of “web”") && program.button("Cancel").is_some());
+    let state = &mut program.app.state;
+    state.settings.expert = true;
+    state.apply(Action::SelectProcess(Choice::One(ids[0])));
     assert_eq!(state.apply(Action::CancelDump), Some(Effect::StopDump));
     state.apply(Action::DumpDone(Ok(None)));
     assert!(state.processes.dump.is_none());

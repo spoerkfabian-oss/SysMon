@@ -96,6 +96,7 @@ fn page(
 ) {
     let processes = &snapshot.processes;
     toolbar(list, processes, ui, actions);
+    program::dump_progress(list, ui, actions);
     if let Some(message) = &list.message {
         ui.horizontal_wrapped(|ui| {
             match message {

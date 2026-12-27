@@ -4,11 +4,13 @@
 
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, linkat};
 use sysmon_sensors::ProcessId;
 use sysmon_sensors::parse::{Mapping, maps};
 
@@ -52,6 +54,8 @@ struct Part {
     end: u64,
     /// As a core file has it: 1 execute, 2 write, 4 read.
     rights: u32,
+    /// Which mapping it belongs to.
+    mapping: usize,
 }
 
 /// The open memory of a process.
@@ -70,13 +74,13 @@ impl Memory {
         let pages = File::open(folder.join("pagemap"))?;
         let text = std::fs::read(folder.join("maps"))?;
         if ProcessId::current(id.pid) != Some(id) {
-            return Err(io::Error::other("it has ended"));
+            return Err(io::ErrorKind::NotFound.into());
         }
         let size = rustix::param::page_size() as u64;
         let mut runs = Vec::new();
-        for mapping in maps(&String::from_utf8_lossy(&text)) {
-            if is_wanted(&mapping) {
-                used_pages(&pages, &mapping, size, stop, &mut runs)?;
+        for (number, mapping) in maps(&String::from_utf8_lossy(&text)).iter().enumerate() {
+            if let Some(wanted) = wanted(mapping) {
+                used_pages(&pages, (number, mapping), wanted, size, stop, &mut runs)?;
             }
         }
         let used = runs.iter().map(|part| part.end - part.start).sum();
@@ -88,31 +92,43 @@ impl Memory {
     }
 }
 
+/// Which pages of a mapping are saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// All that are in use.
+    Used,
+    /// Only those that the program has changed. The others are in the file.
+    Changed,
+}
+
 /// Leaves out what is in files anyway, and devices, where reading could do something.
-fn is_wanted(mapping: &Mapping) -> bool {
+fn wanted(mapping: &Mapping) -> Option<Wanted> {
     let path = mapping.path.as_str();
-    let shared = ["/dev/shm/", "/memfd:", "/SYSV", "/dev/zero"];
-    if !mapping.read || path.starts_with("[v") || path.starts_with("anon_inode:") {
-        false
-    } else if shared.iter().any(|start| path.starts_with(start)) {
-        true
-    } else if path.starts_with("/dev/") || path.starts_with("socket:") {
-        false
+    let is = |starts: &[&str]| starts.iter().any(|start| path.starts_with(start));
+    if !mapping.read || is(&["[v", "anon_inode:", "socket:"]) {
+        None
+    } else if is(&["/dev/shm/", "/memfd:", "/SYSV", "/dev/zero"]) || !path.starts_with('/') {
+        Some(Wanted::Used)
     } else {
-        !path.starts_with('/') || mapping.write && !mapping.shared
+        // Also without the right to write: the start of a program changes some parts and then locks
+        // them.
+        (!mapping.shared && !is(&["/dev/"])).then_some(Wanted::Changed)
     }
 }
 
 /// Finds the pages that are in the memory or in the swap space. Programs reserve much more.
 fn used_pages(
     pages: &File,
-    mapping: &Mapping,
+    (number, mapping): (usize, &Mapping),
+    wanted: Wanted,
     size: u64,
     stop: &Stop,
     runs: &mut Vec<Part>,
 ) -> io::Result<()> {
     /// In the memory, or in the swap space.
     const USED: u64 = 0b11 << 62;
+    /// Still the same as in the file.
+    const FILE: u64 = 1 << 61;
     let rights =
         u32::from(mapping.execute) | u32::from(mapping.write) << 1 | u32::from(mapping.read) << 2;
     let mut last: Option<Part> = None;
@@ -121,8 +137,8 @@ fn used_pages(
     let end = mapping.end / size;
     while page < end {
         stop.check()?;
-        let wanted = buffer.len().min(((end - page) * 8) as usize);
-        let read = pages.read_at(&mut buffer[..wanted], page * 8)?;
+        let length = buffer.len().min(((end - page) * 8) as usize);
+        let read = pages.read_at(&mut buffer[..length], page * 8)?;
         let entries = buffer[..read].as_chunks::<8>().0;
         if entries.is_empty() {
             break;
@@ -130,7 +146,9 @@ fn used_pages(
         for entry in entries {
             let start = page * size;
             page += 1;
-            if u64::from_ne_bytes(*entry) & USED == 0 {
+            let entry = u64::from_ne_bytes(*entry);
+            let same = wanted == Wanted::Changed && entry & FILE != 0;
+            if entry & USED == 0 || same {
                 continue;
             }
             match &mut last {
@@ -139,6 +157,7 @@ fn used_pages(
                     start,
                     end: start + size,
                     rights,
+                    mapping: number,
                 })),
             }
         }
@@ -147,7 +166,7 @@ fn used_pages(
     Ok(())
 }
 
-/// Joins pieces that lie close together until there are few enough. The gaps are saved as zeros,
+/// Joins pieces of the same mapping that lie close together until there are few enough. The gaps are saved as zeros,
 /// which take no space on the drive.
 fn join(runs: Vec<Part>) -> Vec<Part> {
     let mut gap = PIECE;
@@ -155,13 +174,12 @@ fn join(runs: Vec<Part>) -> Vec<Part> {
         let mut parts: Vec<Part> = Vec::new();
         for run in &runs {
             match parts.last_mut() {
-                Some(last) if run.start - last.end <= gap && last.rights == run.rights => {
+                Some(last) if run.start - last.end <= gap && last.mapping == run.mapping => {
                     last.end = run.end;
                 }
                 _ => parts.push(*run),
             }
         }
-        // With the biggest gap only different rights are left, and Linux has a limit for these.
         if parts.len() <= MOST_PARTS || gap > 1 << 46 {
             return parts;
         }
@@ -212,10 +230,23 @@ pub(crate) fn write(id: ProcessId, path: &Path, stop: &Stop) -> io::Result<()> {
     if space.f_bavail * space.f_frsize < memory.used + RESERVE {
         return Err(io::Error::other("there is not enough space on the drive"));
     }
-    // Only the user may read it. If anything goes wrong, it disappears.
-    let mut new = tempfile::NamedTempFile::new_in(folder)?;
-    copy(&memory, new.as_file_mut(), stop)?;
-    new.persist(path)?;
+    // Only the user may read it. Without a name it disappears if anything goes wrong, even if
+    // SysMon is killed. Not every drive can do that.
+    let flags = OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC;
+    if let Ok(file) = rustix::fs::open(folder, flags, Mode::RUSR | Mode::WUSR) {
+        let mut file = File::from(file);
+        copy(&memory, &mut file, stop)?;
+        let nameless = format!("/proc/self/fd/{}", file.as_raw_fd());
+        let named = tempfile::Builder::new().make_in(folder, |name| {
+            linkat(CWD, &nameless, CWD, name, AtFlags::SYMLINK_FOLLOW)?;
+            Ok(())
+        })?;
+        named.persist(path)?;
+    } else {
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        copy(&memory, file.as_file_mut(), stop)?;
+        file.persist(path)?;
+    }
     Ok(())
 }
 
@@ -234,14 +265,13 @@ fn copy(memory: &Memory, output: &mut File, stop: &Stop) -> io::Result<()> {
     let whole = place;
     let mut place = first;
     let mut buffer = vec![0; PIECE as usize];
-    let mut any = memory.parts.is_empty();
     for part in &memory.parts {
         let mut from = part.start;
         while from < part.end {
             stop.check()?;
             let length = (part.end - from).min(PIECE);
             let piece = &mut buffer[..length as usize];
-            any |= read(&memory.file, from, piece, page as usize);
+            read(&memory.file, from, piece, page)?;
             // Zeros are left out, so that they take no space.
             for (bytes, number) in piece.chunks(page as usize).zip(0u64..) {
                 if bytes.iter().any(|byte| *byte != 0) {
@@ -253,26 +283,27 @@ fn copy(memory: &Memory, output: &mut File, stop: &Stop) -> io::Result<()> {
             place += length;
         }
     }
-    if !any {
-        return Err(io::Error::other("it has ended"));
-    }
     output.set_len(whole)
 }
 
-/// Reads this part of the memory. What the program has given back meanwhile becomes zeros. Returns
-/// whether anything could be read.
-fn read(memory: &File, from: u64, piece: &mut [u8], page: usize) -> bool {
-    if memory.read_exact_at(piece, from).is_ok() {
-        return true;
-    }
-    let mut any = false;
-    for (bytes, number) in piece.chunks_mut(page).zip(0u64..) {
-        match memory.read_exact_at(bytes, from + number * page as u64) {
-            Ok(()) => any = true,
-            Err(_) => bytes.fill(0),
+/// Reads this part of the memory. What the program has given back meanwhile becomes zeros. Fails if
+/// the program has ended, because then nothing more would come.
+fn read(memory: &impl FileExt, from: u64, piece: &mut [u8], page: u64) -> io::Result<()> {
+    let mut done = 0;
+    while done < piece.len() {
+        let at = from + done as u64;
+        match memory.read_at(&mut piece[done..], at) {
+            Ok(0) => return Err(io::Error::other("the program has ended meanwhile")),
+            Ok(count) => done += count,
+            Err(_) => {
+                let rest = (page - at % page) as usize;
+                let end = piece.len().min(done + rest);
+                piece[done..end].fill(0);
+                done = end;
+            }
         }
     }
-    any
+    Ok(())
 }
 
 /// Sizes of the head of an ELF file and of the description of a part.
@@ -320,8 +351,13 @@ mod tests {
 
     use super::*;
 
-    fn part(start: u64, end: u64, rights: u32) -> Part {
-        Part { start, end, rights }
+    fn part(start: u64, end: u64, mapping: usize) -> Part {
+        Part {
+            start,
+            end,
+            rights: 6,
+            mapping,
+        }
     }
 
     #[test]
@@ -370,38 +406,75 @@ mod tests {
 
     #[test]
     fn only_memory_that_is_in_no_file() {
-        let wanted = |line: &str| is_wanted(&maps(line)[0]);
-        for line in [
-            "1000-2000 rw-p 00000000 00:00 0 ",
-            "1000-2000 rw-p 00000000 00:00 0 [heap]",
-            "1000-2000 rw-p 00000000 08:01 5 /usr/lib/a.so",
-            "1000-2000 rw-s 00000000 00:01 5 /memfd:x (deleted)",
+        for (line, expected) in [
+            ("rw-p 00000000 00:00 0 ", Some(Wanted::Used)),
+            ("rw-p 00000000 00:00 0 [heap]", Some(Wanted::Used)),
+            (
+                "rw-s 00000000 00:01 5 /memfd:x (deleted)",
+                Some(Wanted::Used),
+            ),
+            ("rw-p 00000000 08:01 5 /usr/lib/a.so", Some(Wanted::Changed)),
+            ("r--p 00000000 08:01 5 /usr/lib/a.so", Some(Wanted::Changed)),
+            ("---p 00000000 00:00 0 ", None),
+            ("r--p 00000000 00:00 0 [vvar]", None),
+            ("rw-s 00000000 08:01 5 /home/a/film", None),
+            ("rw-s 00000000 00:05 5 /dev/dri/card0", None),
         ] {
-            assert!(wanted(line), "{line}");
+            let mapping = &maps(&format!("1000-2000 {line}"))[0];
+            assert_eq!(wanted(mapping), expected, "{line}");
         }
-        for line in [
-            "1000-2000 ---p 00000000 00:00 0 ",
-            "1000-2000 r--p 00000000 00:00 0 [vvar]",
-            "1000-2000 r-xp 00000000 08:01 5 /usr/lib/a.so",
-            "1000-2000 rw-s 00000000 08:01 5 /home/a/film",
-            "1000-2000 rw-s 00000000 00:05 5 /dev/dri/card0",
-        ] {
-            assert!(!wanted(line), "{line}");
+    }
+
+    #[test]
+    fn a_program_that_ends_meanwhile_gives_no_file() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let id = ProcessId::current(child.id()).unwrap();
+        let stop = Stop::default();
+        let memory = Memory::open(id, &stop).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        assert!(copy(&memory, &mut file, &stop).is_err());
+        assert!(size(id).unwrap_err().contains("has ended"));
+    }
+
+    #[test]
+    fn memory_that_was_given_back_becomes_zeros() {
+        struct Holes;
+        impl FileExt for Holes {
+            fn read_at(&self, buffer: &mut [u8], at: u64) -> io::Result<usize> {
+                if (10..20).contains(&at) {
+                    return Err(io::ErrorKind::Other.into());
+                }
+                buffer[0] = 7;
+                Ok(1)
+            }
+            fn write_at(&self, _: &[u8], _: u64) -> io::Result<usize> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
         }
+        let mut piece = [1; 25];
+        read(&Holes, 5, &mut piece, 10).unwrap();
+        let expected = |place: usize| if (5..15).contains(&place) { 0 } else { 7 };
+        assert_eq!(piece, std::array::from_fn(expected));
     }
 
     #[test]
     fn close_pieces_are_joined() {
         let far = 10 * PIECE;
         let runs = vec![
-            part(0, 10, 6),
-            part(20, 30, 6),
-            part(40, 50, 4),
-            part(far, far + 1, 4),
+            part(0, 10, 1),
+            part(20, 30, 1),
+            // Something that nobody wants can lie between two mappings.
+            part(40, 50, 3),
+            part(far, far + 1, 3),
         ];
-        let joined = [part(0, 30, 6), part(40, 50, 4), part(far, far + 1, 4)];
+        let joined = [part(0, 30, 1), part(40, 50, 3), part(far, far + 1, 3)];
         assert_eq!(join(runs), joined);
-        let many = (0..100_000).map(|n| part(n * 2 * PIECE, n * 2 * PIECE + 1, 6));
+        let many = (0..100_000).map(|n| part(n * 2 * PIECE, n * 2 * PIECE + 1, 1));
         assert!(join(many.collect()).len() <= MOST_PARTS);
     }
 }
