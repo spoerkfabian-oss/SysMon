@@ -386,22 +386,11 @@ impl App {
                     Some(Action::UsageRead(days))
                 });
             }
-            Effect::SaveGraphs(graphs) => {
+            Effect::SaveSettings(before, after) => {
                 let Some(store) = self.store.clone() else {
                     return;
                 };
-                store.set_graphs(graphs);
-                self.start_job(move || {
-                    let problem = store.save().err();
-                    let problem = problem.map(|e| format!("This could not be changed ({e})."));
-                    Some(Action::SettingsLoaded(store.load(), problem))
-                });
-            }
-            Effect::SaveSettings(settings) => {
-                let Some(store) = self.store.clone() else {
-                    return;
-                };
-                store.set(settings);
+                store.change(before, after);
                 let (start, start_overlay) = (self.start_background, self.start_overlay);
                 let check_icon = self.check_icon;
                 self.start_job(move || {
@@ -412,11 +401,14 @@ impl App {
                         if settings.needs_background() {
                             start().map_err(|error| ("the part without a window", error))?;
                         }
+                        if settings.overlay.is_some() {
+                            start_overlay().map_err(|error| ("the small display", error))?;
+                        }
+                        // Last, because this only looks and starts nothing.
                         if settings.icon {
                             check_icon().map_err(|error| ("the icon beside the clock", error))?;
                         }
-                        let overlay = settings.overlay.map_or(Ok(()), |_| start_overlay());
-                        overlay.map_err(|error| ("the small display", error))
+                        Ok(())
                     };
                     let problem = match saved {
                         Err(error) => Some(format!("This could not be changed ({error}).")),

@@ -1679,6 +1679,27 @@ fn keys_change_the_tab_and_find_the_search() {
 }
 
 #[test]
+fn delete_is_only_for_what_is_on_the_screen() {
+    let (home, dir) = (tempfile::tempdir().unwrap(), folder());
+    let mut program = scanned(&dir);
+    set_trash(&mut program, &home, "true");
+    click(&mut program, "notes.txt");
+    program.key(Key::Delete);
+    wait_for_jobs(&mut program);
+    assert!(program.app.state.trash.take().is_some(), "asks");
+    let tree = &program.app.state.view.as_ref().unwrap().scan.tree;
+    let films = tree.children(sysmon_scan::Tree::ROOT);
+    let films = *films.iter().find(|n| tree.name(**n) == "films").unwrap();
+    for leave in [Action::ZoomTo(films), Action::ShowList(Listing::Largest)] {
+        program.app.act(Action::ZoomUp);
+        program.app.act(Action::Select(films));
+        program.app.act(leave);
+        program.key(Key::Delete);
+        assert!(program.app.state.trash.is_none());
+    }
+}
+
+#[test]
 fn the_mini_window_shows_every_part() {
     let mut program = Headless::new(vec2(250.0, 330.0), 1.0);
     program.app.state.mini = true;
@@ -1734,6 +1755,12 @@ fn the_icon_is_only_switched_on_where_there_is_a_place_for_it() {
     program.wait();
     assert!(program.app.state.settings.icon);
     assert!(shows(&program, "no place"));
+    // The small display starts all the same.
+    program.app.start_overlay = || Err(std::io::Error::other("was started"));
+    click(&mut program, "Top left");
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "was started"));
 }
 
 #[test]
@@ -1776,8 +1803,12 @@ fn warnings_can_be_switched_off() {
     assert_eq!(program.app.state.settings.overlay, None);
 
     let state = &mut program.app.state;
+    let before = state.settings;
     let effect = state.apply(Action::ChangeSettings(Settings::default()));
-    assert_eq!(effect, Some(Effect::SaveSettings(Settings::default())));
+    assert_eq!(
+        effect,
+        Some(Effect::SaveSettings(before, Settings::default()))
+    );
 }
 
 #[test]

@@ -18,6 +18,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
+use winit::platform::x11::EventLoopBuilderExtX11 as _;
 
 use crate::archive::{self, Archive};
 use crate::settings::Settings;
@@ -176,18 +177,16 @@ pub(crate) fn replace(option: &str) -> Result<()> {
     Ok(())
 }
 
-/// Goes on as an X11 program, if the desktop has that beside Wayland.
-pub(crate) fn without_wayland(option: &str) -> Result<()> {
-    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"];
-    if !set("DISPLAY") || !wayland.into_iter().any(set) {
-        return Ok(());
+/// Makes a window an X11 program, if the desktop has that beside Wayland. Returns whether it is one.
+/// Programs that it starts are not touched by this.
+pub(crate) fn prefer_x11(options: &mut eframe::NativeOptions) -> bool {
+    let x11 = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
+    if x11 {
+        options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_x11();
+        }));
     }
-    let mut command = Command::new(path()?);
-    for name in wayland {
-        command.env_remove(name);
-    }
-    Err(command.arg(option).exec().into())
+    x11
 }
 
 /// Where the program is, and whether its file was replaced or removed since it was started.

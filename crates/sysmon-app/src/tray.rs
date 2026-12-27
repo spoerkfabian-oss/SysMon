@@ -174,10 +174,12 @@ impl ksni::Tray for Icon {
 fn take_away() {
     if let Some(file) = Settings::file() {
         let store = Store::new(file);
-        store.set(Settings {
+        let before = store.load();
+        let after = Settings {
             icon: false,
-            ..store.load()
-        });
+            ..before
+        };
+        store.change(before, after);
         // What cannot be written stays as it was, and so does the icon.
         let _ = store.save();
     }

@@ -167,10 +167,13 @@ mod tests {
         // Another window changes the file.
         let allow = |timesaver| {
             let other = Store::new(file.clone());
-            other.set(Settings {
-                timesaver,
-                ..Settings::default()
-            });
+            other.change(
+                Settings::load(&file),
+                Settings {
+                    timesaver,
+                    ..Settings::default()
+                },
+            );
             other.save().unwrap();
         };
         let viewer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

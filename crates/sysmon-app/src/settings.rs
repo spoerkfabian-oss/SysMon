@@ -158,7 +158,10 @@ impl Settings {
     /// Reads the file. What is missing or broken in it counts as never changed.
     pub(crate) fn load(file: &Path) -> Self {
         let text = fs::read_to_string(file).unwrap_or_default();
-        let json: Value = serde_json::from_str(&text).unwrap_or_default();
+        Self::read(&serde_json::from_str(&text).unwrap_or_default())
+    }
+
+    fn read(json: &Value) -> Self {
         let is_on = |value: &Value| value.as_bool().unwrap_or(true);
         let on = |name: &str| is_on(&json["warnings"][name]);
         let usual = Self::default();
@@ -195,10 +198,9 @@ impl Settings {
         }
     }
 
-    /// Replaces the file in one step, so that nobody ever reads half of it.
-    fn save(self, file: &Path) -> io::Result<()> {
+    fn json(self) -> Value {
         let first = FIRST.iter().find(|(tab, _)| *tab == self.first);
-        let json = json!({
+        json!({
             "history": self.history,
             "usage": self.usage,
             "overlay": self.overlay.map(Corner::name),
@@ -221,13 +223,31 @@ impl Settings {
                 "free below": self.free_limit,
                 "memory from": self.memory_limit,
             },
-        });
+        })
+    }
+
+    /// Replaces the file in one step, so that nobody ever reads half of it.
+    fn save(self, file: &Path) -> io::Result<()> {
+        let json = self.json();
         let folder = file.parent().unwrap_or(Path::new("/"));
         fs::create_dir_all(folder)?;
         let mut new = tempfile::NamedTempFile::new_in(folder)?;
         writeln!(new, "{json:#}")?;
         new.persist(file)?;
         Ok(())
+    }
+}
+
+/// Takes over from `after` what is different from `before`.
+fn merge(into: &mut Value, before: &Value, after: &Value) {
+    match (into, after) {
+        (Value::Object(into), Value::Object(after)) => {
+            for (name, value) in after {
+                merge(&mut into[name], &before[name], value);
+            }
+        }
+        (into, after) if before != after => *into = after.clone(),
+        _ => {}
     }
 }
 
@@ -243,10 +263,8 @@ fn one_of<T: Copy + Into<u64>>(choices: &[T], value: &Value) -> Option<T> {
 /// Saves settings from several threads, and always the newest ones last.
 pub(crate) struct Store {
     file: PathBuf,
-    /// What the user has changed and is not in the file yet.
-    unsaved: Mutex<Option<Settings>>,
-    /// The same for the hidden graphs alone.
-    unsaved_graphs: Mutex<Option<HiddenGraphs>>,
+    /// What the user has changed and is not in the file yet: the settings before and after.
+    unsaved: Mutex<Vec<(Settings, Settings)>>,
     writing: Mutex<()>,
 }
 
@@ -255,53 +273,43 @@ impl Store {
         Self {
             file,
             unsaved: Mutex::default(),
-            unsaved_graphs: Mutex::default(),
             writing: Mutex::default(),
         }
     }
 
-    /// Never waits for the disk.
-    pub(crate) fn set(&self, settings: Settings) {
-        *self.unsaved() = Some(settings);
+    /// Never waits for the disk. Only what is different counts, so that everything else stays as
+    /// another window left it.
+    pub(crate) fn change(&self, before: Settings, after: Settings) {
+        self.unsaved().push((before, after));
     }
 
-    /// The same for the hidden graphs alone, so that everything else stays as another window left it.
-    pub(crate) fn set_graphs(&self, graphs: HiddenGraphs) {
-        *self.unsaved_graphs() = Some(graphs);
-    }
-
-    /// Writes what was set last. What cannot be written is given up.
+    /// Writes what was changed. What cannot be written is given up.
     pub(crate) fn save(&self) -> io::Result<()> {
         let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let (all, graphs) = (self.unsaved().take(), self.unsaved_graphs().take());
-        let settings = self.with(all, graphs);
-        settings.map_or(Ok(()), |settings| settings.save(&self.file))
+        let changes = std::mem::take(&mut *self.unsaved());
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.with(&changes).save(&self.file)
     }
 
     /// The settings that count now. Another window may have changed them.
     pub(crate) fn load(&self) -> Settings {
         let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let (all, graphs) = (*self.unsaved(), *self.unsaved_graphs());
-        let changed = self.with(all, graphs);
-        changed.unwrap_or_else(|| Settings::load(&self.file))
+        let changes = self.unsaved().clone();
+        self.with(&changes)
     }
 
-    /// The file with these changes, or nothing if there are none.
-    fn with(&self, all: Option<Settings>, graphs: Option<HiddenGraphs>) -> Option<Settings> {
-        let mut settings = match (all, graphs) {
-            (None, None) => return None,
-            (all, _) => all.unwrap_or_else(|| Settings::load(&self.file)),
-        };
-        settings.hidden = graphs.unwrap_or(settings.hidden);
-        Some(settings)
+    /// The file with these changes.
+    fn with(&self, changes: &[(Settings, Settings)]) -> Settings {
+        let mut json = Settings::load(&self.file).json();
+        for (before, after) in changes {
+            merge(&mut json, &before.json(), &after.json());
+        }
+        Settings::read(&json)
     }
 
-    fn unsaved_graphs(&self) -> MutexGuard<'_, Option<HiddenGraphs>> {
-        let graphs = self.unsaved_graphs.lock();
-        graphs.unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn unsaved(&self) -> MutexGuard<'_, Option<Settings>> {
+    fn unsaved(&self) -> MutexGuard<'_, Vec<(Settings, Settings)>> {
         self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -354,7 +362,7 @@ mod tests {
             },
         ] {
             let store = Store::new(file.clone());
-            store.set(settings);
+            store.change(Settings::load(&file), settings);
             store.save().unwrap();
             assert_eq!(Settings::load(&file), settings);
         }
@@ -365,17 +373,20 @@ mod tests {
     }
 
     #[test]
-    fn hiding_a_graph_changes_nothing_else() {
+    fn a_change_leaves_everything_else_as_another_window_left_it() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
         let this_window = Store::new(file.clone());
         let other = Settings {
             usage: false,
+            heat_limit: Some(80),
+            memory: false,
             ..Settings::default()
         };
         other.save(&file).unwrap();
         let hidden = HiddenGraphs::default().with(&crate::state::Page::Cpu, "Fans", false);
-        this_window.set_graphs(hidden);
+        let before = Settings::default();
+        this_window.change(before, Settings { hidden, ..before });
         let expected = Settings { hidden, ..other };
         assert_eq!(this_window.load(), expected);
         this_window.save().unwrap();

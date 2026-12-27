@@ -27,6 +27,8 @@
   everybody, expert functions behind a switch; services may also be started and stopped (with the password that Linux
   asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
+- 2026-12-27: Windows save only the settings that were changed in them, merged into the file. So a window with an old
+  copy never switches something on again that was switched off elsewhere.
 - 2026-12-27: Mini window as a process of its own and as an X11 program (as the small display): only so can it stay
   on top on Wayland. The big window stays as it is, so a scan or a recording goes on. X11 window managers forget
   "on top" for a window that is not shown yet, so it is said again with the first values.

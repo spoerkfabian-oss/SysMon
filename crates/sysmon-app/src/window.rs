@@ -1,5 +1,6 @@
 //! The real window.
 
+use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use egui::vec2;
 use trace_client::{frame_mark, zone};
 
 use crate::app::{App, LEAST_SIZE};
+use crate::background;
 use crate::drives;
 use crate::mini;
 use crate::monitor;
@@ -32,7 +34,7 @@ pub(crate) fn run(
         .with_title(TITLE)
         .with_inner_size(vec2(1280.0, 800.0))
         .with_min_inner_size(LEAST_SIZE);
-    open(viewport, move |app, ctx| {
+    open(options(viewport), move |app, ctx| {
         app.watch_drives(drives::start(ctx.clone()));
         app.act(Action::SelectTab(tab.unwrap_or(settings.first)));
         app.state.origin = update::origin();
@@ -48,26 +50,31 @@ pub(crate) fn run(
 }
 
 /// Opens the mini window and returns when it is closed.
-pub(crate) fn mini(can_stay_on_top: bool) -> Result<()> {
+pub(crate) fn mini(door: UnixDatagram) -> Result<()> {
     let file = Settings::file();
     let settings = file.as_deref().map(Settings::load).unwrap_or_default();
-    let viewport = mini::viewport(settings);
-    open(viewport, move |app, _| {
+    let mut options = options(mini::viewport(settings));
+    let x11 = background::prefer_x11(&mut options);
+    open(options, move |app, ctx| {
         app.state.mini = true;
-        app.state.can_stay_on_top = can_stay_on_top;
+        app.state.can_stay_on_top = x11;
+        mini::listen(door, ctx.clone());
         app.use_settings(file);
     })
 }
 
-fn open(
-    viewport: egui::ViewportBuilder,
-    prepare: impl FnOnce(&mut App, &egui::Context) + 'static,
-) -> Result<()> {
-    let options = eframe::NativeOptions {
+fn options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
+    eframe::NativeOptions {
         // Must be the name of the desktop file, so that the system finds the icon.
         viewport: viewport.with_app_id("sysmon"),
         ..Default::default()
-    };
+    }
+}
+
+fn open(
+    options: eframe::NativeOptions,
+    prepare: impl FnOnce(&mut App, &egui::Context) + 'static,
+) -> Result<()> {
     let start = eframe::run_native(
         TITLE,
         options,

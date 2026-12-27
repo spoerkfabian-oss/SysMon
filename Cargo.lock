@@ -2727,6 +2727,7 @@ dependencies = [
  "thiserror 2.0.24",
  "trace-client",
  "ureq",
+ "winit",
 ]
 
 [[package]]

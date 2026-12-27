@@ -3,10 +3,14 @@
 //! It is a process of its own, so that it stays when the big window is closed. It runs as an X11
 //! program where that is possible, because Wayland lets no program stay on top.
 
+use std::os::linux::net::SocketAddrExt as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::PathBuf;
+use std::thread;
 
 use anyhow::{Context as _, Result};
-use egui::{ViewportBuilder, WindowLevel, vec2};
+use egui::{ViewportBuilder, ViewportCommand, WindowLevel, vec2};
 
 use crate::background;
 use crate::settings::Settings;
@@ -16,16 +20,30 @@ pub(crate) const OPTION: &str = "--mini";
 /// The smallest useful size.
 pub(crate) const LEAST_SIZE: egui::Vec2 = vec2(200.0, 130.0);
 
-/// Shows the window until it is closed. A second one ends at once.
+/// Shows the window until it is closed. If there is one already, that one comes to the front.
 pub(crate) fn run() -> Result<()> {
-    background::without_wayland(OPTION)?;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let runtime = runtime.context("there is no desktop (XDG_RUNTIME_DIR is missing)")?;
+    // A name without a file, so nothing is left behind.
+    let name = runtime.join("sysmon-mini");
+    let door = SocketAddr::from_abstract_name(name.as_os_str().as_bytes())?;
     let Some(_only) = background::lock(&runtime.join("sysmon-mini.lock"))? else {
+        UnixDatagram::unbound()?.send_to_addr(b"show", &door)?;
         return Ok(());
     };
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
-    window::mini(!wayland)
+    window::mini(UnixDatagram::bind_addr(&door)?)
+}
+
+/// Brings the window to the front each time somebody knocks.
+pub(crate) fn listen(door: UnixDatagram, ctx: egui::Context) {
+    thread::spawn(move || {
+        while door.recv(&mut [0; 8]).is_ok() {
+            for command in [ViewportCommand::Minimized(false), ViewportCommand::Focus] {
+                ctx.send_viewport_cmd(command);
+            }
+            ctx.request_repaint();
+        }
+    });
 }
 
 /// How the window looks at the start.

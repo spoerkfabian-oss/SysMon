@@ -93,8 +93,6 @@ fn place(corner: Corner, screen: (Pos2, Vec2), size: Vec2) -> Pos2 {
 
 /// Shows the display until it is switched off in the settings.
 pub(crate) fn run() -> Result<()> {
-    // Now the window library looks only for X11.
-    background::without_wayland(OPTION)?;
     let settings = Settings::file().context("there is no home folder")?;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let runtime = runtime.context("there is no desktop (XDG_RUNTIME_DIR is missing)")?;
@@ -118,10 +116,11 @@ pub(crate) fn run() -> Result<()> {
         // The window manager leaves it alone. Else a game in full screen would cover it.
         .with_override_redirect(true)
         .with_window_type(egui::X11WindowType::Notification);
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    background::prefer_x11(&mut options);
     let end = eframe::run_native(
         "SysMon display",
         options,

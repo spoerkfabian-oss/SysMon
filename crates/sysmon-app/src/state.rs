@@ -19,7 +19,6 @@ use crate::apps::Apps;
 use crate::autostart::Entry;
 use crate::control::Control;
 use crate::drives::DriveInfo;
-use crate::graphs::HiddenGraphs;
 use crate::handbook::Key;
 use crate::heat::has_own_limit;
 use crate::history::History;
@@ -375,9 +374,8 @@ pub(crate) enum Effect {
     OrderService(ServiceId, Order),
     ReadUsers,
     ReadUsage,
-    SaveSettings(Settings),
-    /// Only these, because another window may have changed the rest.
-    SaveGraphs(HiddenGraphs),
+    /// Saves what is different in the second ones. Another window may have changed the rest.
+    SaveSettings(Settings, Settings),
     /// Reads them again, because another window may have changed them.
     LoadSettings,
     OpenWindow,
@@ -473,6 +471,14 @@ impl View {
     /// The scan as the filter shows it.
     pub(crate) fn shown(&self) -> Shown<'_> {
         Shown::new(&self.scan.tree, self.selection.as_ref())
+    }
+
+    /// Shows this folder. What lies outside of it is not chosen any more.
+    fn go_to(&mut self, folder: NodeId) {
+        self.folder = folder;
+        let tree = &self.scan.tree;
+        let inside = |node: &NodeId| *node != folder && tree.contains(folder, *node);
+        self.selected = self.selected.filter(inside);
     }
 
     fn set_filter(&mut self, filter: Option<Filter>) {
@@ -734,14 +740,14 @@ impl State {
                 if let Some(view) = &mut self.view
                     && view.scan.tree.kind(folder) == Kind::Folder
                 {
-                    view.folder = folder;
+                    view.go_to(folder);
                 }
             }
             Action::ZoomUp => {
                 if let Some(view) = &mut self.view
                     && let Some(parent) = view.scan.tree.parent(view.folder)
                 {
-                    view.folder = parent;
+                    view.go_to(parent);
                 }
             }
             Action::Select(node) => {
@@ -760,6 +766,7 @@ impl State {
             Action::SetFilter(filter) => {
                 if let Some(view) = &mut self.view {
                     view.set_filter(filter);
+                    view.selected = None;
                 }
             }
             Action::CloseMessage => {
@@ -940,6 +947,7 @@ impl State {
             Action::ShowList(listing) => {
                 if let Some(view) = &mut self.view {
                     view.listing = listing;
+                    view.selected = None;
                 }
             }
             Action::FindDuplicates => {
@@ -1043,8 +1051,9 @@ impl State {
             }
             Action::CloseSettings => self.settings_window = None,
             Action::ShowGraph(page, name, shown) => {
-                self.settings.hidden = self.settings.hidden.with(&page, name, shown);
-                return Some(Effect::SaveGraphs(self.settings.hidden));
+                let mut settings = self.settings;
+                settings.hidden = settings.hidden.with(&page, name, shown);
+                return self.change(Action::ChangeSettings(settings));
             }
             Action::ShowSettings(group) => {
                 if let Some(window) = &mut self.settings_window {
@@ -1085,11 +1094,12 @@ impl State {
                 }
             }
             Action::ChangeSettings(settings) => {
+                let before = self.settings;
                 self.use_settings(settings);
                 if let Some(window) = &mut self.settings_window {
                     window.asks_usual = false;
                 }
-                return Some(Effect::SaveSettings(settings));
+                return Some(Effect::SaveSettings(before, settings));
             }
             Action::TestWarning => return Some(Effect::TestWarning),
             Action::SettingsReport(message) => {
