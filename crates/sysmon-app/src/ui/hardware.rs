@@ -34,7 +34,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         return;
     };
     recording::bar(state, ui, actions);
-    let entries = entries(snapshot);
+    let entries = entries(snapshot, state.settings.heat_limit);
     // The chosen part can be gone, for example an unplugged disk.
     let page = match entries.iter().any(|entry| entry.page == state.page) {
         true => &state.page,
@@ -56,7 +56,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         });
     CentralPanel::default().frame(look::area()).show(ui, |ui| {
-        let hot = hot_parts(snapshot).into_iter();
+        let hot = hot_parts(snapshot, state.settings.heat_limit).into_iter();
         let hot: Vec<_> = hot
             .map(|part| format!("{} ({})", part.name, part.value))
             .collect();
@@ -65,7 +65,12 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.colored_label(HOT, RichText::new(text).strong())
                 .on_hover_text("Check that the fans are running and free of dust.");
         }
-        View { state, snapshot }.show(page, ui, actions);
+        let view = View {
+            state,
+            snapshot,
+            page,
+        };
+        view.show(ui, actions);
     });
 }
 
@@ -80,7 +85,7 @@ struct Entry {
     graph: Option<(Series, Scale)>,
 }
 
-fn entries(snapshot: &Snapshot) -> Vec<Entry> {
+fn entries(snapshot: &Snapshot, heat_limit: Option<u8>) -> Vec<Entry> {
     let percent = |value: Option<f32>| format::optional(value, 0, "%");
     let cpu = &snapshot.cpu;
     let temperature = cpu_temperature(&snapshot.sensors);
@@ -189,7 +194,10 @@ fn entries(snapshot: &Snapshot) -> Vec<Entry> {
             graph: Some((Series::Charge(battery.name.clone()), Scale::Fixed(100.0))),
         });
     }
-    let (count, hot) = (snapshot.sensors.len(), hot_parts(snapshot).len());
+    let (count, hot) = (
+        snapshot.sensors.len(),
+        hot_parts(snapshot, heat_limit).len(),
+    );
     entries.push(Entry {
         page: Page::Sensors,
         title: "All sensors".into(),
@@ -317,7 +325,7 @@ pub(super) fn hides_load(gpu: &Gpu) -> bool {
 }
 
 pub(super) fn degrees_of(gpu: &Gpu) -> String {
-    format::optional(gpu.temperature, 0, "°C")
+    format::degrees(gpu.temperature)
 }
 
 pub(super) fn is_discharging(battery: &Battery) -> bool {

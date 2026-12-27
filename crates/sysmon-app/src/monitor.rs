@@ -1,7 +1,7 @@
-//! Reads the hardware once per second in the background.
+//! Reads the hardware in the background, usually once per second.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
@@ -15,11 +15,34 @@ use crate::trace::Traced;
 const INTERVAL: Duration = Duration::from_secs(1);
 const NVIDIA: Duration = Duration::from_secs(2);
 
-/// Starts reading. Ends when the receiver is dropped. Reads the processes only while
-/// `processes` is set.
+/// What the window wants to know, for the thread that reads.
+pub(crate) struct Wishes {
+    processes: AtomicBool,
+    /// Milliseconds between two samples.
+    interval: AtomicU16,
+}
+
+impl Default for Wishes {
+    fn default() -> Self {
+        Self {
+            processes: AtomicBool::new(false),
+            interval: AtomicU16::new(1000),
+        }
+    }
+}
+
+impl Wishes {
+    /// Whether the processes are read, and the milliseconds between two samples.
+    pub(crate) fn set(&self, processes: bool, interval: u16) {
+        self.processes.store(processes, Ordering::Relaxed);
+        self.interval.store(interval, Ordering::Relaxed);
+    }
+}
+
+/// Starts reading. Ends when the receiver is dropped.
 pub(crate) fn start(
     ctx: egui::Context,
-    processes: Arc<AtomicBool>,
+    wishes: Arc<Wishes>,
     mut traced: Traced,
 ) -> Receiver<Snapshot> {
     let (sender, receiver) = channel();
@@ -29,7 +52,7 @@ pub(crate) fn start(
         loop {
             source
                 .reader
-                .watch_processes(processes.load(Ordering::Relaxed));
+                .watch_processes(wishes.processes.load(Ordering::Relaxed));
             traced.follow();
             let sample = {
                 zone!("Read the sensors");
@@ -40,7 +63,8 @@ pub(crate) fn start(
                 break;
             }
             ctx.request_repaint();
-            thread::sleep(INTERVAL);
+            let interval = wishes.interval.load(Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(interval.into()));
         }
     });
     receiver

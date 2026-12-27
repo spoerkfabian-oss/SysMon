@@ -10,6 +10,7 @@ mod control;
 mod drives;
 mod files;
 mod format;
+mod graphs;
 mod handbook;
 mod headless;
 mod heat;

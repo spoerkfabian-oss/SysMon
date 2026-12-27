@@ -17,10 +17,6 @@ const LASTING: Duration = Duration::from_secs(30);
 const CALM: Duration = Duration::from_secs(10 * 60);
 /// After a longer break the computer was in standby, and nobody knows what was in between.
 const BREAK: Duration = Duration::from_secs(60);
-/// Memory in use, in percent.
-const MEMORY: u64 = 90;
-/// Free space on a drive, in percent.
-const FREE: u64 = 10;
 
 /// Something the user should know.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,19 +39,23 @@ pub(crate) fn problems(
         return problems;
     }
     if settings.heat {
-        problems.extend(hot_parts(snapshot).into_iter().map(|part| Problem {
-            key: format!("heat {}", part.name),
-            title: format!("{} is too hot", part.name),
-            text: format!(
-                "{}. Check that the fans are running and free of dust.",
-                part.value
-            ),
-            urgent: true,
-        }));
+        problems.extend(
+            hot_parts(snapshot, settings.heat_limit)
+                .into_iter()
+                .map(|part| Problem {
+                    key: format!("heat {}", part.name),
+                    title: format!("{} is too hot", part.name),
+                    text: format!(
+                        "{}. Check that the fans are running and free of dust.",
+                        part.value
+                    ),
+                    urgent: true,
+                }),
+        );
     }
     if let Some(memory) = snapshot.memory.as_ref().filter(|_| settings.memory)
         && memory.total > 0
-        && percent(memory.used(), memory.total) >= MEMORY
+        && percent(memory.used(), memory.total) >= settings.memory_limit.into()
     {
         problems.push(Problem {
             key: "memory".into(),
@@ -73,7 +73,8 @@ pub(crate) fn problems(
         let Some(space) = space.filter(|space| space.total > 0 && !space.read_only) else {
             continue;
         };
-        if drive.is_network() || percent(space.available, space.total) >= FREE {
+        if drive.is_network() || percent(space.available, space.total) >= settings.free_limit.into()
+        {
             continue;
         }
         // Parts of one btrfs drive share its space.
@@ -290,6 +291,28 @@ mod tests {
             [hot, memory]
         );
         assert!(without(Settings { warn: false, ..all }).is_empty());
+    }
+
+    #[test]
+    fn the_limits_of_the_user_count() {
+        let (snapshot, drives) = full_and_hot();
+        let own = Settings {
+            heat_limit: Some(100),
+            memory_limit: 95,
+            free_limit: 5,
+            ..Settings::default()
+        };
+        assert!(titles(own, &snapshot, &drives).is_empty());
+        let mut snapshot = snapshot;
+        snapshot.gpus[0].temperature = Some(70.0);
+        let own = Settings {
+            heat_limit: Some(70),
+            ..own
+        };
+        assert_eq!(
+            titles(own, &snapshot, &drives),
+            ["Graphics card is too hot"]
+        );
     }
 
     #[test]

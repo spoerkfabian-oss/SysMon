@@ -142,6 +142,16 @@ impl Table {
         self.rows.push((time, row));
     }
 
+    /// The seconds from the first to the last row, or nothing if it is empty.
+    pub(crate) fn seconds(&self) -> Option<i64> {
+        Some(self.rows.last()?.0 - self.rows.first()?.0 + 1)
+    }
+
+    /// The time of the last row.
+    pub(crate) fn last(&self) -> Option<i64> {
+        self.rows.last().map(|(time, _)| *time)
+    }
+
     fn column(&mut self, column: Column) -> usize {
         if let Some(place) = self.columns.get(&column.key) {
             return *place;

@@ -4,6 +4,7 @@ use egui::{Panel, RichText, Ui};
 
 use super::{HOT, look};
 use crate::state::{Action, Recording, State};
+use crate::table::Table;
 
 pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     let panel = Panel::top("recording").show_separator_line(false);
@@ -13,7 +14,9 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 Recording::Off => {
                     if ui
                         .button("Record")
-                        .on_hover_text("Notes all values every second, until you stop it.")
+                        .on_hover_text(
+                            "Notes all values as often as they are measured, until you stop it.",
+                        )
                         .clicked()
                     {
                         actions.push(Action::StartRecording);
@@ -24,8 +27,7 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                         actions.push(Action::StopRecording);
                     }
                     ui.label(RichText::new("Recording").color(HOT).strong());
-                    // One row for each second.
-                    let time = duration(table.len());
+                    let time = duration(table);
                     ui.label(format!("{time} – keep SysMon open"));
                 }
                 Recording::Unsaved(table) => {
@@ -35,7 +37,7 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if ui.button("Discard").clicked() {
                         actions.push(Action::DiscardRecording);
                     }
-                    let time = duration(table.len());
+                    let time = duration(table);
                     ui.label(format!("The recording ({time}) is not saved yet."));
                 }
                 Recording::Saving => {
@@ -43,6 +45,7 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                     ui.label("Saving …");
                 }
             }
+            pause(state, ui, actions);
             if ui
                 .add_enabled(!state.exporting, egui::Button::new("Save the last days …"))
                 .on_hover_text("One row for each minute. SysMon notes them in the background.")
@@ -63,6 +66,22 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         }
     });
+}
+
+/// Holds the values on the screen, or lets them go on.
+pub(super) fn pause(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    if state.paused {
+        if look::main_button(ui, "Continue values").clicked() {
+            actions.push(Action::Pause(false));
+        }
+        ui.label("The values on the screen stand still.");
+    } else {
+        let button = ui.button("Pause values");
+        let button = button.on_hover_text("Holds all values and graphs, to look at them calmly.");
+        if button.clicked() {
+            actions.push(Action::Pause(true));
+        }
+    }
 }
 
 /// Asks before the window is closed without the recording.
@@ -96,7 +115,8 @@ pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
 }
 
 /// Like `1:02:03`.
-fn duration(seconds: usize) -> String {
+fn duration(table: &Table) -> String {
+    let seconds = table.seconds().unwrap_or(0);
     let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
     format!("{hours}:{minutes:02}:{:02}", seconds % 60)
 }

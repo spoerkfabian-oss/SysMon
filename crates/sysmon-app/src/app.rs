@@ -4,7 +4,6 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
@@ -15,6 +14,7 @@ use trace_client::zone;
 
 use crate::apps::{self, Apps};
 use crate::drives::DriveInfo;
+use crate::monitor::Wishes;
 use crate::picker;
 use crate::services::Service;
 use crate::settings::{Settings, Store};
@@ -24,8 +24,8 @@ use crate::trace::Tracer;
 use crate::ui::{self, Cache};
 use crate::users::Account;
 use crate::{
-    archive, autostart, background, control, files, monitor, overlay, processes, services, trash,
-    update, usage, users, warnings,
+    archive, autostart, background, control, files, format, monitor, overlay, processes, services,
+    trash, update, usage, users, warnings,
 };
 
 /// How often the numbers of a running scan change on the screen.
@@ -49,7 +49,7 @@ pub(crate) struct App {
     /// An update that is installed as soon as the program ends.
     waiting: Option<update::Waiting>,
     /// Whether the samples need the running processes.
-    wants_processes: Arc<AtomicBool>,
+    wishes: Arc<Wishes>,
     tracer: Arc<Tracer>,
     /// Where the settings are kept. `None` in tests and pictures.
     store: Option<Arc<Store>>,
@@ -71,6 +71,9 @@ pub(crate) struct App {
     pub(crate) archive: Option<PathBuf>,
 }
 
+/// The smallest useful window.
+pub(crate) const LEAST_SIZE: egui::Vec2 = egui::vec2(640.0, 400.0);
+
 impl App {
     pub(crate) fn new(ctx: &egui::Context) -> Self {
         ui::apply(ctx);
@@ -88,7 +91,7 @@ impl App {
             jobs: 0,
             trash_command: trash::command(),
             waiting: None,
-            wants_processes: Arc::default(),
+            wishes: Arc::default(),
             tracer: Arc::default(),
             store: None,
             start_background: background::start,
@@ -140,7 +143,9 @@ impl App {
                 None
             });
         }
-        self.state.settings = Settings::load(&file);
+        let before = self.state.settings;
+        self.state.use_settings(Settings::load(&file));
+        self.follow_settings(before);
         self.store = Some(Arc::new(Store::new(file)));
         if self.state.settings.needs_background() {
             let start = self.start_background;
@@ -190,9 +195,9 @@ impl App {
         }
     }
 
-    /// Tells the monitor whether the processes are on the screen.
-    pub(crate) fn wants_processes(&self) -> Arc<AtomicBool> {
-        self.wants_processes.clone()
+    /// Tells the monitor what to read and how often.
+    pub(crate) fn wishes(&self) -> Arc<Wishes> {
+        self.wishes.clone()
     }
 
     /// Measures the work for Timesaver.
@@ -200,15 +205,28 @@ impl App {
         Arc::clone(&self.tracer)
     }
 
-    pub(crate) fn act(&mut self, action: Action) {
-        let system_bar = self.state.settings.system_bar;
-        let effect = self.state.apply(action);
-        if self.state.settings.system_bar != system_bar {
-            let command = egui::ViewportCommand::Decorations(!system_bar);
+    /// Does what has changed since these settings.
+    fn follow_settings(&self, before: Settings) {
+        let settings = self.state.settings;
+        if settings.system_bar != before.system_bar {
+            let command = egui::ViewportCommand::Decorations(settings.system_bar);
             self.ctx.send_viewport_cmd(command);
         }
-        let shown = self.state.shows_processes();
-        self.wants_processes.store(shown, Ordering::Relaxed);
+        if settings.size != before.size {
+            self.ctx.set_zoom_factor(f32::from(settings.size) / 100.0);
+            // Bigger text needs a bigger window.
+            let command = egui::ViewportCommand::MinInnerSize(LEAST_SIZE);
+            self.ctx.send_viewport_cmd(command);
+        }
+        format::use_fahrenheit(settings.fahrenheit);
+        self.wishes
+            .set(self.state.shows_processes(), settings.interval);
+    }
+
+    pub(crate) fn act(&mut self, action: Action) {
+        let before = self.state.settings;
+        let effect = self.state.apply(action);
+        self.follow_settings(before);
         if let Some(effect) = effect {
             self.run(effect);
         }

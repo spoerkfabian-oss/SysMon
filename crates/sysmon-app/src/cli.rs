@@ -27,7 +27,8 @@ SysMon shows what takes up disk space and how the hardware is doing.
 struct Arguments {
     folder: Option<PathBuf>,
     screenshot: Option<PathBuf>,
-    tab: Tab,
+    /// The user's own first page if nothing else is wanted.
+    tab: Option<Tab>,
     size: Vec2,
     /// How the installation of an update ended; given by `packaging/run-update`.
     update_result: Option<i32>,
@@ -69,7 +70,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
     let mut result = Arguments {
         folder: None,
         screenshot: None,
-        tab: Tab::Disk,
+        tab: None,
         size: vec2(1280.0, 800.0),
         update_result: None,
     };
@@ -84,13 +85,14 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
         match argument.to_str() {
             Some("--screenshot") => result.screenshot = Some(value()?.into()),
             Some("--tab") => {
-                result.tab = match value()?.to_str() {
+                let tab = match value()?.to_str() {
                     Some("disk") => Tab::Disk,
                     Some("hardware") => Tab::Hardware,
                     Some("processes") => Tab::Processes,
                     Some("handbook") => Tab::Handbook,
                     _ => bail!("--tab knows only disk, hardware, processes and handbook"),
-                }
+                };
+                result.tab = Some(tab);
             }
             Some("--size") => {
                 let value = value()?;
@@ -120,8 +122,9 @@ fn parse(arguments: Vec<OsString>) -> Result<Arguments> {
 
 fn screenshot(arguments: &Arguments, path: &Path) -> Result<()> {
     let mut program = Headless::new(arguments.size, 1.0);
-    program.app.act(Action::SelectTab(arguments.tab));
-    if matches!(arguments.tab, Tab::Hardware | Tab::Processes) {
+    let tab = arguments.tab.unwrap_or(Tab::Disk);
+    program.app.act(Action::SelectTab(tab));
+    if matches!(tab, Tab::Hardware | Tab::Processes) {
         for snapshot in monitor::two_samples() {
             program.app.act(Action::Sample(Box::new(snapshot)));
         }
@@ -165,7 +168,10 @@ mod tests {
         assert_eq!(all.update_result, Some(126));
         assert_eq!(all.folder, Some("/usr".into()));
         assert_eq!(all.screenshot, Some("a.png".into()));
-        assert_eq!((all.tab, all.size), (Tab::Hardware, vec2(640.0, 480.0)));
+        assert_eq!(
+            (all.tab, all.size),
+            (Some(Tab::Hardware), vec2(640.0, 480.0))
+        );
     }
 
     #[test]

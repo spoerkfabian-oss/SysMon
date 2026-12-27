@@ -9,7 +9,7 @@ use egui::{
 use sysmon_sensors::Snapshot;
 
 use super::hardware::speed;
-use super::look;
+use super::{look, recording};
 use crate::autostart::Entry;
 use crate::format;
 use crate::services::{Condition, Order, Scope, Service};
@@ -24,7 +24,7 @@ const RED: egui::Color32 = egui::Color32::from_rgb(240, 100, 90);
 
 /// The row that chooses what the tab shows.
 pub(super) fn sections(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (section, text) in [
             (Section::Programs, "Programs"),
             (Section::Login, "At login"),
@@ -38,6 +38,10 @@ pub(super) fn sections(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             {
                 actions.push(Action::ShowSection(section));
             }
+        }
+        if matches!(state.system.section, Section::Programs | Section::Users) {
+            ui.add_space(12.0);
+            recording::pause(state, ui, actions);
         }
     });
     ui.add_space(4.0);

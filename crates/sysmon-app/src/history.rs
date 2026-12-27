@@ -1,4 +1,4 @@
-//! The values of the last minute, for the graphs.
+//! The values of the last minutes, for the graphs.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -7,10 +7,6 @@ use sysmon_sensors::{Cpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
 
 use crate::processes::Uses;
 
-/// How far the graphs go back.
-pub(crate) const LENGTH: Duration = Duration::from_secs(60);
-/// Older values that stay, so that a line reaches the left edge.
-const SPARE: Duration = Duration::from_secs(6);
 /// Between two points further apart, nothing was measured.
 pub(crate) const GAP: Duration = Duration::from_secs(3);
 
@@ -211,10 +207,36 @@ pub(crate) fn cpu_temperature(sensors: &[Sensor]) -> Option<&Sensor> {
 type Points = VecDeque<(Duration, Option<f64>)>;
 
 /// The values of all lines.
-#[derive(Debug, Default)]
-pub(crate) struct History(HashMap<Series, Points>);
+#[derive(Debug)]
+pub(crate) struct History {
+    lines: HashMap<Series, Points>,
+    /// How far the graphs go back.
+    length: Duration,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new(Duration::from_secs(60))
+    }
+}
 
 impl History {
+    pub(crate) fn new(length: Duration) -> Self {
+        Self {
+            lines: HashMap::new(),
+            length,
+        }
+    }
+
+    pub(crate) fn length(&self) -> Duration {
+        self.length
+    }
+
+    /// Values that are already forgotten do not come back.
+    pub(crate) fn set_length(&mut self, length: Duration) {
+        self.length = length;
+    }
+
     /// Adds a snapshot and forgets what is too old.
     pub(crate) fn add(&mut self, snapshot: &Snapshot) {
         self.note(snapshot.time, values(snapshot));
@@ -234,34 +256,36 @@ impl History {
     fn note(&mut self, time: Duration, values: Vec<(Series, Option<f64>)>) {
         let mut now: HashMap<_, _> = values.into_iter().collect();
         for series in now.keys() {
-            if !self.0.contains_key(series) {
-                self.0.insert(series.clone(), Points::new());
+            if !self.lines.contains_key(series) {
+                self.lines.insert(series.clone(), Points::new());
             }
         }
+        // Older values that stay, so that a line reaches the left edge.
+        let spare = self.length / 10;
         // Also those of a part that is gone, so that its line ends.
-        for (series, points) in &mut self.0 {
+        for (series, points) in &mut self.lines {
             // Time never runs backwards, so this is the same moment again.
             points.pop_back_if(|(last, _)| *last >= time);
             points.push_back((time, now.remove(series).flatten()));
-            let start = time.saturating_sub(LENGTH + SPARE);
+            let start = time.saturating_sub(self.length + spare);
             while points.get(1).is_some_and(|(time, _)| *time <= start) {
                 points.pop_front();
             }
         }
-        self.0
+        self.lines
             .retain(|_, points| points.iter().any(|(_, value)| value.is_some()));
     }
 
     /// Whether there is any value to draw.
     pub(crate) fn knows(&self, series: &Series) -> bool {
-        self.0.contains_key(series)
+        self.lines.contains_key(series)
     }
 
     /// The unbroken pieces of a line, each with at least one point.
     pub(crate) fn pieces(&self, series: &Series) -> Vec<Vec<(Duration, f64)>> {
         let mut pieces: Vec<Vec<(Duration, f64)>> = Vec::new();
         let mut last = None;
-        for (time, value) in self.0.get(series).into_iter().flatten() {
+        for (time, value) in self.lines.get(series).into_iter().flatten() {
             if let Some(value) = value {
                 let connected = last.is_some_and(|last| time.saturating_sub(last) <= GAP);
                 match pieces.last_mut().filter(|_| connected) {
@@ -383,6 +407,10 @@ mod tests {
         for time in 2..70 {
             history.add(&sample(time, vec![disk("sda", Some(6.0))]));
         }
-        assert_eq!(history.0.len(), 2, "no memory for disks that are long gone");
+        assert_eq!(
+            history.lines.len(),
+            2,
+            "no memory for disks that are long gone"
+        );
     }
 }

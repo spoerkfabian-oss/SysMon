@@ -5,7 +5,7 @@ A fast system app for Linux (Zorin OS, Ubuntu, Debian) with three tabs:
 - **Disk space**: scans a folder or the whole system and shows what fills it up, as
   a list and as a treemap (coloured rectangles, the bigger the file, the bigger the rectangle).
 - **Hardware**: live load and clock of every processor core, memory, disks, temperatures with
-  minimum and maximum, network, graphs of the last minute, fans, power, graphics cards of NVIDIA, AMD
+  minimum and maximum, network, graphs of the last 1 to 10 minutes, fans, power, graphics cards of NVIDIA, AMD
   and Intel, and battery.
 - **Processes**: the running programs sorted into apps and the rest, with what they use, and a way to end, pause and slow them down.
   Also what starts after logging in, the services, the users, and what each program used in the last 30 days.
@@ -59,7 +59,7 @@ update itself.
 - "Duplicates" finds files of 1 MB and more with the same content. SysMon only reads them. You decide what
   goes to the trash, one file at a time. On drives with btrfs, copies may share their space already, so
   less may become free.
-- "Record" in the tab "Hardware" notes all values every second. "Stop and save …" makes a table (.csv) of
+- "Record" in the tab "Hardware" notes all values as often as they are measured. "Stop and save …" makes a table (.csv) of
   them, for example for LibreOffice.
 - A small part of SysMon also keeps one average for each minute of the last 30 days, only on your
   computer. "Save the last days …" makes a table of them. "Settings …" switches this off.

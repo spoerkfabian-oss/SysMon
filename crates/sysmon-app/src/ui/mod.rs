@@ -48,7 +48,8 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
                 (Tab::Handbook, if narrow { "?" } else { "Handbook" }),
             ] {
                 let mut text = RichText::new(text).font(look::title_font(look::TITLE));
-                let hot = state.snapshot.as_ref().map(hot_parts);
+                let limit = state.settings.heat_limit;
+                let hot = state.snapshot.as_ref().map(|s| hot_parts(s, limit));
                 if tab == Tab::Hardware
                     && state.tab != tab
                     && hot.is_some_and(|hot| !hot.is_empty())

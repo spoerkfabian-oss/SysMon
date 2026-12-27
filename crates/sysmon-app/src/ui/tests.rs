@@ -21,7 +21,8 @@ use crate::processes::{Choice, Ended};
 use crate::services::{Condition, Order, Service};
 use crate::settings::{Corner, Settings};
 use crate::state::{
-    Action, Asked, Connections, Effect, Listing, Page, Recording, Search, Tab, Update,
+    Action, Asked, Connections, Effect, Listing, Page, Recording, Search, SettingsGroup, Tab,
+    Update,
 };
 use crate::system::Section;
 use crate::table::Saved;
@@ -1445,10 +1446,146 @@ fn only_what_is_visible_can_be_ended() {
     assert!(!shows(&program, "End “"));
 }
 
+fn all_texts(program: &Headless) -> Vec<String> {
+    program.texts().into_iter().map(str::to_owned).collect()
+}
+
+fn settings_group(program: &mut Headless, group: SettingsGroup) {
+    program.app.act(Action::ShowSettings(group));
+    program.wait();
+}
+
+#[test]
+fn the_finer_settings_count_at_once() {
+    let mut program = program();
+    let mut snapshot = busy_computer(5);
+    snapshot.gpus[0].temperature = Some(50.0);
+    program.app.act(Action::Sample(Box::new(snapshot)));
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.wait();
+    assert!(shows(&program, "50 °C"));
+    click(&mut program, "Settings …");
+    click(&mut program, "°F");
+    click(&mut program, "125%");
+    click(&mut program, "Measuring");
+    click(&mut program, "Twice per second");
+    click(&mut program, "5 minutes");
+    let settings = program.app.state.settings;
+    assert!(settings.fahrenheit);
+    assert_eq!(
+        (settings.size, settings.interval, settings.length),
+        (125, 500, 5)
+    );
+    let minutes = std::time::Duration::from_secs(300);
+    assert_eq!(program.app.state.history.length(), minutes);
+    assert!(shows(&program, "122 °F"));
+
+    let private = Settings {
+        usage: false,
+        ..settings
+    };
+    program.app.act(Action::ChangeSettings(private));
+    program.wait();
+    click(&mut program, "Usual settings …");
+    click(&mut program, "Yes, bring them back");
+    let usual = Settings {
+        usage: false,
+        ..Settings::default()
+    };
+    assert_eq!(program.app.state.settings, usual);
+    assert!(shows(&program, "50 °C"));
+}
+
+#[test]
+fn every_name_of_a_graph_hides_one() {
+    let mut program = program();
+    program.size = vec2(1280.0, 2500.0);
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    for second in 1..4 {
+        program
+            .app
+            .act(Action::Sample(Box::new(busy_computer(second))));
+    }
+    let gpu = GpuId::parse("0000:03:00.0").unwrap();
+    // These need sensors, which this computer does not have.
+    let unknown = [
+        "Temperature",
+        "Temperatures",
+        "All temperatures",
+        "Power",
+        "Fans",
+    ];
+    for page in [
+        Page::Overview,
+        Page::Cpu,
+        Page::Memory,
+        Page::Disk("nvme0n1".into()),
+        Page::Network("enp5s0".into()),
+        Page::Gpu(gpu),
+    ] {
+        program.app.act(Action::SelectPage(page.clone()));
+        for name in crate::graphs::names(&page).filter(|name| !unknown.contains(name)) {
+            program.app.act(Action::ChangeSettings(Settings::default()));
+            program.wait();
+            let before = all_texts(&program);
+            let settings = Settings {
+                hidden: Default::default(),
+                ..Settings::default()
+            };
+            let hidden = settings.hidden.with(&page, name, false);
+            program
+                .app
+                .act(Action::ChangeSettings(Settings { hidden, ..settings }));
+            program.wait();
+            assert_ne!(before, all_texts(&program), "{page:?}: {name}");
+        }
+    }
+    program.app.act(Action::ChangeSettings(Settings::default()));
+    program
+        .app
+        .act(Action::SelectPage(Page::Network("enp5s0".into())));
+    program.wait();
+    click(&mut program, "Graphs …");
+    let tick = program.tick("Send").unwrap();
+    program.click(tick);
+    let hidden = program.app.state.settings.hidden;
+    assert_eq!(hidden.texts(), ["Network: Send"]);
+}
+
+#[test]
+fn values_can_stand_still() {
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let sample = |program: &mut Headless, second| {
+        program
+            .app
+            .act(Action::Sample(Box::new(busy_computer(second))));
+        program.wait();
+    };
+    sample(&mut program, 1);
+    click(&mut program, "Record");
+    click(&mut program, "Pause values");
+    sample(&mut program, 2);
+    let time = |program: &Headless| program.app.state.snapshot.as_ref().unwrap().time.as_secs();
+    assert_eq!(time(&program), 1);
+    let Recording::Running(table) = &program.app.state.recording else {
+        panic!("no recording");
+    };
+    assert_eq!(table.len(), 1, "goes on");
+    click(&mut program, "Continue values");
+    sample(&mut program, 3);
+    assert_eq!(time(&program), 3);
+    // Without programs there would be nothing to look at.
+    program.app.act(Action::Pause(true));
+    program.app.act(Action::SelectTab(Tab::Processes));
+    assert!(!program.app.state.paused);
+}
+
 #[test]
 fn warnings_can_be_switched_off() {
     let mut program = program();
     click(&mut program, "Settings …");
+    click(&mut program, "Warnings");
     assert!(program.app.state.settings.warns());
     let kind = |program: &mut Headless, label| {
         let place = program.text(label).unwrap();
@@ -1473,9 +1610,11 @@ fn warnings_can_be_switched_off() {
     assert!(program.app.state.settings_window.is_none());
 
     click(&mut program, "Settings …");
+    click(&mut program, "Timesaver");
     kind(&mut program, "Let Timesaver measure SysMon");
     assert!(!program.app.state.settings.timesaver);
 
+    click(&mut program, "Small display");
     click(&mut program, "Top right");
     assert_eq!(program.app.state.settings.overlay, Some(Corner::TopRight));
     click(&mut program, "Off");
@@ -1725,6 +1864,7 @@ fn the_values_of_the_last_days_can_be_saved_and_deleted() {
     assert!(shows(&program, "Saved as days.csv"));
 
     click(&mut program, "Settings …");
+    settings_group(&mut program, SettingsGroup::Kept);
     click(&mut program, "Delete the kept values …");
     click(&mut program, "Keep them");
     program.app.act(Action::DeleteHistory);
@@ -2238,6 +2378,7 @@ fn the_last_days_of_every_program() {
     let file = dir.path().join("programs-2026-12-27.json");
     std::fs::write(&file, "{}").unwrap();
     click(&mut program, "Settings …");
+    settings_group(&mut program, SettingsGroup::Kept);
     click(&mut program, "Delete the kept values …");
     click(&mut program, "Delete");
     program.app.finish_jobs();
@@ -2365,5 +2506,51 @@ fn value_pictures() {
         program.app.state.page = page;
         program.wait();
         crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
+    }
+}
+
+/// Pictures of the settings, for looking at them.
+#[test]
+#[ignore]
+fn settings_pictures() {
+    let folder = std::path::PathBuf::from(std::env::var_os("GRAPHS").unwrap());
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    for second in 1..60 {
+        program
+            .app
+            .act(Action::Sample(Box::new(busy_computer(second))));
+    }
+    let save = |program: &mut Headless, file: &str| {
+        program.wait();
+        crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
+    };
+    program.wait();
+    click(&mut program, "Pause values");
+    program
+        .app
+        .act(Action::SelectPage(Page::Disk("nvme0n1".into())));
+    program.wait();
+    click(&mut program, "Graphs …");
+    save(&mut program, "x-graphs.png");
+    program.input([egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    program.app.act(Action::OpenSettings);
+    for (size, name) in [(vec2(900.0, 560.0), ""), (vec2(640.0, 400.0), "-small")] {
+        program.size = size;
+        for (group, file) in [
+            (SettingsGroup::Look, "look"),
+            (SettingsGroup::Measuring, "measuring"),
+            (SettingsGroup::Warnings, "warnings"),
+            (SettingsGroup::Kept, "kept"),
+        ] {
+            settings_group(&mut program, group);
+            save(&mut program, &format!("x-{file}{name}.png"));
+        }
     }
 }

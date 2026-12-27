@@ -117,10 +117,10 @@ there, the ones marked "expert" only after switching them on in the settings.
 - [x] What each app used in the last 30 days, only on this computer, can be switched off and deleted
 
 ## Phase 14 – Finer settings
-- [ ] Own limits for warnings: temperature, free space, memory
-- [ ] How often to measure, length of the graphs, pause
-- [ ] Size of the text, °C or °F, which graphs a page shows, first page
-- [ ] Settings in groups with a list at the left, and a button that brings back the usual ones
+- [x] Own limits for warnings: temperature, free space, memory
+- [x] How often to measure, length of the graphs, pause
+- [x] Size of the text, °C or °F, which graphs a page shows, first page
+- [x] Settings in groups with a list at the left, and a button that brings back the usual ones
 
 ## Phase 15 – Windows and keys
 - [ ] Mini window, always on top (as far as the desktop allows it), icon beside the clock

@@ -55,12 +55,13 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `handbook` | The chapters of the handbook. The text is in `handbook.md` and becomes blocks once; `ui::handbook` draws them |
 | `heat` | Names the parts that are too hot |
 | `files` | Shows files in the file manager |
-| `history` | The last 60 seconds for the graphs. A missing value breaks the line |
+| `graphs` | Which graphs of the hardware pages the user has hidden |
+| `history` | The last minutes for the graphs, as long as the settings say. A missing value breaks the line |
 | `overlay` | The small display over other windows (`--overlay`), a process of its own |
 | `table` | Measured values as a table with changing columns, saved as CSV |
 | `archive` | The values of the last 30 days, written by the background process |
 | `usage` | What each program used on each of the last 30 days, written by the background process. The window finds the apps for the names |
-| `monitor` | Thread that reads the sensors once per second |
+| `monitor` | Thread that reads the sensors, as often as the settings say |
 | `headless`, `raster` | The program without a screen, for tests and screenshots |
 | `update` | Looks for a newer release on GitHub, downloads and checks it, and hands it to the scripts in `packaging/` |
 | `cli`, `window`, `format` | Command line, real window, numbers as text |

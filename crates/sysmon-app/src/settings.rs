@@ -7,6 +7,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
+use crate::graphs::HiddenGraphs;
+use crate::state::Tab;
+
 /// Where the small display is on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Corner {
@@ -35,6 +38,27 @@ impl Corner {
     }
 }
 
+/// Limits for warnings that can be chosen: temperature in °C, free space and memory in percent.
+pub(crate) const HEAT_LIMITS: [u8; 7] = [60, 70, 80, 85, 90, 95, 100];
+pub(crate) const FREE_LIMITS: [u8; 5] = [5, 10, 15, 20, 30];
+pub(crate) const MEMORY_LIMITS: [u8; 4] = [70, 80, 90, 95];
+/// Milliseconds between two measurements.
+pub(crate) const INTERVALS: [(u16, &str); 3] = [
+    (500, "Twice per second"),
+    (1000, "Every second"),
+    (2000, "Every 2 seconds"),
+];
+/// Minutes that the graphs go back.
+pub(crate) const LENGTHS: [u8; 4] = [1, 2, 5, 10];
+/// Size of everything in the window, in percent.
+pub(crate) const SIZES: [u8; 6] = [80, 90, 100, 110, 125, 150];
+/// What the window can show first, with the names in the file.
+pub(crate) const FIRST: [(Tab, &str); 3] = [
+    (Tab::Disk, "Disk space"),
+    (Tab::Hardware, "Hardware"),
+    (Tab::Processes, "Processes"),
+];
+
 /// Everything except the small display and the system's title bar is on until it is switched off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
@@ -43,6 +67,22 @@ pub(crate) struct Settings {
     pub(crate) heat: bool,
     pub(crate) drives: bool,
     pub(crate) memory: bool,
+    /// Processors and graphics cards are too hot from here on, in °C. `None` for what the makers say.
+    pub(crate) heat_limit: Option<u8>,
+    /// Less free space on a drive is too little, in percent.
+    pub(crate) free_limit: u8,
+    /// This much used memory is too much, in percent.
+    pub(crate) memory_limit: u8,
+    /// Milliseconds between two measurements.
+    pub(crate) interval: u16,
+    /// Minutes that the graphs go back.
+    pub(crate) length: u8,
+    /// Size of everything in the window, in percent.
+    pub(crate) size: u8,
+    pub(crate) fahrenheit: bool,
+    pub(crate) hidden: HiddenGraphs,
+    /// What the window shows first.
+    pub(crate) first: Tab,
     /// Whether the values of the last days are kept.
     pub(crate) history: bool,
     /// Whether it is kept what each program has used in the last days.
@@ -62,6 +102,15 @@ impl Default for Settings {
             heat: true,
             drives: true,
             memory: true,
+            heat_limit: None,
+            free_limit: 10,
+            memory_limit: 90,
+            interval: 1000,
+            length: 1,
+            size: 100,
+            fahrenheit: false,
+            hidden: HiddenGraphs::default(),
+            first: Tab::Disk,
             history: true,
             usage: true,
             overlay: None,
@@ -80,6 +129,16 @@ impl Settings {
         Some(config.join("sysmon-desktop/settings.json"))
     }
 
+    /// The usual ones. What is kept or told about the user stays as it was chosen.
+    pub(crate) fn usual(self) -> Self {
+        Self {
+            history: self.history,
+            usage: self.usage,
+            timesaver: self.timesaver,
+            ..Self::default()
+        }
+    }
+
     /// Whether there is anything to warn of.
     pub(crate) fn warns(self) -> bool {
         self.warn && (self.heat || self.drives || self.memory)
@@ -96,11 +155,28 @@ impl Settings {
         let json: Value = serde_json::from_str(&text).unwrap_or_default();
         let is_on = |value: &Value| value.as_bool().unwrap_or(true);
         let on = |name: &str| is_on(&json["warnings"][name]);
+        let usual = Self::default();
+        let limit = |name: &str| &json["warnings"][name];
+        let first = |(_, name): &&(Tab, &str)| json["first page"] == *name;
+        let intervals = INTERVALS.map(|(interval, _)| interval);
         Self {
             warn: on("on"),
             heat: on("heat"),
             drives: on("drives"),
             memory: on("memory"),
+            heat_limit: one_of(&HEAT_LIMITS, limit("hot from")),
+            free_limit: one_of(&FREE_LIMITS, limit("free below")).unwrap_or(usual.free_limit),
+            memory_limit: one_of(&MEMORY_LIMITS, limit("memory from"))
+                .unwrap_or(usual.memory_limit),
+            interval: one_of(&intervals, &json["interval"]).unwrap_or(usual.interval),
+            length: one_of(&LENGTHS, &json["graph minutes"]).unwrap_or(usual.length),
+            size: one_of(&SIZES, &json["size"]).unwrap_or(usual.size),
+            fahrenheit: json["fahrenheit"] == true,
+            hidden: HiddenGraphs::read(&json["hidden graphs"]),
+            first: FIRST
+                .iter()
+                .find(first)
+                .map_or(usual.first, |(tab, _)| *tab),
             history: is_on(&json["history"]),
             usage: is_on(&json["usage"]),
             overlay: Corner::ALL
@@ -113,12 +189,29 @@ impl Settings {
 
     /// Replaces the file in one step, so that nobody ever reads half of it.
     fn save(self, file: &Path) -> io::Result<()> {
-        let json = json!({ "history": self.history, "usage": self.usage, "overlay": self.overlay.map(Corner::name), "timesaver": self.timesaver, "system title bar": self.system_bar, "warnings": {
-            "on": self.warn,
-            "heat": self.heat,
-            "drives": self.drives,
-            "memory": self.memory,
-        }});
+        let first = FIRST.iter().find(|(tab, _)| *tab == self.first);
+        let json = json!({
+            "history": self.history,
+            "usage": self.usage,
+            "overlay": self.overlay.map(Corner::name),
+            "timesaver": self.timesaver,
+            "system title bar": self.system_bar,
+            "interval": self.interval,
+            "graph minutes": self.length,
+            "size": self.size,
+            "fahrenheit": self.fahrenheit,
+            "hidden graphs": self.hidden.texts(),
+            "first page": first.map(|(_, name)| name),
+            "warnings": {
+                "on": self.warn,
+                "heat": self.heat,
+                "drives": self.drives,
+                "memory": self.memory,
+                "hot from": self.heat_limit,
+                "free below": self.free_limit,
+                "memory from": self.memory_limit,
+            },
+        });
         let folder = file.parent().unwrap_or(Path::new("/"));
         fs::create_dir_all(folder)?;
         let mut new = tempfile::NamedTempFile::new_in(folder)?;
@@ -126,6 +219,15 @@ impl Settings {
         new.persist(file)?;
         Ok(())
     }
+}
+
+/// The number in the file if it is one of these.
+fn one_of<T: Copy + Into<u64>>(choices: &[T], value: &Value) -> Option<T> {
+    let value = value.as_u64()?;
+    choices
+        .iter()
+        .copied()
+        .find(|choice| (*choice).into() == value)
 }
 
 /// Saves settings from several threads, and always the newest ones last.
@@ -200,6 +302,18 @@ mod tests {
                 ..Settings::default()
             },
             Settings {
+                heat_limit: Some(85),
+                free_limit: 20,
+                memory_limit: 70,
+                interval: 500,
+                length: 10,
+                size: 125,
+                fahrenheit: true,
+                hidden: HiddenGraphs::default().with(&crate::state::Page::Cpu, "Fans", false),
+                first: Tab::Processes,
+                ..Settings::default()
+            },
+            Settings {
                 timesaver: false,
                 ..Settings::default()
             },
@@ -209,6 +323,8 @@ mod tests {
             store.save().unwrap();
             assert_eq!(Settings::load(&file), settings);
         }
+        fs::write(&file, r#"{"size": 4000, "interval": 0, "length": "x"}"#).unwrap();
+        assert_eq!(Settings::load(&file), Settings::default());
         fs::write(&file, "{ broken").unwrap();
         assert_eq!(Settings::load(&file), Settings::default());
     }

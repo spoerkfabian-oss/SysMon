@@ -202,16 +202,31 @@ SysMon tells you with a message of your desktop when
 - less than 10% of a drive is free, or
 - 90% of the memory is used.
 
+Under **Settings …**, **Warnings** you can choose other limits. Your own limit for heat counts for the processor and the graphics card, instead of what their makers say. Below 80 °C it will often warn during games.
+
 It does so also while its window is closed, and only if the problem lasts longer than 30 seconds. **Settings …** switches each kind or everything off, and shows a test message.
 
 # recording: Recording values
-- **Record** in the tab Hardware notes all values every second. **Stop and save …** makes a table of them, for example for LibreOffice.
+- **Record** in the tab Hardware notes all values, one row for each measurement, at most one per second. **Stop and save …** makes a table of them, for example for LibreOffice.
 - **Save the last days …** makes a table of the last 30 days, with one average for each minute.
 
 Both stay on your computer. **Settings …** switches the last days off and can delete them.
 
 ## Values in a game
 **Settings …** can show a small display with load and temperature in a corner of the screen. It takes no clicks. If a game covers it, choose “borderless window” in the game.
+
+# settings: Settings
+**Settings …** at the top right has groups at the left side. Everything counts at once.
+
+- **Look**: size of the text, °C or °F, and what SysMon shows first.
+- **Measuring**: how often the values change, and how many minutes the graphs show.
+- **Usual settings …** brings everything back as it was in the beginning. What is kept about the last days stays as you chose it.
+
+## Which graphs you see
+Each page in the tab Hardware has **Graphs …** at its top right. Take away the tick of what you do not need. The biggest graph always stays.
+
+## Holding the values
+**Pause values** holds all numbers and graphs on the screen, so that you can look at them calmly. Warnings and a running recording go on. **Continue values** lets them move again.
 
 # updates: Updates
 SysMon looks for a new version when it starts, and when you click **Check for updates**. It shows what is new, and installs only after you agree. Then Linux asks for your password.

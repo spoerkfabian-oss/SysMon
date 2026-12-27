@@ -158,15 +158,17 @@ impl Headless {
     }
 
     #[cfg(test)]
+    /// The middle of the box to tick with this text.
+    pub(crate) fn tick(&self, label: &str) -> Option<Pos2> {
+        self.place(label, |role| role == Role::CheckBox)
+    }
+
+    #[cfg(test)]
     fn place(&self, label: &str, role: impl Fn(Role) -> bool) -> Option<Pos2> {
         let mut nodes = self.nodes.iter().map(|(_, node)| node);
         let node =
             nodes.find(|node| role(node.role()) && node.label().or(node.value()) == Some(label))?;
-        let bounds = node.bounds()?;
-        Some(pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-        ))
+        middle(node)
     }
 
     /// All texts that a screen reader would read.
@@ -193,4 +195,13 @@ fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
         pressed,
         modifiers: Modifiers::NONE,
     }
+}
+
+#[cfg(test)]
+fn middle(node: &accesskit::Node) -> Option<Pos2> {
+    let bounds = node.bounds()?;
+    Some(pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    ))
 }

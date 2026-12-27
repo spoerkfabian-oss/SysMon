@@ -168,6 +168,11 @@ pub(crate) enum Action {
     ExportHistory,
     HistoryExported(Saved),
     /// Asks the user whether to delete the kept values.
+    ShowSettings(SettingsGroup),
+    /// Asks whether all settings may become as usual, or no longer.
+    AskUsual(bool),
+    /// Holds the values on the screen, or lets them go on.
+    Pause(bool),
     AskDeleteHistory,
     KeepHistory,
     /// The user said yes.
@@ -256,7 +261,7 @@ impl ProcessList {
         if self.selected != choice {
             self.selected = choice;
             self.details = None;
-            self.history = History::default();
+            self.history = History::new(self.history.length());
         }
     }
 }
@@ -274,11 +279,26 @@ pub(crate) struct Ending {
     pub(crate) running: bool,
 }
 
+/// A part of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum SettingsGroup {
+    #[default]
+    Look,
+    Measuring,
+    Warnings,
+    Kept,
+    Display,
+    Timesaver,
+}
+
 /// The settings window.
 #[derive(Default)]
 pub(crate) struct SettingsWindow {
     /// Good news, or else a problem.
     pub(crate) message: Option<Result<String, String>>,
+    pub(crate) group: SettingsGroup,
+    /// Whether the user was asked if everything may become as usual.
+    pub(crate) asks_usual: bool,
     /// Whether the user was asked if the kept values may be deleted.
     pub(crate) asks_delete: bool,
 }
@@ -386,7 +406,7 @@ pub(crate) enum Recording {
     Saving,
 }
 
-/// A recording ends by itself after a day, one row for each second.
+/// A recording ends by itself after a day with one row for each second.
 const LONGEST_RECORDING: usize = 24 * 60 * 60;
 
 /// What the list beside the treemap shows.
@@ -510,6 +530,8 @@ pub(crate) struct State {
     connections_asked: (Option<Duration>, bool),
     pub(crate) handbook: HandbookState,
     pub(crate) settings: Settings,
+    /// Whether the values on the screen stand still.
+    pub(crate) paused: bool,
     /// The settings window, if it is open.
     pub(crate) settings_window: Option<SettingsWindow>,
     pub(crate) update: Update,
@@ -553,6 +575,7 @@ impl State {
                 search: String::new(),
             },
             settings: Settings::default(),
+            paused: false,
             settings_window: None,
             update: Update::None,
             update_message: None,
@@ -617,6 +640,7 @@ impl State {
         match action {
             Action::SelectTab(tab) => {
                 self.tab = tab;
+                self.go_on();
                 if tab == Tab::Processes && self.system.section != Section::Programs {
                     return self.system.read();
                 }
@@ -631,6 +655,7 @@ impl State {
             Action::SearchHandbook(text) => self.handbook.search = text,
             Action::SelectPage(page) => {
                 self.page = page;
+                self.go_on();
                 return self.shows_processes().then_some(Effect::FindApps);
             }
             Action::SetPath(path) => {
@@ -812,6 +837,7 @@ impl State {
                 list.select(None);
             }
             Action::Control(control) => {
+                self.paused = false;
                 let chosen = self.chosen();
                 let forbidden = protection(&chosen).is_some()
                     || control == Control::Pause && must_not_pause(&chosen);
@@ -839,6 +865,7 @@ impl State {
             }
             Action::AskEnd => self.ask_end(),
             Action::ConfirmEnd => {
+                self.paused = false;
                 let ending = self.processes.ending.as_mut().filter(|e| !e.running)?;
                 ending.running = true;
                 return Some(Effect::EndProcesses(ending.ids.clone(), ending.force));
@@ -980,14 +1007,31 @@ impl State {
                 return Some(Effect::LoadSettings);
             }
             Action::SettingsLoaded(settings, problem) => {
-                self.settings = settings;
+                self.use_settings(settings);
                 if let (Some(window), Some(problem)) = (&mut self.settings_window, problem) {
                     window.message = Some(Err(problem));
                 }
             }
             Action::CloseSettings => self.settings_window = None,
+            Action::ShowSettings(group) => {
+                if let Some(window) = &mut self.settings_window {
+                    *window = SettingsWindow {
+                        group,
+                        ..SettingsWindow::default()
+                    };
+                }
+            }
+            Action::AskUsual(asks) => {
+                if let Some(window) = &mut self.settings_window {
+                    window.asks_usual = asks;
+                    window.message = None;
+                }
+            }
             Action::ChangeSettings(settings) => {
-                self.settings = settings;
+                self.use_settings(settings);
+                if let Some(window) = &mut self.settings_window {
+                    window.asks_usual = false;
+                }
                 return Some(Effect::SaveSettings(settings));
             }
             Action::TestWarning => return Some(Effect::TestWarning),
@@ -1049,7 +1093,12 @@ impl State {
             Action::CloseUpdateMessage => self.update_message = None,
             // Until the next sample, `range` gives the current values.
             Action::ResetRanges => self.ranges.clear(),
+            Action::Pause(paused) => self.paused = paused,
             Action::Sample(snapshot) => {
+                let full = self.record(&snapshot);
+                if self.paused {
+                    return full.then(|| self.apply(Action::StopRecording))?;
+                }
                 self.history.add(&snapshot);
                 for sensor in &snapshot.sensors {
                     let value = sensor.value;
@@ -1060,11 +1109,6 @@ impl State {
                     let range = self.ranges.entry(sensor.id.clone()).or_insert(first);
                     range.min = range.min.min(value);
                     range.max = range.max.max(value);
-                }
-                let mut full = false;
-                if let Recording::Running(table) = &mut self.recording {
-                    table.add(snapshot.time.as_secs() as i64, table::measure(&snapshot));
-                    full = table.len() >= LONGEST_RECORDING;
                 }
                 let time = snapshot.time;
                 self.snapshot = Some(*snapshot);
@@ -1082,6 +1126,36 @@ impl State {
             }
         }
         None
+    }
+
+    /// Uses these settings from now on.
+    pub(crate) fn use_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+        let length = Duration::from_secs(60 * u64::from(settings.length));
+        self.history.set_length(length);
+        self.processes.history.set_length(length);
+    }
+
+    /// Notes the values if the user wants that. Returns whether there is no more room.
+    fn record(&mut self, snapshot: &Snapshot) -> bool {
+        let Recording::Running(table) = &mut self.recording else {
+            return false;
+        };
+        let second = snapshot.time.as_secs() as i64;
+        // One row for each second is enough.
+        if table.last() != Some(second) {
+            table.add(second, table::measure(snapshot));
+        }
+        table.len() >= LONGEST_RECORDING
+    }
+
+    /// Values that stand still would be of no use where there are none yet, or where something was
+    /// changed just now.
+    fn go_on(&mut self) {
+        let snapshot = self.snapshot.as_ref();
+        if self.shows_processes() && snapshot.is_none_or(|s| s.processes.is_empty()) {
+            self.paused = false;
+        }
     }
 
     /// Whether the running programs are on the screen. Some pages have those that use a part the most.

@@ -23,7 +23,7 @@ use crate::archive::{self, Archive};
 use crate::settings::Settings;
 use crate::usage::{self, Usage};
 use crate::warnings::{Watch, problems, show};
-use crate::{drives, monitor, table};
+use crate::{drives, format, monitor, table};
 
 const OPTION: &str = "--background";
 const INTERVAL: Duration = Duration::from_secs(10);
@@ -82,6 +82,7 @@ pub(crate) fn run() -> Result<()> {
         if !settings.needs_background() {
             break;
         }
+        format::use_fahrenheit(settings.fahrenheit);
         if was_replaced() {
             // After an update the new version takes over, after a removal nobody.
             finish(&mut archive);

@@ -1,6 +1,18 @@
 //! Numbers as English text.
 
+use std::cell::Cell;
+
 use sysmon_sensors::SensorKind;
+
+thread_local! {
+    /// Whether this thread writes temperatures in °F. Only the one that draws does.
+    static FAHRENHEIT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From now on this thread writes temperatures in °F, or no longer.
+pub(crate) fn use_fahrenheit(on: bool) {
+    FAHRENHEIT.set(on);
+}
 
 /// What stands in place of a value that the computer does not tell.
 pub(crate) const MISSING: &str = "–";
@@ -67,10 +79,19 @@ pub(crate) fn optional(value: Option<impl Into<f64>>, digits: usize, unit: &str)
     })
 }
 
+/// A temperature in the unit that the user wants. `value` is always in °C.
+pub(crate) fn degrees(value: Option<impl Into<f64>>) -> String {
+    let value = value.map(Into::into);
+    match FAHRENHEIT.get() {
+        true => optional(value.map(|value| value * 1.8 + 32.0), 0, "°F"),
+        false => optional(value, 0, "°C"),
+    }
+}
+
 /// The value of a sensor with its unit.
 pub(crate) fn sensor(kind: SensorKind, value: f64) -> String {
     let (digits, unit) = match kind {
-        SensorKind::Temperature => (0, "°C"),
+        SensorKind::Temperature => return degrees(Some(value)),
         SensorKind::Fan => (0, "rpm"),
         SensorKind::Power => (1, "W"),
         SensorKind::Voltage => (3, "V"),
@@ -92,6 +113,15 @@ pub(crate) fn name(name: &std::ffi::OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temperatures_in_both_units() {
+        assert_eq!(degrees(Some(37.5)), "38 °C");
+        use_fahrenheit(true);
+        assert_eq!(sensor(SensorKind::Temperature, 100.0), "212 °F");
+        assert_eq!(degrees(None::<f32>), MISSING);
+        use_fahrenheit(false);
+    }
 
     #[test]
     fn long_times() {

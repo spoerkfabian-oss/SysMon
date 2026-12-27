@@ -53,7 +53,7 @@ fn lines(snapshot: &Snapshot) -> Vec<Line> {
     let mut lines = vec![Line {
         name: "CPU".into(),
         load: percent(snapshot.cpu.load),
-        temperature: format::optional(sensor.map(|sensor| sensor.value as f32), 0, "°C"),
+        temperature: format::degrees(sensor.map(|sensor| sensor.value)),
         heat: sensor.map_or(Heat::Normal, sensor_heat),
     }];
     for (number, gpu) in snapshot.gpus.iter().enumerate() {
@@ -66,7 +66,7 @@ fn lines(snapshot: &Snapshot) -> Vec<Line> {
                 true => "asleep".into(),
                 false => percent(gpu.load),
             },
-            temperature: format::optional(gpu.temperature, 0, "°C"),
+            temperature: format::degrees(gpu.temperature),
             heat: gpu_heat(gpu),
         });
     }
@@ -162,7 +162,9 @@ impl eframe::App for Overlay {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let corner = Settings::load(&self.settings).overlay;
+        let settings = Settings::load(&self.settings);
+        format::use_fahrenheit(settings.fahrenheit);
+        let corner = settings.overlay;
         let (Some(corner), false) = (corner, background::was_replaced()) else {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;

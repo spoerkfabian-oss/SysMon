@@ -7,7 +7,7 @@ use anyhow::{Result, anyhow};
 use egui::vec2;
 use trace_client::{frame_mark, zone};
 
-use crate::app::App;
+use crate::app::{App, LEAST_SIZE};
 use crate::drives;
 use crate::monitor;
 use crate::settings::Settings;
@@ -18,7 +18,11 @@ use crate::update;
 const TITLE: &str = "SysMon";
 
 /// Opens the window and returns when it is closed.
-pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>) -> Result<()> {
+pub(crate) fn run(
+    folder: Option<PathBuf>,
+    tab: Option<Tab>,
+    update_result: Option<i32>,
+) -> Result<()> {
     let file = Settings::file();
     // Already now, so that the window does not appear with the wrong frame.
     let settings = file.as_deref().map(Settings::load).unwrap_or_default();
@@ -28,7 +32,7 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>)
         // Must be the name of the desktop file, so that the system finds the icon.
         .with_app_id("sysmon")
         .with_inner_size(vec2(1280.0, 800.0))
-        .with_min_inner_size(vec2(640.0, 400.0));
+        .with_min_inner_size(LEAST_SIZE);
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -41,11 +45,11 @@ pub(crate) fn run(folder: Option<PathBuf>, tab: Tab, update_result: Option<i32>)
             let tracer = app.tracer();
             app.watch(monitor::start(
                 creation.egui_ctx.clone(),
-                app.wants_processes(),
+                app.wishes(),
                 Traced::new(Arc::clone(&tracer), "Sensors"),
             ));
             app.watch_drives(drives::start(creation.egui_ctx.clone()));
-            app.act(Action::SelectTab(tab));
+            app.act(Action::SelectTab(tab.unwrap_or(settings.first)));
             app.state.origin = update::origin();
             app.use_settings(file);
             app.act(Action::CheckUpdate(Asked::Automatically));

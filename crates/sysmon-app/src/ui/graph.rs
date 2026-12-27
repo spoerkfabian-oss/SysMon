@@ -1,4 +1,4 @@
-//! Graphs of the last minute.
+//! Graphs of the last minutes.
 
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use egui::{
 };
 
 use super::look;
-use crate::history::{GAP, History, LENGTH, Series};
+use crate::history::{GAP, History, Series};
 
 /// One line of a graph.
 pub(super) struct Line {
@@ -26,8 +26,8 @@ pub(super) enum Scale {
     Highest(f64),
 }
 
-/// Time between two corners of a line.
-const APART: Duration = Duration::from_secs(3);
+/// This many corners fit on a line.
+const CORNERS: u32 = 20;
 
 /// The unbroken pieces of one line.
 type Pieces = Vec<Vec<(Duration, f64)>>;
@@ -39,6 +39,8 @@ type Named<'a> = (f64, Color32, &'a str);
 pub(super) struct Graph {
     lines: Vec<(Pieces, Color32, String)>,
     now: Duration,
+    /// How far it goes back.
+    length: Duration,
     /// The value of the upper edge.
     pub(super) top: f64,
     /// Of the frame, like the first line.
@@ -49,11 +51,15 @@ impl Graph {
     /// `now` is the right edge.
     pub(super) fn new(history: &History, now: Duration, lines: &[Line], scale: &Scale) -> Self {
         let color = lines.first().map_or(Color32::GRAY, |line| line.color);
+        let length = history.length();
         let lines: Vec<_> = lines
             .iter()
             .map(|line| {
                 let pieces = history.pieces(&line.series);
-                let pieces: Vec<_> = pieces.iter().map(|piece| corners(piece)).collect();
+                let pieces: Vec<_> = pieces
+                    .iter()
+                    .map(|piece| corners(piece, length / CORNERS))
+                    .collect();
                 (pieces, line.color, line.name.clone())
             })
             .collect();
@@ -69,6 +75,7 @@ impl Graph {
         Self {
             lines,
             now,
+            length,
             top,
             color,
         }
@@ -96,7 +103,7 @@ impl Graph {
                 let points: Vec<_> = piece
                     .iter()
                     .map(|(time, value)| {
-                        place(rect, self.now.saturating_sub(*time), *value / self.top)
+                        self.place(rect, self.now.saturating_sub(*time), *value / self.top)
                     })
                     .collect();
                 if let [point] = points[..] {
@@ -127,15 +134,15 @@ impl Graph {
         };
         let rect = response.rect;
         let part = (rect.right() - mouse.x) / rect.width().max(1.0);
-        let time = LENGTH.mul_f32(part.clamp(0.0, 1.0));
+        let time = self.length.mul_f32(part.clamp(0.0, 1.0));
         let Some((age, mut values)) = self.values(self.now.saturating_sub(time)) else {
             return;
         };
         let painter = ui.painter().with_clip_rect(rect);
-        let x = place(rect, age, 0.0).x;
+        let x = self.place(rect, age, 0.0).x;
         painter.vline(x, rect.y_range(), Stroke::new(1.0, Color32::from_gray(150)));
         for (value, color, _) in &values {
-            let point = place(rect, age, value / self.top);
+            let point = self.place(rect, age, value / self.top);
             painter.rect_filled(square(point, 6.0), 0.0, *color);
         }
         if values.len() > MOST {
@@ -149,7 +156,11 @@ impl Graph {
             ui.weak(match age.as_secs_f32().round() as u32 {
                 0 => "now".to_owned(),
                 1 => "1 second ago, on average".to_owned(),
-                seconds => format!("{seconds} seconds ago, on average"),
+                seconds @ ..120 => format!("{seconds} seconds ago, on average"),
+                seconds => {
+                    let (minutes, seconds) = (seconds / 60, seconds % 60);
+                    format!("{minutes} min {seconds} s ago, on average")
+                }
             });
             for (value, color, name) in values {
                 ui.horizontal(|ui| {
@@ -160,13 +171,17 @@ impl Graph {
         });
     }
 
+    fn place(&self, rect: Rect, age: Duration, part: f64) -> Pos2 {
+        place(rect, age.as_secs_f32() / self.length.as_secs_f32(), part)
+    }
+
     /// How long ago the measurement next to this time was, and the values of all lines then.
     fn values(&self, time: Duration) -> Option<(Duration, Vec<Named<'_>>)> {
         let points = |pieces: &Pieces| -> Vec<_> { pieces.iter().flatten().copied().collect() };
         let all = self.lines.iter().flat_map(|(pieces, ..)| points(pieces));
         let (nearest, _) = all.min_by_key(|(at, _)| at.abs_diff(time))?;
         // Where nothing was measured, there is nothing to tell.
-        if nearest.abs_diff(time) > GAP.max(APART) {
+        if nearest.abs_diff(time) > GAP.max(self.length / CORNERS) {
             return None;
         }
         let mut values = Vec::new();
@@ -187,9 +202,9 @@ fn square(middle: Pos2, size: f32) -> Rect {
 /// Takes the average of some values for each corner of a line, so that the corners are far enough apart
 /// to be seen. Each stands where its last value was measured. The newest corner is the last value itself,
 /// so that the line ends at the number beside the graph.
-fn corners(piece: &[(Duration, f64)]) -> Vec<(Duration, f64)> {
+fn corners(piece: &[(Duration, f64)], apart: Duration) -> Vec<(Duration, f64)> {
     // By the clock and not by the count, so that corners do not change while they move to the left.
-    let turn = |(time, _): &(Duration, f64)| time.as_millis() / APART.as_millis();
+    let turn = |(time, _): &(Duration, f64)| time.as_millis() / apart.as_millis().max(1);
     let groups = piece.chunk_by(|a, b| turn(a) == turn(b));
     let corner = |group: &[(Duration, f64)]| {
         let (last, _) = group.last()?;
@@ -222,10 +237,10 @@ fn below(points: &[Pos2], rect: Rect, color: Color32) -> Mesh {
     mesh
 }
 
-fn place(rect: Rect, age: Duration, part: f64) -> Pos2 {
+/// `age` and `part` go from 0 to 1.
+fn place(rect: Rect, age: f32, part: f64) -> Pos2 {
     // Keeps the line inside at the upper and lower edge.
     let rect = rect.shrink2(vec2(0.0, 1.5));
-    let age = age.as_secs_f32() / LENGTH.as_secs_f32();
     let part = part.clamp(0.0, 1.0) as f32;
     pos2(
         rect.right() - age * rect.width(),
@@ -240,9 +255,9 @@ mod tests {
     #[test]
     fn new_and_high_is_at_the_upper_right() {
         let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(60.0, 103.0));
-        assert_eq!(place(rect, Duration::ZERO, 1.0), pos2(60.0, 1.5));
-        assert_eq!(place(rect, LENGTH, 0.0), pos2(0.0, 101.5));
-        assert_eq!(place(rect, LENGTH / 2, 7.0), pos2(30.0, 1.5));
+        assert_eq!(place(rect, 0.0, 1.0), pos2(60.0, 1.5));
+        assert_eq!(place(rect, 1.0, 0.0), pos2(0.0, 101.5));
+        assert_eq!(place(rect, 0.5, 7.0), pos2(30.0, 1.5));
     }
 
     #[test]
@@ -252,8 +267,12 @@ mod tests {
             .map(|second| at(second, f64::from(second as u32 * second as u32 % 7)));
         // 4 | 2 2 4 | 1 0, and the newest is not an average.
         let average = 8.0 / 3.0;
-        assert_eq!(corners(&piece), [at(2, 4.0), at(5, average), at(7, 0.0)]);
-        assert!(corners(&[]).is_empty());
+        let apart = Duration::from_secs(3);
+        assert_eq!(
+            corners(&piece, apart),
+            [at(2, 4.0), at(5, average), at(7, 0.0)]
+        );
+        assert!(corners(&[], apart).is_empty());
     }
 
     #[test]

@@ -4,8 +4,12 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 
+use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::ecolor::Hsva;
-use egui::{CentralPanel, Color32, Frame, Id, Panel, Rect, RichText, ScrollArea, Sense, Ui, vec2};
+use egui::{
+    CentralPanel, Color32, Frame, Id, Panel, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense,
+    Ui, vec2,
+};
 use sysmon_sensors::{
     Battery, Core, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Process, Sensor, SensorKind, Snapshot,
 };
@@ -15,12 +19,12 @@ use super::hardware::*;
 use super::look::{self, ACCENT, HOT, WARM};
 use super::{heat_color, sensors};
 use crate::drives::DriveInfo;
-use crate::format;
 use crate::handbook;
 use crate::heat::device;
 use crate::history::{Series, cpu_clock, cpu_temperature, sum};
 use crate::processes::{Program, Sorting, Uses, biggest, programs};
 use crate::state::{Action, Heat, Page, State, Tab, gpu_heat, sensor_heat};
+use crate::{format, graphs};
 
 /// Lowest height of the most important graph of a page, and of the others.
 const BIG: f32 = 170.0;
@@ -100,7 +104,7 @@ fn speeds(name: &str, lines: Vec<Line>) -> Chart {
 
 fn degrees(name: &str, lines: Vec<Line>) -> Chart {
     chart(name, lines, Scale::Fixed(100.0), |value| {
-        format::optional(Some(value), 0, "°C")
+        format::degrees(Some(value))
     })
 }
 
@@ -184,10 +188,12 @@ impl Heights {
 pub(super) struct View<'a> {
     pub(super) state: &'a State,
     pub(super) snapshot: &'a Snapshot,
+    pub(super) page: &'a Page,
 }
 
 impl View<'_> {
-    pub(super) fn show(&self, page: &Page, ui: &mut Ui, actions: &mut Vec<Action>) {
+    pub(super) fn show(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let page = self.page;
         let about = self.about(page, ui);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -196,6 +202,7 @@ impl View<'_> {
                     actions.push(Action::SearchHandbook(String::new()));
                     actions.push(Action::ReadChapter(handbook::about(page)));
                 }
+                self.choice_of_graphs(ui, actions);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                     title(ui, &about.title, about.product.as_deref());
                 });
@@ -243,6 +250,27 @@ impl View<'_> {
                     }
                 }
             });
+        });
+    }
+
+    /// A menu with a tick for each graph that can be hidden.
+    fn choice_of_graphs(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let mut names = graphs::names(self.page).peekable();
+        if names.peek().is_none() {
+            return;
+        }
+        // Open until a click beside it, so that several can be changed.
+        let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        let button = egui::Button::new(RichText::new("Graphs …").size(look::SMALL)).small();
+        MenuButton::from_button(button).config(config).ui(ui, |ui| {
+            let mut settings = self.state.settings;
+            for name in names {
+                let mut shown = settings.hidden.shows(self.page, name);
+                if ui.checkbox(&mut shown, name).changed() {
+                    settings.hidden = settings.hidden.with(self.page, name, shown);
+                    actions.push(Action::ChangeSettings(settings));
+                }
+            }
         });
     }
 
@@ -414,7 +442,8 @@ impl View<'_> {
     fn grid(&self, ui: &mut Ui, heights: &Heights, charts: &[Chart]) {
         let history = &self.state.history;
         let known = |chart: &&Chart| chart.lines.iter().any(|line| history.knows(&line.series));
-        let charts: Vec<_> = charts.iter().filter(known).collect();
+        let charts = charts.iter().filter(|chart| self.shows(&chart.name));
+        let charts: Vec<_> = charts.filter(known).collect();
         let most = ((ui.available_width() / COLUMN) as usize).clamp(1, 3);
         // Three in a row only if that fills all rows.
         let count = match charts.len() {
@@ -431,6 +460,17 @@ impl View<'_> {
         }
     }
 
+    /// Whether the user wants this graph.
+    fn shows(&self, name: &str) -> bool {
+        self.state.settings.hidden.shows(self.page, name)
+    }
+
+    /// A wide graph with the numbers of its lines below it.
+    fn glance(&self, ui: &mut Ui, heights: &Heights, chart: &Chart, legend: &[(Color32, String)]) {
+        self.graph(ui, heights.take(1.0, GLANCE), chart);
+        legends(ui, legend);
+    }
+
     /// Everything at one glance.
     fn overview(&self, heights: &Heights, ui: &mut Ui) {
         let snapshot = self.snapshot;
@@ -439,12 +479,10 @@ impl View<'_> {
         let mut tiles = vec![meter("CPU", snapshot.cpu.load, "%", ACCENT)];
         if let Some(sensor) = sensor {
             let color = temperature_color(sensor_heat(sensor), ACCENT);
-            tiles.push(meter(
-                "CPU temperature",
-                Some(sensor.value as f32),
-                "°C",
-                color,
-            ));
+            tiles.push(Meter {
+                text: format::degrees(Some(sensor.value)),
+                ..meter("CPU temperature", Some(sensor.value as f32), "", color)
+            });
         }
         tiles.push(meter(
             "Memory",
@@ -474,9 +512,9 @@ impl View<'_> {
             legend.push((color, format!("{name}  {load}")));
             cores.push(line(Series::Core(core.number), color, &name));
         }
-        let height = heights.take(1.0, GLANCE);
-        self.graph(ui, height, &percent("CPU, every core", cores));
-        legends(ui, &legend);
+        if self.shows("CPU, every core") {
+            self.glance(ui, heights, &percent("CPU, every core", cores), &legend);
+        }
 
         let mut lines = vec![line(Series::Memory, MEMORY, "Memory")];
         let text = |name: &str, used, total| {
@@ -492,17 +530,16 @@ impl View<'_> {
             let text = text("Swap", memory.swap_used(), memory.swap_total);
             legend.push((SWAP, text));
         }
-        let height = heights.take(1.0, GLANCE);
-        self.graph(ui, height, &percent("Memory and swap", lines));
-        legends(ui, &legend);
+        if self.shows("Memory and swap") {
+            self.glance(ui, heights, &percent("Memory and swap", lines), &legend);
+        }
 
         let networks = &snapshot.networks;
         let lines = vec![
             line(Series::AllReceived, NETWORK, "Receive"),
             line(Series::AllSent, SECOND, "Send"),
         ];
-        let height = heights.take(1.0, GLANCE);
-        self.graph(ui, height, &speeds("Network", lines));
+        let chart = speeds("Network", lines);
         let text = |name: &str, now: Option<f64>, all: Option<u64>| {
             format!("{name}  {}, {} in total", speed(now), size(all))
         };
@@ -510,34 +547,37 @@ impl View<'_> {
         let sent = sum(networks.iter().map(|n| n.sent));
         let all_received = sum(networks.iter().map(|n| n.total_received));
         let all_sent = sum(networks.iter().map(|n| n.total_sent));
-        legends(
-            ui,
-            &[
-                (NETWORK, text("Receive", received, all_received)),
-                (SECOND, text("Send", sent, all_sent)),
-            ],
-        );
+        let legend = [
+            (NETWORK, text("Receive", received, all_received)),
+            (SECOND, text("Send", sent, all_sent)),
+        ];
+        if self.shows("Network") {
+            self.glance(ui, heights, &chart, &legend);
+        }
 
         let disks = &snapshot.disks;
         let lines = vec![
             line(Series::AllRead, DISK, "Read"),
             line(Series::AllWritten, SECOND, "Write"),
         ];
-        let height = heights.take(1.0, GLANCE);
-        self.graph(ui, height, &speeds("Disks", lines));
+        let chart = speeds("Disks", lines);
         let read = sum(disks.iter().map(|d| d.read));
         let written = sum(disks.iter().map(|d| d.written));
         let all_read = sum(disks.iter().map(|d| d.total_read));
         let all_written = sum(disks.iter().map(|d| d.total_written));
-        legends(
-            ui,
-            &[
-                (DISK, text("Read", read, all_read)),
-                (SECOND, text("Write", written, all_written)),
-            ],
-        );
-        self.overview_of_gpus(heights, ui);
-        self.overview_of_temperatures(heights, ui);
+        let legend = [
+            (DISK, text("Read", read, all_read)),
+            (SECOND, text("Write", written, all_written)),
+        ];
+        if self.shows("Disks") {
+            self.glance(ui, heights, &chart, &legend);
+        }
+        if self.shows("GPU") {
+            self.overview_of_gpus(heights, ui);
+        }
+        if self.shows("Temperatures") {
+            self.overview_of_temperatures(heights, ui);
+        }
     }
 
     fn overview_of_gpus(&self, heights: &Heights, ui: &mut Ui) {
@@ -558,8 +598,7 @@ impl View<'_> {
                 let video = format::optional(gpu.video, 0, "%");
                 legend.push((SECOND, format!("Video  {video}")));
             }
-            self.graph(ui, heights.take(1.0, GLANCE), &percent(&name, lines));
-            legends(ui, &legend);
+            self.glance(ui, heights, &percent(&name, lines), &legend);
         }
     }
 
@@ -596,9 +635,7 @@ impl View<'_> {
             legend.push((color, format!("{name}  {value}")));
             lines.push(line(series, color, &name));
         }
-        let height = heights.take(1.0, GLANCE);
-        self.graph(ui, height, &degrees("Temperatures", lines));
-        legends(ui, &legend);
+        self.glance(ui, heights, &degrees("Temperatures", lines), &legend);
     }
 
     fn about_cpu(&self, cpu: &Cpu, ui: &Ui) -> About {
@@ -675,6 +712,9 @@ impl View<'_> {
             turns("Fans", sensor_lines(sensors.iter(), SensorKind::Fan)),
         ];
         self.grid(ui, heights, &charts);
+        if !self.shows("Utilization of every core") {
+            return;
+        }
         const WIDTH: f32 = 150.0;
         let count = ((ui.available_width() / WIDTH) as usize).clamp(1, 8);
         // No row with only one or two in it if that can be avoided.
