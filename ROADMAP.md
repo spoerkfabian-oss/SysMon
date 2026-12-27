@@ -88,16 +88,45 @@ As in `Projekt-Leitfaden.md`, section 7, Linux part only.
 - [x] Every release says what is new, also in the update window
 - [ ] Checked on the owner's real computer
 
-## Phase 10 – Handbook and finer settings (proposed, details to be agreed with the owner)
+## Phase 10 – Handbook
 Relayed on 2026-12-26 by the session that works on Musiton, as a wish of the owner for all apps.
 - [x] A page "Handbook" in the window, built like a small book: chapters at the left, short text and pictures at
       the right, with search. Works without the internet.
 - [x] Chapters: first steps, disk space, each page of the hardware tab, processes, warnings, recording, updates,
       and what the values mean ("What is a good temperature?", "Cached or used?")
 - [x] A small "?" on each page of the hardware tab opens its chapter
-- [ ] Settings in groups with a list at the left, each with a sentence that says what it does
-- [ ] Warnings: own limits for temperature, free space and memory, and how long they must last
-- [ ] Graphs: length of time, distance of the corners, filled or not, and which ones a page shows
-- [ ] Look: size of the text, °C or °F, which tab and page SysMon starts with
-- [ ] Small display: which values, size and corner of the screen
-- [ ] A button that brings back all usual settings
+
+The phases 11 to 16 are what the owner chose on 2026-12-27 (16 questions, see `NOTES.md`). Usual functions are always
+there, the ones marked "expert" only after switching them on in the settings.
+
+## Phase 11 – Control programs
+- [ ] Pause and continue; lower priority and back; choose the cores; saver mode with one click
+- [ ] Switch between "apps first" and a tree of who started whom
+- [ ] Details of a program: command, folder, running since, open files, connections, graphs of its own
+
+## Phase 12 – Start of the computer and services
+- [ ] Programs that start with the desktop, each with a switch; switching off deletes nothing
+- [ ] Services with their state, start and stop; Linux asks for the password
+- [ ] Which users are logged in and what their programs use (only to look at)
+
+## Phase 13 – More values
+- [ ] Disk: answer time, accesses per second
+- [ ] Network: own addresses, lost packets, which programs are connected
+- [ ] Battery: time left, charge cycles, health
+- [ ] Processor: share of system and programs, all caches, number of processes and threads
+- [ ] What each app used in the last 30 days, only on this computer, can be switched off and deleted
+
+## Phase 14 – Finer settings
+- [ ] Own limits for warnings: temperature, free space, memory
+- [ ] How often to measure, length of the graphs, pause
+- [ ] Size of the text, °C or °F, which graphs a page shows, first page
+- [ ] Settings in groups with a list at the left, and a button that brings back the usual ones
+
+## Phase 15 – Windows and keys
+- [ ] Mini window, always on top (as far as the desktop allows it), icon beside the clock
+- [ ] Ctrl+Tab, Ctrl+F, Delete; Ctrl+Shift+Esc opens SysMon if the owner switches it on
+
+## Phase 16 – Expert functions
+- [ ] Threads, loaded libraries, what a program waits for
+- [ ] Memory dump, with a warning that it can be big and contain passwords
+- [ ] Which package a program comes from. Nothing is sent anywhere

@@ -23,6 +23,10 @@
 - 2026-12-26: Ideas from Mission Center and the system monitor of GNOME: more and better graphs over the
   whole height with the numbers at the right, an overview, more about the memory, the load of Intel
   graphics, and processes sorted into apps and the rest. Every release says what is new.
+- 2026-12-27, owner, 16 questions about the functions of other task managers: control programs first; simple for
+  everybody, expert functions behind a switch; services may also be started and stopped (with the password that Linux
+  asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
+  phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
 - 2026-12-26: Handbook as a tab of its own, in English like the rest of the window. Its text is one file in the
   program, so it always fits the version and needs no internet.
 - 2026-12-26: The pages of processor, memory, disks and graphics cards read the running programs, but only
