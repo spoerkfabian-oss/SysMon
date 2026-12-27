@@ -200,20 +200,21 @@ impl Reader {
                 let size = read_text(&cache.join("size")).and_then(|s| parse::cache_size(&s));
                 // Several cores share one.
                 let shared = read_text(&cache.join("shared_cpu_list"));
+                // The first level has separate ones for programs and data.
+                let kind = read_text(&cache.join("type"));
                 if let (Some(level), Some(size), Some(shared)) = (level, size, shared) {
-                    caches.insert((level, shared), size);
+                    caches.insert((level, kind, shared), size);
                 }
             }
         }
-        let last = caches.keys().map(|(level, _)| *level).max();
-        let sizes = caches.iter().filter(|((level, _), _)| Some(*level) == last);
+        let cache = |wanted: i64| {
+            let sizes = caches.iter().filter(|((level, ..), _)| *level == wanted);
+            sizes.map(|(_, size)| *size).reduce(|a, b| a + b)
+        };
         let facts = CpuFacts {
             cores: (!real.is_empty()).then_some(real.len() as u32),
             most_mhz: most_khz.map(|khz| khz as f32 / 1000.0),
-            // A first level has separate ones for programs and data. It is not worth telling.
-            cache: last
-                .filter(|level| *level > 1)
-                .map(|_| sizes.map(|(_, size)| size).sum()),
+            caches: [1, 2, 3, 4].map(cache),
         };
         self.cpu_facts = Some((cores.len(), facts));
         facts
@@ -240,12 +241,14 @@ impl Reader {
             })
             .collect();
         cores.sort_by_key(|core| core.number);
-        let load = after
-            .all
-            .and_then(|time| load(time, before.and_then(|c| c.all)));
+        let earlier = before.and_then(|c| c.all);
+        let load = after.all.and_then(|time| load(time, earlier));
+        let system = after.all.and_then(|time| time.system_since(earlier?));
         Cpu {
             name,
             load,
+            system,
+            threads: parse::threads(&self.proc("loadavg")),
             facts: self.cpu_facts(&cores),
             waiting: parse::pressure(&self.proc("pressure/cpu")),
             cores,
@@ -286,6 +289,7 @@ impl Reader {
                 sent: rate(|network| network.sent),
                 total_received: now.map(|network| network.received),
                 total_sent: now.map(|network| network.sent),
+                lost: now.map(|network| (network.lost, network.packets)),
                 name,
             });
         }
@@ -334,6 +338,10 @@ impl Reader {
                 // Milliseconds per second are a tenth of a percent.
                 total_read: now.map(|disk| disk.read),
                 total_written: now.map(|disk| disk.written),
+                accesses: rate(|disk| disk.accesses),
+                answer: rate(|disk| disk.answer_ms)
+                    .zip(rate(|disk| disk.accesses).filter(|accesses| *accesses > 0.0))
+                    .map(|(ms, accesses)| ms / accesses),
                 busy: rate(|disk| disk.busy_ms).map(|ms| (ms / 10.0).min(100.0) as f32),
                 name,
             });
@@ -476,10 +484,33 @@ fn battery(folder: &Path) -> Option<Battery> {
         let new = number(&format!("{kind}_full_design")).filter(|new| *new > 0.0)?;
         Some((number(&format!("{kind}_full"))? / new * 100.0) as f32)
     };
+    let status = text("status");
+    // In watt-hours and watts, or else in ampere-hours and amperes.
+    let left = |kind: &str, flow: &str| {
+        let now = number(&format!("{kind}_now"))?;
+        let flow = number(&format!("{flow}_now")).map(f64::abs)?;
+        let rest = match status.as_deref()? {
+            "Discharging" => now,
+            "Charging" => number(&format!("{kind}_full"))? - now,
+            _ => return None,
+        };
+        // Almost no power would give years.
+        const MOST: f64 = 100.0;
+        let hours = Some(rest / flow).filter(|hours| (0.0..=MOST).contains(hours))?;
+        Some(Duration::from_secs_f64(hours * 3600.0))
+    };
+    let energy = |name: &str| number(name).map(|energy| energy * micro);
     Some(Battery {
         name: file_name(folder),
         percent: number("capacity").map(|percent| percent as f32),
-        status: text("status"),
+        left: left("energy", "power").or_else(|| left("charge", "current")),
+        // Many batteries say 0 if they do not count.
+        cycles: read_number(&folder.join("cycle_count"))
+            .filter(|cycles| *cycles > 0)
+            .and_then(|cycles| cycles.try_into().ok()),
+        full: energy("energy_full"),
+        new: energy("energy_full_design"),
+        status,
         // The sign of the current differs between drivers.
         power: power.or_else(from_current).map(f64::abs),
         health: full("energy").or_else(|| full("charge")),
@@ -685,23 +716,34 @@ mod tests {
 
         fake.write(
             "proc/stat",
-            "cpu  125 0 0 175 0 0 0 0 0 0\ncpu0 200 0 0 100 0 0 0 0 0 0\n",
+            "cpu  115 0 10 175 0 0 0 0 0 0\ncpu0 200 0 0 100 0 0 0 0 0 0\n",
         );
-        fake.write("proc/diskstats", "8 0 sda 1 0 300 1 1 0 200 1 0 2000 1\n");
+        fake.write("proc/diskstats", "8 0 sda 4 0 300 7 2 0 200 3 0 2000 1\n");
         fake.write(
             "sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
             "3700000\n",
         );
         let second = reader.sample(Duration::from_secs(12));
-        assert_eq!(second.cpu.load, Some(25.0));
+        assert_eq!(
+            (second.cpu.load, second.cpu.system),
+            (Some(25.0), Some(10.0))
+        );
         assert_eq!(second.cpu.cores[0].load, Some(100.0));
         assert_eq!(second.cpu.cores[0].mhz, Some(3700.0));
         let disk = &second.disks[0];
         assert_eq!(disk.model.as_deref(), Some("Disk 1"));
         assert_eq!((disk.read, disk.written), (Some(51_200.0), Some(0.0)));
         assert_eq!(disk.busy, Some(50.0));
+        // Four in two seconds, which took eight milliseconds together.
+        assert_eq!((disk.accesses, disk.answer), (Some(2.0), Some(2.0)));
+        let idle = reader.sample(Duration::from_secs(12) + Duration::from_millis(500));
+        assert_eq!(
+            (idle.disks[0].accesses, idle.disks[0].answer),
+            (Some(0.0), None)
+        );
         // No time has passed.
-        assert_eq!(reader.sample(Duration::from_secs(12)).disks[0].read, None);
+        let again = reader.sample(Duration::from_secs(12) + Duration::from_millis(500));
+        assert_eq!(again.disks[0].read, None);
     }
 
     #[test]
@@ -756,7 +798,7 @@ mod tests {
         let expected = CpuFacts {
             cores: Some(2),
             most_mhz: Some(5000.0),
-            cache: Some(32 << 20),
+            caches: [Some(64 << 10), None, Some(32 << 20), None],
         };
         assert_eq!(snapshot.cpu.facts, expected);
         assert_eq!(snapshot.cpu.waiting, Some(3.0));
@@ -1031,6 +1073,8 @@ mod tests {
                 ("status", "Discharging\n"),
                 ("current_now", "-1500000"),
                 ("voltage_now", "12000000"),
+                ("charge_now", "3000000"),
+                ("cycle_count", "213"),
                 ("charge_full", "4000000"),
                 ("charge_full_design", "5000000"),
             ],
@@ -1042,5 +1086,22 @@ mod tests {
         assert_eq!(battery.status.as_deref(), Some("Discharging"));
         assert!((battery.power.unwrap() - 18.0).abs() < 1e-9);
         assert_eq!(battery.health, Some(80.0));
+        assert_eq!(battery.cycles, Some(213));
+        assert_eq!(battery.left, Some(Duration::from_secs(2 * 3600)));
+        let charging = [
+            ("status", "Charging"),
+            ("energy_now", "30000000"),
+            ("energy_full", "40000000"),
+            ("energy_full_design", "50000000"),
+            ("power_now", "20000000"),
+            ("cycle_count", "0"),
+        ];
+        write("BAT0", &charging);
+        let battery = &fake.sample().batteries[0];
+        assert_eq!(battery.left, Some(Duration::from_secs(1800)));
+        assert_eq!((battery.full, battery.new), (Some(40.0), Some(50.0)));
+        assert_eq!(battery.cycles, None);
+        write("BAT0", &[("status", "Full"), ("power_now", "0")]);
+        assert_eq!(fake.sample().batteries[0].left, None);
     }
 }

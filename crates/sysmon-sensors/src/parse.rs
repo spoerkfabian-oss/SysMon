@@ -15,6 +15,8 @@ pub struct CpuTime {
     pub busy: u64,
     /// Doing nothing or waiting for a disk.
     pub idle: u64,
+    /// The part of `busy` that the system itself needed, also for its devices.
+    pub system: u64,
 }
 
 impl CpuTime {
@@ -25,6 +27,14 @@ impl CpuTime {
         let busy = self.busy.checked_sub(earlier.busy)?;
         let all = busy.checked_add(idle).filter(|all| *all > 0)?;
         Some((busy as f64 / all as f64 * 100.0) as f32)
+    }
+
+    /// The part of this load that the system itself made.
+    pub fn system_since(self, earlier: Self) -> Option<f32> {
+        let load = self.load_since(earlier)?;
+        let busy = self.busy.checked_sub(earlier.busy)?;
+        let system = self.system.checked_sub(earlier.system)?.min(busy);
+        Some((f64::from(load) * system as f64 / busy.max(1) as f64) as f32)
     }
 }
 
@@ -58,6 +68,8 @@ pub fn stat(text: &str) -> (Option<CpuTime>, Vec<(u32, CpuTime)>) {
         let time = CpuTime {
             busy: user + nice + system + others.iter().sum::<u64>(),
             idle: idle + waiting,
+            // The last one is time that another computer on the same machine has taken.
+            system: system + others.iter().take(2).sum::<u64>(),
         };
         match number {
             Some(number) => cores.push((number, time)),
@@ -145,6 +157,12 @@ pub fn sockets(text: &str, udp: bool) -> Vec<(u64, Connection)> {
     text.lines().skip(1).filter_map(line).collect()
 }
 
+/// `/proc/loadavg`: the number of all threads.
+pub fn threads(text: &str) -> Option<u32> {
+    let (_, all) = text.split_ascii_whitespace().nth(3)?.split_once('/')?;
+    all.parse().ok()
+}
+
 /// `/proc/uptime`: how long the computer has been running.
 pub fn uptime(text: &str) -> Option<Duration> {
     let seconds = text.split_ascii_whitespace().next()?.parse().ok()?;
@@ -196,6 +214,10 @@ pub struct DiskCounters {
     pub written: u64,
     /// Milliseconds with work to do.
     pub busy_ms: u64,
+    /// How often it was read or written.
+    pub accesses: u64,
+    /// Milliseconds that all of these took, added up.
+    pub answer_ms: u64,
 }
 
 /// `/proc/diskstats`: disks and partitions with their names.
@@ -207,19 +229,25 @@ pub fn diskstats(text: &str) -> Vec<(String, DiskCounters)> {
             read: number(5)?.checked_mul(SECTOR)?,
             written: number(9)?.checked_mul(SECTOR)?,
             busy_ms: number(12)?,
+            accesses: number(3)?.checked_add(number(7)?)?,
+            answer_ms: number(6)?.checked_add(number(10)?)?,
         };
         Some(((*fields.get(2)?).to_owned(), counters))
     };
     text.lines().filter_map(line).collect()
 }
 
-/// What a network interface has moved since the start of the computer, in bytes.
+/// What a network interface has moved since the start of the computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetCounters {
-    /// Received.
+    /// Bytes received.
     pub received: u64,
-    /// Sent.
+    /// Bytes sent.
     pub sent: u64,
+    /// Packets that were received or sent.
+    pub packets: u64,
+    /// Those that were broken or thrown away.
+    pub lost: u64,
 }
 
 /// `/proc/net/dev`: all interfaces with their names.
@@ -232,6 +260,10 @@ pub fn net_dev(text: &str) -> Vec<(String, NetCounters)> {
         let counters = NetCounters {
             received: number(0)?,
             sent: number(8)?,
+            packets: number(1)?.checked_add(number(9)?)?,
+            lost: [2, 3, 10, 11]
+                .into_iter()
+                .try_fold(0u64, |sum, place| sum.checked_add(number(place)?))?,
         };
         Some((name.trim().to_owned(), counters))
     };
@@ -624,7 +656,11 @@ btime 1766480000
 
     #[test]
     fn load_is_the_busy_part_of_the_time() {
-        let time = |busy, idle| CpuTime { busy, idle };
+        let time = |busy, idle| CpuTime {
+            busy,
+            idle,
+            system: busy / 4,
+        };
         assert_eq!(time(130, 270).load_since(time(100, 200)), Some(30.0));
         assert_eq!(time(130, 190).load_since(time(100, 200)), Some(100.0));
         assert_eq!(time(100, 200).load_since(time(100, 200)), None);
@@ -707,6 +743,8 @@ wlp4s0: 0000   58.   40.  0        0      0      0      0      9        0
         assert_eq!(cache_size("32768K\n"), Some(32 << 20));
         assert_eq!(cache_size("8M"), Some(8 << 20));
         assert_eq!(cache_size("much"), None);
+        assert_eq!(threads("0.20 0.18 0.12 1/1480 11206\n"), Some(1480));
+        assert_eq!(threads("0.20"), None);
     }
 
     #[test]
@@ -833,6 +871,7 @@ broken
         assert_eq!(disks[1].1.written, 9_823_144 * 512);
         assert_eq!(disks[1].1.busy_ms, 98_120);
         assert_eq!(disks[2].1.busy_ms, 60);
+        assert!(disks[1].1.accesses > 0 && disks[1].1.answer_ms > 0);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::net::IpAddr;
 
 use egui::ecolor::Hsva;
 use egui::{CentralPanel, Color32, Frame, Id, Panel, Rect, RichText, ScrollArea, Sense, Ui, vec2};
@@ -18,7 +19,7 @@ use crate::format;
 use crate::handbook;
 use crate::heat::device;
 use crate::history::{Series, cpu_clock, cpu_temperature, sum};
-use crate::processes::{Program, Sorting, Uses, biggest};
+use crate::processes::{Program, Sorting, Uses, biggest, programs};
 use crate::state::{Action, Heat, Page, State, Tab, gpu_heat, sensor_heat};
 
 /// Lowest height of the most important graph of a page, and of the others.
@@ -112,6 +113,11 @@ fn watts(name: &str, lines: Vec<Line>) -> Chart {
     chart(name, lines, Scale::Highest(5.0), |value| {
         format::optional(Some(value), 1, "W")
     })
+}
+
+fn milliseconds(value: f64) -> String {
+    let digits = if value < 10.0 { 2 } else { 0 };
+    format::optional(Some(value), digits, "ms")
 }
 
 fn turns(name: &str, lines: Vec<Line>) -> Chart {
@@ -247,7 +253,10 @@ impl View<'_> {
             Page::Cpu => Some(self.about_cpu(&snapshot.cpu, ui)),
             Page::Memory => snapshot.memory.as_ref().map(|m| self.about_memory(m)),
             Page::Disk(name) => self.disk(name).map(about_disk),
-            Page::Network(name) => self.network(name).map(about_network),
+            Page::Network(name) => self.network(name).map(|network| {
+                let news = self.state.connections.as_ref();
+                about_network(network, news.map_or(&[][..], |news| &news.addresses))
+            }),
             Page::Gpu(id) => {
                 let gpu = snapshot.gpus.iter().find(|gpu| gpu.id == *id);
                 gpu.map(|gpu| about_gpu(gpu, ui))
@@ -291,6 +300,8 @@ impl View<'_> {
                 self.top(ui, (title, Sorting::Disk, DISK), None, actions);
                 let read = || line(Series::DiskRead(name.clone()), DISK, "Read");
                 let write = || line(Series::DiskWrite(name.clone()), SECOND, "Write");
+                let answer = line(Series::DiskAnswer(name.clone()), DISK, "Answer time");
+                let accesses = line(Series::DiskAccesses(name.clone()), DISK, "Accesses");
                 let sensors = belongs.iter().copied();
                 let temperatures = sensor_lines(sensors, SensorKind::Temperature);
                 let charts = [
@@ -298,6 +309,18 @@ impl View<'_> {
                     degrees("Temperature", temperatures),
                     speeds("Read", vec![read()]),
                     speeds("Write", vec![write()]),
+                    chart(
+                        "Answer time",
+                        vec![answer],
+                        Scale::Highest(1.0),
+                        milliseconds,
+                    ),
+                    chart(
+                        "Accesses per second",
+                        vec![accesses],
+                        Scale::Highest(10.0),
+                        |count| format::count(count.round() as u64),
+                    ),
                 ];
                 self.grid(ui, heights, &charts);
             }
@@ -310,6 +333,7 @@ impl View<'_> {
                     speeds("Send", vec![send()]),
                 ];
                 self.grid(ui, heights, &charts);
+                self.connected(ui);
             }
             Page::Gpu(id) => {
                 if let Some(gpu) = snapshot.gpus.iter().find(|gpu| gpu.id == *id) {
@@ -591,9 +615,19 @@ impl View<'_> {
         details.push(("Logical processors", cpu.cores.len().to_string()));
         let most = facts.most_mhz.map(|mhz| clock(Some(f64::from(mhz))));
         details.extend(most.map(|most| ("Highest speed", most)));
-        details.extend(facts.cache.map(|bytes| ("Cache", format::bytes(bytes))));
+        let names = ["L1 cache", "L2 cache", "L3 cache", "L4 cache"];
+        for (name, bytes) in names.into_iter().zip(facts.caches) {
+            details.extend(bytes.map(|bytes| (name, format::bytes(bytes))));
+        }
+        let processes = self.snapshot.processes.len();
+        if processes > 0 {
+            details.push(("Processes", format::count(processes as u64)));
+        }
+        let threads = cpu.threads.map(|count| format::count(count.into()));
+        details.extend(threads.map(|count| ("Threads", count)));
         let running = self.snapshot.running.map(format::long);
         details.extend(running.map(|time| ("Running for", time)));
+        hints.push("System is the part of the utilization that Linux itself needs.");
         if cpu.waiting.is_some() {
             hints.push("Waiting is how much of the time programs had to wait for a free core.");
         }
@@ -602,6 +636,7 @@ impl View<'_> {
             product: cpu.name.clone(),
             values: vec![
                 value("Utilization", format::optional(cpu.load, 0, "%")).line(ACCENT),
+                value("System", format::optional(cpu.system, 0, "%")).line(SECOND),
                 value("Speed", clock(cpu_clock(cpu))),
                 value("Temperature", degrees.unwrap_or(format::MISSING.into())).heat(heat, ui),
                 value("Waiting", format::optional(cpu.waiting, 1, "%")),
@@ -612,7 +647,10 @@ impl View<'_> {
     }
 
     fn cpu(&self, cpu: &Cpu, heights: &Heights, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let load = vec![line(Series::CpuLoad, ACCENT, "Utilization")];
+        let load = vec![
+            line(Series::CpuLoad, ACCENT, "Utilization"),
+            line(Series::CpuSystem, SECOND, "System"),
+        ];
         self.big(ui, heights, &percent("Utilization", load));
         let title = ("Programs that work the most", Sorting::Load, ACCENT);
         self.top(ui, title, Some(100.0), actions);
@@ -827,6 +865,47 @@ impl View<'_> {
         ui.add_space(8.0);
     }
 
+    /// The user's own programs that are connected to other computers.
+    fn connected(&self, ui: &mut Ui) {
+        const MOST: usize = 10;
+        let Some(news) = &self.state.connections else {
+            return;
+        };
+        let list = &self.state.processes;
+        let programs = programs(&self.snapshot.processes, &list.apps, "", Sorting::Name);
+        let remote = |program: &Program| {
+            let processes = program.processes.iter();
+            let connections = processes.filter_map(|process| news.connections.get(&process.id));
+            let remote = connections
+                .flatten()
+                .filter_map(|connection| connection.remote);
+            let remote = remote
+                .map(|address| address.ip())
+                .filter(|ip| !ip.is_loopback());
+            remote.collect::<Vec<_>>()
+        };
+        let mut lines: Vec<_> = programs.iter().map(|p| (p.name, remote(p))).collect();
+        lines.retain(|(_, remote)| !remote.is_empty());
+        lines.sort_by_key(|(_, remote)| std::cmp::Reverse(remote.len()));
+        ends(
+            ui,
+            "Your programs that are connected to other computers",
+            "Connections",
+        );
+        if lines.is_empty() {
+            ui.weak("None right now.");
+        }
+        let most = lines.first().map_or(1, |(_, remote)| remote.len());
+        for (name, remote) in lines.iter().take(MOST) {
+            let part = remote.len() as f32 / most as f32;
+            bar(ui, 20.0, name, &remote.len().to_string(), (part, NETWORK));
+        }
+        if lines.len() > MOST {
+            ui.weak(format!("… and {} more", lines.len() - MOST));
+        }
+        ui.add_space(8.0);
+    }
+
     /// How full the drives on a disk are.
     fn drives_of(&self, disk: &Disk, ui: &mut Ui) {
         let on_disk = |info: &&DriveInfo| {
@@ -940,6 +1019,19 @@ impl View<'_> {
 
     fn about_battery(&self, battery: &Battery) -> About {
         let power = format::optional(battery.power, 1, "W");
+        let left = battery.left.map(|left| match is_discharging(battery) {
+            true => value("Empty in about", format::long(left)),
+            false => value("Full in about", format::long(left)),
+        });
+        let mut details = Vec::new();
+        details.extend(
+            battery
+                .cycles
+                .map(|count| ("Charge cycles", count.to_string())),
+        );
+        let energy = |energy| format::optional(Some(energy), 1, "Wh");
+        details.extend(battery.full.map(|full| ("Holds now", energy(full))));
+        details.extend(battery.new.map(|new| ("Held when new", energy(new))));
         About {
             title: "Battery".into(),
             product: Some(battery.name.clone()),
@@ -948,8 +1040,12 @@ impl View<'_> {
                 value("Status", battery_status(battery).into()),
                 value(self.power_name(battery), power),
                 value("Health", format::optional(battery.health, 0, "%")),
-            ],
-            ..About::default()
+            ]
+            .into_iter()
+            .chain(left)
+            .collect(),
+            details,
+            hints: vec!["Health is how much it still holds compared to when it was new."],
         }
     }
 }
@@ -974,16 +1070,31 @@ fn about_disk(disk: &Disk) -> About {
         product: disk.model.clone(),
         values: vec![
             value("Active time", format::optional(disk.busy, 0, "%")),
+            value(
+                "Answer time",
+                disk.answer.map_or(format::MISSING.into(), milliseconds),
+            ),
             value("Read speed", speed(disk.read)).line(DISK),
             value("Write speed", speed(disk.written)).line(SECOND),
+            value(
+                "Accesses/s",
+                disk.accesses.map_or(format::MISSING.into(), |count| {
+                    format::count(count.round() as u64)
+                }),
+            ),
         ],
         details,
         ..About::default()
     }
 }
 
-fn about_network(network: &Network) -> About {
+/// `addresses` are those of all devices.
+fn about_network(network: &Network, addresses: &[(String, IpAddr)]) -> About {
     let mut details = Vec::new();
+    let own = addresses.iter().filter(|(name, _)| *name == network.name);
+    // The new long ones change all the time and nobody types them.
+    let four = own.filter(|(_, address)| address.is_ipv4());
+    details.extend(four.map(|(_, address)| ("IP address", address.to_string())));
     let link = network.link.map(|speed| match speed {
         1000.. => format!("{} Gbit/s", f64::from(speed) / 1000.0),
         _ => format!("{speed} Mbit/s"),
@@ -994,6 +1105,14 @@ fn about_network(network: &Network) -> About {
     if let Some(signal) = signal {
         details.push(("Signal", signal));
         hints.push("The closer the signal is to 0, the better. Below -75 it gets slow.");
+    }
+    if let Some((lost, all)) = network.lost.filter(|(_, all)| *all > 0) {
+        let part = 100.0 * lost as f64 / (lost + all) as f64;
+        let part = match lost > 0 && part < 0.01 {
+            true => "under 0.01%".to_owned(),
+            false => format::optional(Some(part), 2, "%"),
+        };
+        details.push(("Lost packets", part));
     }
     details.push(("Received since start", size(network.total_received)));
     details.push(("Sent since start", size(network.total_sent)));

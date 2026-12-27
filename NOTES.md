@@ -27,6 +27,9 @@
   everybody, expert functions behind a switch; services may also be started and stopped (with the password that Linux
   asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
+- 2026-12-27: More values. The addresses come from the C library through the crate `nix`, because `/proc/net` is
+  empty for IPv4 addresses per device. Which programs are connected is read every 4 seconds, only while a network
+  page is open. Only IPv4 addresses are shown: a device has several long ones of IPv6 that change.
 - 2026-12-27: Start and services. Switching off writes `Hidden=true`, which all desktops and systemd know. A program
   of the system is covered by a small file in `~/.config/autostart`; SysMon only takes away a file that is exactly the
   one it wrote. Services are read with one `systemctl show`, every 10 seconds while they are on the screen.

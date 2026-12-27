@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use sysmon_scan::{DuplicateSearch, ScanHandle};
-use sysmon_sensors::{Details, Snapshot};
+use sysmon_sensors::{Details, Snapshot, addresses, connections};
 use trace_client::zone;
 
 use crate::apps::{self, Apps};
@@ -18,7 +18,7 @@ use crate::drives::DriveInfo;
 use crate::picker;
 use crate::services::Service;
 use crate::settings::{Settings, Store};
-use crate::state::{Action, Effect, Generation, Recording, State};
+use crate::state::{Action, Connections, Effect, Generation, Recording, State};
 use crate::table::{self, Saved, Table};
 use crate::trace::Tracer;
 use crate::ui::{self, Cache};
@@ -269,6 +269,12 @@ impl App {
             Effect::ReadDetails(choice, ids) => self.start_job(move || {
                 let details = Box::new(Details::read(&ids));
                 Some(Action::DetailsRead(choice, details))
+            }),
+            Effect::ReadConnections(ids) => self.start_job(move || {
+                Some(Action::ConnectionsRead(Connections {
+                    addresses: addresses(),
+                    connections: connections(&ids),
+                }))
             }),
             Effect::ReadLogin => {
                 let folders = self.login.clone();

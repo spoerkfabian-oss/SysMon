@@ -65,6 +65,7 @@ The first page shows all parts at a glance. Click a part at the left to see more
 The processor does the calculations of all programs.
 
 - **Utilization** says how busy it is. A high value for a short time is normal. If it stays high while you do nothing, look at the list of programs below the graph.
+- **System** is the part of the utilization that Linux itself needs, for example for disks and network. The rest are programs.
 - **Speed** changes all the time. The processor slows down to save power when there is little to do.
 - **Cores** can work side by side. **Logical processors** can be more, because many cores do two things at once.
 - **Waiting** says how much of the time programs had to wait for a free core. If it is often high, the processor is too slow for what you do.
@@ -88,6 +89,8 @@ A place on the disk for things that no longer fit into the memory. It is much sl
 # disk: Disks
 - **Active time** says how much of the time the disk was busy. Near 100% everything that reads or writes has to wait.
 - **Read** and **Write** say how much data is moving right now.
+- **Answer time** says how long the disk needs for one job. An SSD often needs less than 1 ms, a hard disk about 10 ms. Much more means that it cannot keep up.
+- **Accesses/s** says how many of these jobs it does per second.
 - **Drives on this disk** shows how full it is. Leave some room: a full drive makes the system slow and stops updates.
 
 The list of programs shows only your own, and what they do on all disks together. Linux tells no more to a normal user.
@@ -95,6 +98,9 @@ The list of programs shows only your own, and what they do on all disks together
 # network: Network
 - **Receive** is what comes to your computer, for example a download. **Send** is what leaves it.
 - **Speed of the cable** is the most that the connection to your router can do. Your internet is often slower.
+- **IP address** is the number of your computer in your home network.
+- **Lost packets** were broken or thrown away since the start. A little is normal. More than 1% points to a bad cable, a weak signal or too much traffic.
+- **Your programs that are connected to other computers** counts the open connections of each program. Many are normal for a browser.
 - **Signal** is the strength of the Wi-Fi. It is always below 0: -50 dBm is very good, -75 dBm and less is weak.
 
 The values are in bytes. Internet providers count in bits: 100 Mbit/s are about 12 MB/s.
@@ -128,6 +134,9 @@ Each part has its own limit, set by its maker. SysMon uses these limits: yellow 
 # battery: Battery
 - **Charge** is how full it is right now.
 - The power says how fast it empties or fills. Fewer watts mean that it lasts longer.
+- **Empty in about** counts with the power of this moment, so it jumps when you start or close something.
+- **Health** says how much it still holds compared to when it was new. It gets less with the years.
+- **Charge cycles** says how often it was filled as a whole. Many batteries hold about 80% after 500 to 1000.
 
 A bright screen, games and videos need the most power.
 

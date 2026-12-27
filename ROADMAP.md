@@ -110,10 +110,10 @@ there, the ones marked "expert" only after switching them on in the settings.
 - [x] Which users are logged in and what their programs use (only to look at)
 
 ## Phase 13 – More values
-- [ ] Disk: answer time, accesses per second
-- [ ] Network: own addresses, lost packets, which programs are connected
-- [ ] Battery: time left, charge cycles, health
-- [ ] Processor: share of system and programs, all caches, number of processes and threads
+- [x] Disk: answer time, accesses per second
+- [x] Network: own addresses, lost packets, which programs are connected
+- [x] Battery: time left, charge cycles, health
+- [x] Processor: share of system and programs, all caches, number of processes and threads
 - [ ] What each app used in the last 30 days, only on this computer, can be switched off and deleted
 
 ## Phase 14 – Finer settings

@@ -40,6 +40,10 @@ pub struct Cpu {
     pub name: Option<String>,
     /// Load of all cores together in percent.
     pub load: Option<f32>,
+    /// The part of `load` that the system itself makes, in percent of the whole processor.
+    pub system: Option<f32>,
+    /// Threads of all programs and of the system.
+    pub threads: Option<u32>,
     /// Every logical core that is switched on.
     pub cores: Vec<Core>,
     /// What never changes.
@@ -55,8 +59,8 @@ pub struct CpuFacts {
     pub cores: Option<u32>,
     /// The highest clock of the fastest core in MHz.
     pub most_mhz: Option<f32>,
-    /// The last and biggest cache in bytes, all of its parts together.
-    pub cache: Option<u64>,
+    /// The caches of the levels 1 to 4 in bytes, all parts of a level together.
+    pub caches: [Option<u64>; 4],
 }
 
 /// One logical processor core.
@@ -163,6 +167,10 @@ pub struct Disk {
     pub written: Option<f64>,
     /// How much of the time the disk was busy, in percent.
     pub busy: Option<f32>,
+    /// How often it is read or written per second.
+    pub accesses: Option<f64>,
+    /// How many milliseconds one of these takes on average. `None` if there were none.
+    pub answer: Option<f64>,
     /// Bytes read since the start of the computer.
     pub total_read: Option<u64>,
     /// Bytes written since the start of the computer.
@@ -188,6 +196,8 @@ pub struct Network {
     pub total_received: Option<u64>,
     /// Bytes sent since the start of the computer.
     pub total_sent: Option<u64>,
+    /// Packets that were broken or thrown away since then, and all packets.
+    pub lost: Option<(u64, u64)>,
 }
 
 /// Names a sensor. Stays the same when the system numbers its devices differently.
@@ -328,7 +338,7 @@ pub struct Gpu {
 }
 
 /// A battery.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Battery {
     /// The name in the system, for example `BAT0`.
     pub name: String,
@@ -340,4 +350,12 @@ pub struct Battery {
     pub power: Option<f64>,
     /// How much a full battery holds compared to a new one, in percent.
     pub health: Option<f32>,
+    /// Until it is empty, or full if it is charging. Changes with the power.
+    pub left: Option<Duration>,
+    /// How often it was charged as a whole.
+    pub cycles: Option<u32>,
+    /// Watt-hours that it holds when it is full.
+    pub full: Option<f64>,
+    /// The same when it was new.
+    pub new: Option<f64>,
 }

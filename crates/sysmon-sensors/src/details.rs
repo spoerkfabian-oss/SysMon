@@ -53,7 +53,7 @@ impl Details {
 
     fn read_from(proc: &Path, ids: &[ProcessId]) -> Self {
         let mut details = Self::default();
-        let mut sockets: HashMap<String, HashMap<u64, Connection>> = HashMap::new();
+        let mut sockets = Sockets::default();
         let mut ids: Vec<_> = ids
             .iter()
             .filter(|id| ProcessId::find(proc, id.pid) == Some(**id))
@@ -97,31 +97,95 @@ impl Details {
                 .filter_map(|file| fs::read_link(file.path()).ok())
             {
                 let name = link.to_string_lossy();
-                if let Some(inode) = name.strip_prefix("socket:[") {
-                    inodes.extend(inode.trim_end_matches(']').parse::<u64>());
+                if let Some(inode) = socket(&name) {
+                    inodes.insert(inode);
                 } else if is_file(&name) {
                     details.files.insert(link);
                 }
             }
-            if inodes.is_empty() {
-                continue;
-            }
-            // Containers have networks of their own.
-            let network = fs::read_link(folder.join("ns/net")).unwrap_or_default();
-            let network = network.to_string_lossy().into_owned();
-            let sockets = sockets.entry(network).or_insert_with(|| {
-                let all = ["tcp", "tcp6", "udp", "udp6"].into_iter();
-                let read = |name: &str| {
-                    let text = text(&format!("net/{name}")).unwrap_or_default();
-                    parse::sockets(&text, name.starts_with("udp"))
-                };
-                all.flat_map(read).collect()
-            });
-            let own = inodes.iter().filter_map(|inode| sockets.get(inode));
-            details.connections.extend(own);
+            details.connections.extend(sockets.of(&folder, &inodes));
         }
         details
     }
+}
+
+/// All connections of the computer, by the network that they belong to.
+#[derive(Default)]
+struct Sockets(HashMap<PathBuf, HashMap<u64, Connection>>);
+
+impl Sockets {
+    /// Those with these numbers. `folder` is that of the process in `/proc`.
+    fn of(&mut self, folder: &Path, inodes: &HashSet<u64>) -> Vec<Connection> {
+        if inodes.is_empty() {
+            return Vec::new();
+        }
+        // Containers have networks of their own.
+        let network = fs::read_link(folder.join("ns/net")).unwrap_or_default();
+        let all = self.0.entry(network).or_insert_with(|| {
+            let read = |name: &str| {
+                let text = fs::read_to_string(folder.join("net").join(name));
+                parse::sockets(&text.unwrap_or_default(), name.starts_with("udp"))
+            };
+            ["tcp", "tcp6", "udp", "udp6"]
+                .into_iter()
+                .flat_map(read)
+                .collect()
+        });
+        inodes
+            .iter()
+            .filter_map(|inode| all.get(inode).copied())
+            .collect()
+    }
+}
+
+/// The number of a socket, from what an open file leads to.
+fn socket(name: &str) -> Option<u64> {
+    name.strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+/// The connections of each of these processes, without those that have none.
+pub fn connections(ids: &[ProcessId]) -> HashMap<ProcessId, BTreeSet<Connection>> {
+    let mut sockets = Sockets::default();
+    let mut all = HashMap::new();
+    for id in ids {
+        if ProcessId::current(id.pid) != Some(*id) {
+            continue;
+        }
+        let folder = Path::new("/proc").join(id.pid.to_string());
+        let files = fs::read_dir(folder.join("fd"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        let links = files.filter_map(|file| fs::read_link(file.path()).ok());
+        let inodes = links
+            .filter_map(|link| socket(&link.to_string_lossy()))
+            .collect();
+        let own: BTreeSet<_> = sockets.of(&folder, &inodes).into_iter().collect();
+        if !own.is_empty() {
+            all.insert(*id, own);
+        }
+    }
+    all
+}
+
+/// The addresses of the network devices, by the names of these. Without those that only count
+/// inside the same cable, which every device has.
+pub fn addresses() -> Vec<(String, IpAddr)> {
+    let all = nix::ifaddrs::getifaddrs().into_iter().flatten();
+    let address = |device: nix::ifaddrs::InterfaceAddress| {
+        let address = device.address?;
+        let four = address
+            .as_sockaddr_in()
+            .map(|address| IpAddr::V4(address.ip()));
+        let six = || Some(IpAddr::V6(address.as_sockaddr_in6()?.ip()));
+        let address = four.or_else(six)?;
+        let local = matches!(address, IpAddr::V6(six) if six.is_unicast_link_local());
+        (!local).then_some((device.interface_name, address))
+    };
+    all.filter_map(address).collect()
 }
 
 /// Whether this is a file on a drive and not a device or something in the memory only.
@@ -185,6 +249,11 @@ mod tests {
             udp: false,
         };
         assert!(details.connections.contains(&connection));
+        let all = connections(&[id]);
+        assert!(all[&id].contains(&connection));
+        // Every computer can talk to itself.
+        let here = ("lo".to_owned(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(addresses().contains(&here));
         assert!(!details.cores.is_empty() && !details.hidden);
         assert!(details.threads >= Some(1) && details.running.is_some());
         assert!(threads(id).contains(&id.pid));
@@ -209,7 +278,7 @@ mod tests {
 
     #[test]
     #[cfg(target_endian = "little")]
-    fn addresses() {
+    fn addresses_are_text_of_numbers() {
         let of = |text| address(text).map(|address| address.to_string());
         assert_eq!(of("0100007F:0035").as_deref(), Some("127.0.0.1:53"));
         let six = "00000000000000000000000001000000:01BB";

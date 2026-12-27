@@ -3,6 +3,8 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Hardware: disks show how fast they answer, the network page shows your address and which programs are connected.
+- Hardware: batteries show the time left and the charge cycles, the processor page all caches and the share of the system.
 - Processes: "At login" shows which programs start by themselves, each with a switch.
 - Processes: "Services" shows what works in the background, and can start, restart and stop it.
 - Processes: "Users" shows who is logged in and what their programs use.

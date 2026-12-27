@@ -19,6 +19,8 @@ pub(crate) const GAP: Duration = Duration::from_secs(3);
 pub(crate) enum Series {
     /// Percent.
     CpuLoad,
+    /// Percent, only what the system itself does.
+    CpuSystem,
     /// Average of all cores in MHz.
     CpuClock,
     /// Degrees Celsius.
@@ -43,6 +45,10 @@ pub(crate) enum Series {
     /// Bytes per second.
     SwappedIn,
     SwappedOut,
+    /// Per second.
+    DiskAccesses(String),
+    /// Milliseconds.
+    DiskAnswer(String),
     /// Percent of the time.
     DiskBusy(String),
     /// Bytes per second, as the next three.
@@ -91,6 +97,7 @@ fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
     let temperature = cpu_temperature(&snapshot.sensors).map(|sensor| sensor.value);
     let mut values = vec![
         (Series::CpuLoad, cpu.load.map(f64::from)),
+        (Series::CpuSystem, cpu.system.map(f64::from)),
         (Series::CpuClock, cpu_clock(cpu)),
         (Series::CpuTemperature, temperature),
     ];
@@ -136,6 +143,8 @@ fn values(snapshot: &Snapshot) -> Vec<(Series, Option<f64>)> {
     for disk in &snapshot.disks {
         let name = || disk.name.clone();
         values.push((Series::DiskBusy(name()), disk.busy.map(f64::from)));
+        values.push((Series::DiskAccesses(name()), disk.accesses));
+        values.push((Series::DiskAnswer(name()), disk.answer));
         values.push((Series::DiskRead(name()), disk.read));
         values.push((Series::DiskWrite(name()), disk.written));
     }

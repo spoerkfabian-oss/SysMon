@@ -13,7 +13,7 @@ mod process;
 mod reader;
 mod snapshot;
 
-pub use details::{Connection, Details, threads};
+pub use details::{Connection, Details, addresses, connections, threads};
 pub use nvidia::NvidiaWatcher;
 pub use process::{GpuShare, Process, ProcessId};
 pub use reader::{Reader, Roots};

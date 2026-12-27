@@ -20,7 +20,9 @@ use crate::headless::Headless;
 use crate::processes::{Choice, Ended};
 use crate::services::{Condition, Order, Service};
 use crate::settings::{Corner, Settings};
-use crate::state::{Action, Asked, Effect, Listing, Page, Recording, Search, Tab, Update};
+use crate::state::{
+    Action, Asked, Connections, Effect, Listing, Page, Recording, Search, Tab, Update,
+};
 use crate::system::Section;
 use crate::table::Saved;
 use crate::update::{Origin, Package, Release, UpdateError};
@@ -505,6 +507,8 @@ fn busy_computer(second: u32) -> Snapshot {
         cpu: Cpu {
             name: Some("Test CPU".into()),
             load: Some(percent),
+            system: Some(percent / 4.0),
+            threads: Some(1480),
             cores: (0..12)
                 .map(|number| Core {
                     number,
@@ -515,7 +519,7 @@ fn busy_computer(second: u32) -> Snapshot {
             facts: CpuFacts {
                 cores: Some(6),
                 most_mhz: Some(4800.0),
-                cache: Some(16 << 20),
+                caches: [Some(384 << 10), Some(3 << 20), Some(16 << 20), None],
             },
             waiting: Some(2.5),
         },
@@ -559,6 +563,8 @@ fn busy_computer(second: u32) -> Snapshot {
             read: Some(wave * 3e8),
             written: Some((1.0 - wave) * 1e8),
             busy: Some(percent),
+            accesses: Some(1200.0 * wave),
+            answer: Some(0.2 + wave),
             total_read: Some(121 << 30),
             total_written: Some(443 << 30),
         }],
@@ -572,6 +578,7 @@ fn busy_computer(second: u32) -> Snapshot {
             sent: Some(2e5),
             total_received: Some(173 << 30),
             total_sent: Some(4 << 30),
+            lost: Some((12, 90_000)),
         }],
         gpus: vec![Gpu {
             id: GpuId::parse("0000:03:00.0").unwrap(),
@@ -594,6 +601,10 @@ fn busy_computer(second: u32) -> Snapshot {
             status: Some("Discharging".into()),
             power: Some(18.0),
             health: Some(91.0),
+            left: Some(Duration::from_secs(9000)),
+            cycles: Some(213),
+            full: Some(45.5),
+            new: Some(50.0),
         }],
         ..Snapshot::default()
     }
@@ -2185,4 +2196,118 @@ fn system_picture() {
     program.app.act(Action::AskOrder(id, Order::Stop));
     program.wait();
     crate::cli::save(&program.screenshot(), &folder.join("s-ask.png")).unwrap();
+}
+
+/// A network page with a browser that is connected to two others.
+fn network_page() -> Headless {
+    let mut program = list_with_apps();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program
+        .app
+        .act(Action::SelectPage(Page::Network("enp5s0".into())));
+    let connection = |remote: &str| Connection {
+        local: "10.0.0.2:4000".parse().unwrap(),
+        remote: Some(remote.parse().unwrap()),
+        udp: false,
+    };
+    let remotes = ["93.184.216.34:443", "1.1.1.1:443", "127.0.0.1:631"].map(connection);
+    let own = program.app.state.snapshot.as_ref().unwrap().processes[0].id;
+    let address = |name: &str, ip: &str| (name.to_owned(), ip.parse().unwrap());
+    program.app.act(Action::ConnectionsRead(Connections {
+        addresses: vec![
+            address("enp5s0", "192.168.178.23"),
+            address("lo", "127.0.0.1"),
+        ],
+        connections: [(own, remotes.into())].into(),
+    }));
+    program.wait();
+    program
+}
+
+#[test]
+fn the_network_page_shows_who_is_connected() {
+    let mut program = network_page();
+    assert!(shows(&program, "192.168.178.23") && !shows(&program, "127.0.0.1"));
+    assert!(
+        shows(&program, "Web Browser  2"),
+        "not those inside the computer"
+    );
+    assert!(shows(&program, "Lost packets") && shows(&program, "0.01%"));
+    // They are read again after some seconds, but only while the page is open.
+    let state = &mut program.app.state;
+    let mut sample = |second, page: Page| {
+        state.page = page;
+        let mut sample = busy_computer(second);
+        sample.processes = state.snapshot.take().unwrap().processes;
+        state.apply(Action::Sample(Box::new(sample)))
+    };
+    let page = Page::Network("enp5s0".into());
+    let first = sample(10, page.clone());
+    let Some(Effect::ReadConnections(ids)) = first else {
+        panic!("{first:?}");
+    };
+    assert_eq!(ids.len(), 3, "only the user's own");
+    assert_eq!(sample(20, page.clone()), None, "the first one still runs");
+    let nothing = Connections {
+        addresses: Vec::new(),
+        connections: Default::default(),
+    };
+    program.app.act(Action::ConnectionsRead(nothing));
+    let state = &mut program.app.state;
+    let mut next = |second, page: Page| {
+        state.page = page;
+        let mut sample = busy_computer(second);
+        sample.processes = state.snapshot.take().unwrap().processes;
+        state.apply(Action::Sample(Box::new(sample))).is_some()
+    };
+    assert!(!next(12, page.clone()) && !next(21, Page::Memory) && next(22, page));
+}
+
+#[test]
+fn new_values_of_processor_disk_and_battery() {
+    let mut program = list_with_apps();
+    program.size = vec2(1280.0, 1100.0);
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    for (page, parts) in [
+        (Page::Cpu, &["L1 cache", "384.0 KB", "3.0 MB", "1,480"][..]),
+        (
+            Page::Disk("nvme0n1".into()),
+            &["Answer time", "Accesses/s", " ms"],
+        ),
+        (
+            Page::Battery("BAT0".into()),
+            &["Empty in about", "2 h 30 min", "213", "45.5 Wh"],
+        ),
+    ] {
+        program.app.act(Action::SelectPage(page));
+        program.app.finish_jobs();
+        program.wait();
+        for part in parts {
+            assert!(shows(&program, part), "{part}");
+        }
+    }
+}
+
+/// Pictures of the pages with new values, for looking at them.
+#[test]
+#[ignore]
+fn value_pictures() {
+    let folder = std::path::PathBuf::from(std::env::var_os("GRAPHS").unwrap());
+    let mut program = network_page();
+    for second in 4..64 {
+        let mut sample = busy_computer(second);
+        sample.processes = program.app.state.snapshot.take().unwrap().processes;
+        program.app.state.apply(Action::Sample(Box::new(sample)));
+    }
+    program.size = vec2(1280.0, 900.0);
+    for (page, file) in [
+        (Page::Network("enp5s0".into()), "v-net.png"),
+        (Page::Cpu, "v-cpu.png"),
+        (Page::Disk("nvme0n1".into()), "v-disk.png"),
+        (Page::Battery("BAT0".into()), "v-battery.png"),
+    ] {
+        program.app.state.page = page;
+        program.wait();
+        crate::cli::save(&program.screenshot(), &folder.join(file)).unwrap();
+    }
 }

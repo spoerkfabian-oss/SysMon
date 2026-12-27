@@ -1,15 +1,17 @@
 //! Everything the window shows, and the only place that changes it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use sysmon_scan::{
     Compared, DuplicateFile, Filter, Found, Kind, NodeId, Progress, ScanError, ScanResult,
     Selection, Shown, Tree, candidates,
 };
 use sysmon_sensors::{
-    Details, Gpu, GpuId, Process, ProcessId, Sensor, SensorId, SensorKind, Snapshot,
+    Connection, Details, Gpu, GpuId, Process, ProcessId, Sensor, SensorId, SensorKind, Snapshot,
 };
 
 use crate::apps::Apps;
@@ -121,6 +123,7 @@ pub(crate) enum Action {
     Control(Control),
     Controlled(Result<(), String>),
     DetailsRead(Choice, Box<Details>),
+    ConnectionsRead(Connections),
     /// Chooses what the tab with the processes shows.
     ShowSection(Section),
     LoginRead(Vec<Entry>),
@@ -193,6 +196,14 @@ pub(crate) enum Action {
     /// The program was started again after an attempt to install, which ended with this code.
     UpdateEnded(i32),
     CloseUpdateMessage,
+}
+
+/// Addresses and connections of this computer.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Connections {
+    /// By the names of the network devices.
+    pub(crate) addresses: Vec<(String, IpAddr)>,
+    pub(crate) connections: HashMap<ProcessId, BTreeSet<Connection>>,
 }
 
 /// The list of running programs.
@@ -316,6 +327,8 @@ pub(crate) enum Effect {
     EndProcesses(Vec<ProcessId>, bool),
     ControlProcesses(Vec<ProcessId>, Control),
     ReadDetails(Choice, Vec<ProcessId>),
+    /// The connections of these processes.
+    ReadConnections(Vec<ProcessId>),
     ReadLogin,
     SwitchLogin(String, bool),
     ReadServices,
@@ -486,6 +499,10 @@ pub(crate) struct State {
     pub(crate) trash: Option<Trash>,
     pub(crate) processes: ProcessList,
     pub(crate) system: System,
+    /// Only read while a network page is open.
+    pub(crate) connections: Option<Connections>,
+    /// When the last reading of them was started, and whether it is still running.
+    connections_asked: (Option<Duration>, bool),
     pub(crate) handbook: HandbookState,
     pub(crate) settings: Settings,
     /// The settings window, if it is open.
@@ -524,6 +541,8 @@ impl State {
             trash: None,
             processes: ProcessList::default(),
             system: System::default(),
+            connections: None,
+            connections_asked: (None, false),
             handbook: HandbookState {
                 chapter: "start",
                 search: String::new(),
@@ -824,6 +843,10 @@ impl State {
             }
             Action::ProcessesEnded(ended) => self.processes_ended(ended),
             Action::CloseProcessMessage => self.processes.message = None,
+            Action::ConnectionsRead(connections) => {
+                self.connections = Some(connections);
+                self.connections_asked.1 = false;
+            }
             Action::ShowSection(section) => {
                 let effect = self.system.show(section);
                 // The apps may never have been looked for.
@@ -1042,6 +1065,9 @@ impl State {
                 if self.tab == Tab::Processes && self.system.section != Section::Programs {
                     return self.system.tick(time);
                 }
+                if self.tab == Tab::Hardware && matches!(self.page, Page::Network(_)) {
+                    return self.read_connections(time);
+                }
                 return self.read_details();
             }
         }
@@ -1052,7 +1078,7 @@ impl State {
     pub(crate) fn shows_processes(&self) -> bool {
         let page = matches!(
             self.page,
-            Page::Cpu | Page::Memory | Page::Disk(_) | Page::Gpu(_)
+            Page::Cpu | Page::Memory | Page::Disk(_) | Page::Network(_) | Page::Gpu(_)
         );
         self.tab == Tab::Processes || self.tab == Tab::Hardware && page
     }
@@ -1072,6 +1098,23 @@ impl State {
             let (time, uses) = (snapshot.time, Uses::of(chosen));
             self.processes.history.add_program(time, &uses);
         }
+    }
+
+    /// Reads the connections every few seconds.
+    fn read_connections(&mut self, now: Duration) -> Option<Effect> {
+        const REFRESH: Duration = Duration::from_secs(4);
+        let (last, running) = self.connections_asked;
+        let recent = last.is_some_and(|last| now.saturating_sub(last) < REFRESH);
+        let processes = &self.snapshot.as_ref()?.processes;
+        if running || recent || processes.is_empty() {
+            return None;
+        }
+        self.connections_asked = (Some(now), true);
+        // Linux tells it only about these.
+        let own = processes.iter().filter(|process| process.own);
+        Some(Effect::ReadConnections(
+            own.map(|process| process.id).collect(),
+        ))
     }
 
     fn shows_programs(&self) -> bool {
