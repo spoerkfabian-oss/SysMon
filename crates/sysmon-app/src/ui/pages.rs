@@ -1,7 +1,7 @@
 //! The pages of the hardware tab: graphs over the whole height, the numbers to their right.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 
 use egui::ecolor::Hsva;
@@ -876,17 +876,17 @@ impl View<'_> {
         let remote = |program: &Program| {
             let processes = program.processes.iter();
             let connections = processes.filter_map(|process| news.connections.get(&process.id));
+            // Several processes can hold the same one.
+            let connections: BTreeSet<_> = connections.flatten().collect();
             let remote = connections
-                .flatten()
+                .iter()
                 .filter_map(|connection| connection.remote);
-            let remote = remote
-                .map(|address| address.ip())
-                .filter(|ip| !ip.is_loopback());
-            remote.collect::<Vec<_>>()
+            let remote = remote.filter(|address| !address.ip().is_loopback());
+            remote.count()
         };
         let mut lines: Vec<_> = programs.iter().map(|p| (p.name, remote(p))).collect();
-        lines.retain(|(_, remote)| !remote.is_empty());
-        lines.sort_by_key(|(_, remote)| std::cmp::Reverse(remote.len()));
+        lines.retain(|(_, remote)| *remote > 0);
+        lines.sort_by_key(|(_, remote)| std::cmp::Reverse(*remote));
         ends(
             ui,
             "Your programs that are connected to other computers",
@@ -895,10 +895,10 @@ impl View<'_> {
         if lines.is_empty() {
             ui.weak("None right now.");
         }
-        let most = lines.first().map_or(1, |(_, remote)| remote.len());
+        let most = lines.first().map_or(1, |(_, remote)| *remote);
         for (name, remote) in lines.iter().take(MOST) {
-            let part = remote.len() as f32 / most as f32;
-            bar(ui, 20.0, name, &remote.len().to_string(), (part, NETWORK));
+            let part = *remote as f32 / most as f32;
+            bar(ui, 20.0, name, &remote.to_string(), (part, NETWORK));
         }
         if lines.len() > MOST {
             ui.weak(format!("… and {} more", lines.len() - MOST));

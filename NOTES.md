@@ -28,7 +28,7 @@
   asks for); no check for viruses, nothing is sent; other users only to look at. **Finished and tested parts of
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
 - 2026-12-27: What programs used in the last days. The background process keeps only names and sums, one small file
-  per day, written every 5 minutes. It does not know the apps, because their icons need memory; the window adds
+  per day, written every minute. It does not know the apps, because their icons need memory; the window adds
   them. A program that ends between two looks (10 seconds) is not counted for that time.
 - 2026-12-27: More values. The addresses come from the C library through the crate `nix`, because `/proc/net` is
   empty for IPv4 addresses per device. Which programs are connected is read every 4 seconds, only while a network

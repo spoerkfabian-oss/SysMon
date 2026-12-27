@@ -149,14 +149,24 @@ impl Processes {
             }
             let read = |file: &str| fs::read(folder.join(file)).ok();
             let text = |file: &str| Some(String::from_utf8_lossy(&read(file)?).into_owned());
+            // All that a new one has used was used since the last sample.
+            let last = self.before.as_ref().map(|(time, _)| time.as_secs_f64());
+            let start = started as f64 / rustix::param::clock_ticks_per_second() as f64;
+            let nothing = Counters {
+                ticks: 0,
+                disk: Some(0),
+                parent: stat.parent,
+            };
+            let is_new = last.is_some_and(|last| start >= last);
+            let earlier = before.copied().or(is_new.then_some(nothing));
             let ticks = stat.ticks;
             let disk = text("io").and_then(|text| parse::process_io(&text));
             let load = || {
-                let used = stat.ticks.checked_sub(before?.ticks)? as f64;
+                let used = stat.ticks.checked_sub(earlier?.ticks)? as f64;
                 Some((used / possible? * 100.0).min(100.0) as f32)
             };
             let load = load();
-            let moved = || Some(disk?.checked_sub(before?.disk?)? as f64);
+            let moved = || Some(disk?.checked_sub(earlier?.disk?)? as f64);
             let moved = moved();
             let counters = Counters {
                 ticks,
@@ -323,6 +333,14 @@ mod tests {
         write(dir.path(), 7, "a) b", 4194304, 100 + second, 50);
         let next = processes.read(dir.path(), Duration::from_secs(2), 4);
         assert_eq!(next[0].load, Some(25.0));
+
+        // One that has started since then, and one that was only not seen.
+        write(dir.path(), 8, "new", 4194304, second, 2 * second);
+        write(dir.path(), 9, "old", 4194304, second, second);
+        let mut next = processes.read(dir.path(), Duration::from_secs(3), 4);
+        next.sort_by_key(|process| process.id.pid);
+        assert!(next[1].load.unwrap() >= 25.0);
+        assert_eq!(next[2].load, None);
     }
 
     #[test]

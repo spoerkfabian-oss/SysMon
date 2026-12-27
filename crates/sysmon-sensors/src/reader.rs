@@ -495,13 +495,18 @@ fn battery(folder: &Path) -> Option<Battery> {
         Some((number(&format!("{kind}_full"))? / new * 100.0) as f32)
     };
     let status = text("status");
+    let end = number("charge_control_end_threshold");
+    let end = end
+        .filter(|end| (1.0..=100.0).contains(end))
+        .unwrap_or(100.0);
     // In watt-hours and watts, or else in ampere-hours and amperes.
     let left = |kind: &str, flow: &str| {
         let now = number(&format!("{kind}_now"))?;
         let flow = number(&format!("{flow}_now")).map(f64::abs)?;
         let rest = match status.as_deref()? {
             "Discharging" => now,
-            "Charging" => number(&format!("{kind}_full"))? - now,
+            // Some laptops stop earlier, to save the battery.
+            "Charging" => number(&format!("{kind}_full"))? * end / 100.0 - now,
             _ => return None,
         };
         // Almost no power would give years.
@@ -1126,6 +1131,9 @@ mod tests {
         assert_eq!(battery.left, Some(Duration::from_secs(1800)));
         assert_eq!((battery.full, battery.new), (Some(40.0), Some(50.0)));
         assert_eq!(battery.cycles, None);
+        write("BAT0", &[("charge_control_end_threshold", "80")]);
+        let left = fake.sample().batteries[0].left;
+        assert_eq!(left, Some(Duration::from_secs(360)));
         write("BAT0", &[("status", "Full"), ("power_now", "0")]);
         assert_eq!(fake.sample().batteries[0].left, None);
     }

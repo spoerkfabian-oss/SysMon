@@ -3,14 +3,14 @@
 //!
 //! Only names and sums are kept, never commands, files or window titles.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::civil::Date;
-use jiff::{ToSpan, ZonedDateTime};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde_json::{Value, json};
 use sysmon_sensors::{Process, Snapshot};
 
@@ -21,7 +21,9 @@ use crate::background::STANDBY;
 const PREFIX: &str = "programs-";
 const ENDING: &str = ".json";
 /// The file is written again after this time.
-const WRITE: Duration = Duration::from_secs(5 * 60);
+const WRITE: Duration = Duration::from_secs(60);
+/// Written at every deletion, so that the background process forgets what it has not written yet.
+const DELETED: &str = "deleted";
 
 /// What tells programs apart. Which app it belongs to is found out later, by the window.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -137,7 +139,14 @@ impl Day {
             let all = now.entry(Key::of(process)).or_default();
             *all = all.beside(amounts);
         }
-        for (key, amounts) in now {
+        let apps = now.keys().filter(|key| key.app.is_some());
+        let apps: HashSet<_> = apps.map(|key| key.name.clone()).collect();
+        for (key, mut amounts) in now {
+            // The same program, once from the menu and once from somewhere else. The time counts only
+            // for the first one, so that both can be added up later.
+            if key.app.is_none() && apps.contains(&key.name) {
+                amounts.open = 0.0;
+            }
             let all = self.0.entry(key).or_default();
             *all = all.after(amounts);
         }
@@ -172,7 +181,16 @@ fn first_day(today: Date, days: i64) -> Date {
 
 /// Deletes all of these files. They belong to SysMon, not to the user.
 pub(crate) fn delete(folder: &Path) -> io::Result<()> {
+    if folder.exists() {
+        // Different each time. This comes first, so that nothing is written again in between.
+        fs::write(folder.join(DELETED), Timestamp::now().to_string())?;
+    }
     remove(files(folder))
+}
+
+/// The last deletion, or nothing if there was none.
+fn deletion(folder: &Path) -> Option<String> {
+    fs::read_to_string(folder.join(DELETED)).ok()
 }
 
 /// Deletes the files that are older than `DAYS`.
@@ -216,6 +234,15 @@ pub(crate) fn lines(days: &[(Date, Day)], apps: &Apps, today: Date, count: i64) 
     for (_, day) in days.iter().filter(|(day, _)| wanted.contains(day)) {
         let mut programs: HashMap<_, Amounts> = HashMap::new();
         for (key, amounts) in &day.0 {
+            let mut amounts = *amounts;
+            if key.app.is_some() {
+                // The time when it was open, but not started from the menu.
+                let other = Key {
+                    app: None,
+                    ..key.clone()
+                };
+                amounts.open += day.0.get(&other).map_or(0.0, |other| other.open);
+            }
             let app = key
                 .own
                 .then(|| apps.find(key.app.as_deref(), &key.name, key.runner));
@@ -223,7 +250,7 @@ pub(crate) fn lines(days: &[(Date, Day)], apps: &Apps, today: Date, count: i64) 
             let known = app.as_deref().and_then(|id| apps.get(id));
             let name = known.map_or(&key.name, |app| &app.name).clone();
             let program = programs.entry((app, name, key.own)).or_default();
-            *program = program.beside(*amounts);
+            *program = program.beside(amounts);
         }
         for (key, amounts) in programs {
             let program = all.entry(key).or_default();
@@ -255,6 +282,8 @@ pub(crate) struct Usage {
     written: Option<Duration>,
     /// Whether there is a file for this day.
     has_file: bool,
+    /// The deletion that was noticed last.
+    deletion: Option<String>,
 }
 
 impl Usage {
@@ -267,7 +296,9 @@ impl Usage {
             last: None,
             written: None,
             has_file: false,
+            deletion: None,
         };
+        usage.deletion = deletion(&usage.folder);
         usage.open(today);
         usage
     }
@@ -280,6 +311,7 @@ impl Usage {
     }
 
     pub(crate) fn add(&mut self, today: Date, snapshot: &Snapshot) -> io::Result<()> {
+        self.notice_deletion();
         let now = snapshot.time;
         let mut result = Ok(());
         if today != self.date {
@@ -302,15 +334,20 @@ impl Usage {
         result
     }
 
-    /// Writes what is there.
-    pub(crate) fn finish(&mut self) -> io::Result<()> {
-        let path = file(&self.folder, self.date);
-        // The user has deleted it, so what was in it must not come back.
-        if self.has_file && !path.exists() {
+    /// What the user has deleted must not come back.
+    fn notice_deletion(&mut self) {
+        let deletion = deletion(&self.folder);
+        if deletion != self.deletion {
+            self.deletion = deletion;
             self.day = Day::default();
             self.has_file = false;
-            return Ok(());
         }
+    }
+
+    /// Writes what is there.
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        self.notice_deletion();
+        let path = file(&self.folder, self.date);
         fs::create_dir_all(&self.folder)?;
         if !self.has_file {
             delete_old(&self.folder, self.date)?;
@@ -418,7 +455,7 @@ mod tests {
         usage.add(TODAY, &sample(400, &processes)).unwrap();
 
         let days = load(dir.path());
-        assert_eq!(days.len(), 1, "written after five minutes");
+        assert_eq!(days.len(), 1, "written after a while");
         let apps = Apps::with("web.app", "other", "Web Browser");
         let lines = lines(&days, &apps, TODAY, 1);
         assert_eq!(lines.len(), 1, "without those that did nothing");
@@ -441,14 +478,45 @@ mod tests {
         usage.add(TODAY, &sample(20, &processes)).unwrap();
         usage.finish().unwrap();
         delete(dir.path()).unwrap();
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "only its own");
+        assert!(dir.path().join("values-1.jsonl").exists(), "only its own");
         usage.finish().unwrap();
-        assert_eq!(load(dir.path()), []);
+        let empty = [(TODAY, Day::default())];
+        assert_eq!(load(dir.path()), empty);
         usage.add(TODAY, &sample(30, &processes)).unwrap();
         usage.finish().unwrap();
         let days = load(dir.path());
         let lines = lines(&days, &Apps::default(), TODAY, 1);
         assert_eq!(lines[0].amounts.cpu, 40.0, "only what came later");
+    }
+
+    #[test]
+    fn a_deletion_counts_before_anything_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = Usage::new(dir.path().into(), TODAY);
+        let processes = [process(1, "web", None, 100.0)];
+        usage.add(TODAY, &sample(10, &processes)).unwrap();
+        usage.add(TODAY, &sample(20, &processes)).unwrap();
+        delete(dir.path()).unwrap();
+        // What comes after it counts.
+        usage.add(TODAY, &sample(25, &processes)).unwrap();
+        usage.finish().unwrap();
+        let lines = lines(&load(dir.path()), &Apps::default(), TODAY, 1);
+        assert_eq!(lines[0].amounts.cpu, 20.0);
+    }
+
+    #[test]
+    fn the_time_that_a_program_was_open() {
+        let apps = Apps::with("web.app", "web", "Web Browser");
+        let menu = process(1, "web", Some("web.app"), 50.0);
+        let terminal = process(2, "web", None, 50.0);
+        let mut day = Day::default();
+        let ten = Duration::from_secs(10);
+        day.add(std::slice::from_ref(&menu), 4, ten);
+        day.add(std::slice::from_ref(&terminal), 4, ten);
+        day.add(&[menu, terminal], 4, ten);
+        let lines = lines(&[(TODAY, day)], &apps, TODAY, 1);
+        assert_eq!(lines.len(), 1);
+        assert_eq!((lines[0].amounts.open, lines[0].amounts.cpu), (30.0, 80.0));
     }
 
     #[test]

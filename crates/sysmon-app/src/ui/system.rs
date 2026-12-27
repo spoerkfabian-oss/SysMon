@@ -331,7 +331,7 @@ fn last_days(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     let system = &state.system;
     ui.weak(
         "What your programs have used, counted by a small part of SysMon that also works while this \
-         window is closed. It looks every 10 seconds, so very short work is missing.",
+         window is closed. It looks every 10 seconds. Programs that end before that may be missing.",
     );
     ui.add_space(4.0);
     ui.horizontal(|ui| {

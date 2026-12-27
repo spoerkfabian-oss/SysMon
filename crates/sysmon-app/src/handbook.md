@@ -99,7 +99,7 @@ The list of programs shows only your own, and what they do on all disks together
 - **Receive** is what comes to your computer, for example a download. **Send** is what leaves it.
 - **Speed of the cable** is the most that the connection to your router can do. Your internet is often slower.
 - **IP address** is the number of your computer in your home network.
-- **Lost packets** were broken or thrown away since the start. A little is normal. More than 1% points to a bad cable, a weak signal or too much traffic.
+- **Lost packets** were broken or thrown away since the start. A little is normal. If it grows quickly while something is slow, look at the cable or the Wi-Fi signal.
 - **Your programs that are connected to other computers** counts the open connections of each program. Many are normal for a browser.
 - **Signal** is the strength of the Wi-Fi. It is always below 0: -50 dBm is very good, -75 dBm and less is weak.
 

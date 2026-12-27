@@ -1737,7 +1737,8 @@ fn the_values_of_the_last_days_can_be_saved_and_deleted() {
     click(&mut program, "Delete the kept values …");
     click(&mut program, "Delete");
     program.app.finish_jobs();
-    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    let kept = |entry: std::io::Result<std::fs::DirEntry>| entry.unwrap().file_name() != "deleted";
+    assert!(!dir.path().read_dir().unwrap().any(kept));
 }
 
 #[test]
@@ -2263,14 +2264,17 @@ fn network_page() -> Headless {
         udp: false,
     };
     let remotes = ["93.184.216.34:443", "1.1.1.1:443", "127.0.0.1:631"].map(connection);
-    let own = program.app.state.snapshot.as_ref().unwrap().processes[0].id;
+    let snapshot = program.app.state.snapshot.as_ref().unwrap();
+    // Two processes of the browser that share them.
+    let own = snapshot.processes.iter().filter(|process| process.own);
+    let ids: Vec<_> = own.take(2).map(|process| process.id).collect();
     let address = |name: &str, ip: &str| (name.to_owned(), ip.parse().unwrap());
     program.app.act(Action::ConnectionsRead(Connections {
         addresses: vec![
             address("enp5s0", "192.168.178.23"),
             address("lo", "127.0.0.1"),
         ],
-        connections: [(own, remotes.into())].into(),
+        connections: ids.into_iter().map(|id| (id, remotes.into())).collect(),
     }));
     program.wait();
     program
