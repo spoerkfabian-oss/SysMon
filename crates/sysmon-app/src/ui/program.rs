@@ -457,10 +457,18 @@ pub(super) fn dump_dialog(list: &ProcessList, ui: &mut Ui, actions: &mut Vec<Act
         let name = format::name(dump.name.as_ref());
         ui.heading(format!("Save the memory of “{name}”?"));
         ui.add_space(6.0);
-        ui.label(format!(
-            "The file gets about {}. The program goes on meanwhile.",
-            format::bytes(size)
-        ));
+        ui.label(match size {
+            Some(size) => format!(
+                "The file gets about {}. The program goes on meanwhile.",
+                format::bytes(size)
+            ),
+            None => {
+                "The file can get as big as the memory that the program uses. The program goes \
+                     on meanwhile. Linux asks for your password, because only an administrator may \
+                     do this here."
+                    .to_owned()
+            }
+        });
         let warning = "It can contain passwords, messages and everything else that the program \
                        knows. Give it to nobody whom you do not trust, and put it in the trash \
                        when you do not need it any more.";

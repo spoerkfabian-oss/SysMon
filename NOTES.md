@@ -29,8 +29,11 @@
   phases 11 to 16 may go to `main` without asking again.** Everything else still needs the owner's OK.
 - 2026-12-27: The memory dump is written by SysMon itself (a plain core file without registers), so nothing has to be
   installed. Only memory in use that is in no file, zeros take no space, readable only for the user. Ubuntu and Zorin
-  (`kernel.yama.ptrace_scope` = 1) refuse it without administrator rights; SysMon says so. Asking for the password
-  there would need a change of hard rule 3, which only the owner can decide.
+  (`kernel.yama.ptrace_scope` = 1) refuse it without administrator rights.
+- 2026-12-30: **The owner allows asking for the password for memory dumps** (hard rule 3 names it now). `pkexec` starts
+  the installed `/opt/sysmon-desktop/sysmon --send-memory`, never one in the user's folders. It reads only, refuses programs of
+  other users, and sends the memory through a pipe. The file is written by the normal SysMon. Tested with a fake
+  `pkexec`; the real password window must still be checked on the owner's computer.
 - 2026-12-27: The package of a program is shown to everybody, not only to experts. It is asked once per program.
 - 2026-12-27: Windows save only the settings that were changed in them, merged into the file. So a window with an old
   copy never switches something on again that was switched off elsewhere.

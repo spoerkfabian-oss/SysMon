@@ -31,6 +31,20 @@ impl ProcessId {
         Self { pid, ..self }
     }
 
+    /// As text, for another process of this program.
+    pub fn to_text(self) -> String {
+        format!("{}:{}", self.pid, self.started)
+    }
+
+    /// Reads that text.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let (pid, started) = text.split_once(':')?;
+        Some(Self {
+            pid: pid.parse().ok()?,
+            started: started.parse().ok()?,
+        })
+    }
+
     pub(crate) fn find(proc: &Path, pid: u32) -> Option<Self> {
         let started = stat(&proc.join(pid.to_string()))?.started;
         Some(Self { pid, started })
@@ -429,6 +443,18 @@ mod tests {
         assert_ne!(old[0].id, new[0].id);
         assert_eq!(ProcessId::find(dir.path(), 7), Some(new[0].id));
         assert_eq!(ProcessId::find(dir.path(), 8), None);
+    }
+
+    #[test]
+    fn an_id_survives_as_text() {
+        let id = ProcessId {
+            pid: 7,
+            started: 99,
+        };
+        assert_eq!(ProcessId::from_text(&id.to_text()), Some(id));
+        for wrong in ["", "7", "7:", "../7:1", "-7:1"] {
+            assert_eq!(ProcessId::from_text(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

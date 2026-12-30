@@ -2319,7 +2319,7 @@ fn experts_see_more_of_a_program_and_can_save_its_memory() {
     let effect = program.app.state.apply(Action::AskDump);
     assert_eq!(effect, Some(Effect::CheckDump(ids[0])));
     program.app.act(Action::ConfirmDump);
-    program.app.act(Action::DumpChecked(Ok(3 << 30)));
+    program.app.act(Action::DumpChecked(Ok(Some(3 << 30))));
     program.wait();
     assert!(shows(&program, "about 3.0 GB") && shows(&program, "passwords"));
     program.key(Key::Enter);
@@ -2328,16 +2328,21 @@ fn experts_see_more_of_a_program_and_can_save_its_memory() {
     assert!(program.app.state.processes.message.is_none());
 
     program.app.state.apply(Action::AskDump);
-    program.app.act(Action::DumpChecked(Ok(1)));
+    program.app.act(Action::DumpChecked(Ok(Some(1))));
     program.wait();
     click(&mut program, "Choose where to save it …");
     program.app.finish_jobs();
     program.wait();
     assert!(shows(&program, "Saved as /home/a/web.core"));
 
+    program.app.state.apply(Action::AskDump);
+    program.app.act(Action::DumpChecked(Ok(None)));
+    program.wait();
+    assert!(shows(&program, "asks for your password"));
+    program.app.act(Action::CancelDump);
     let state = &mut program.app.state;
     state.apply(Action::AskDump);
-    state.apply(Action::DumpChecked(Ok(1)));
+    state.apply(Action::DumpChecked(Ok(Some(1))));
     let save = Effect::SaveDump(ids[0], "web".into());
     assert_eq!(state.apply(Action::ConfirmDump), Some(save));
     // It can be cancelled whatever is chosen and switched meanwhile.
@@ -2398,6 +2403,11 @@ fn expert_pictures() {
     program.app.finish_jobs();
     program.wait();
     crate::cli::save(&program.screenshot(), &folder.join("e-dump.png")).unwrap();
+    program.app.act(Action::CancelDump);
+    program.app.state.apply(Action::AskDump);
+    program.app.act(Action::DumpChecked(Ok(None)));
+    program.wait();
+    crate::cli::save(&program.screenshot(), &folder.join("e-password.png")).unwrap();
     crate::dump::write(id, &folder.join("e.core"), &crate::dump::Stop::default()).unwrap();
 }
 

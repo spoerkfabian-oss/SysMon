@@ -21,11 +21,11 @@ const LATEST: &str = "https://api.github.com/repos/spoerkfabian-oss/SysMon/relea
 /// Files from anywhere else are not downloaded.
 const FILES: &str = "https://github.com/spoerkfabian-oss/SysMon/releases/download/";
 const PACKAGE: &str = "SysMon-linux-amd64.deb";
-const PROGRAM: &str = "/opt/sysmon-desktop/sysmon";
+pub(crate) const PROGRAM: &str = "/opt/sysmon-desktop/sysmon";
 const INSTALLER: &str = "/opt/sysmon-desktop/install-update";
 /// Exists while the system knows the package.
 const PACKAGE_LIST: &str = "/var/lib/dpkg/info/sysmon-desktop.list";
-const PKEXEC: &str = "/usr/bin/pkexec";
+pub(crate) const PKEXEC: &str = "/usr/bin/pkexec";
 const SCRIPT: &str = include_str!("../../../packaging/run-update");
 const MAX_ANSWER: u64 = 1024 * 1024;
 /// The same limit as in `install-update`.

@@ -130,8 +130,8 @@ pub(crate) enum Action {
     DetailsRead(Choice, Box<More>),
     /// Looks whether the memory of the chosen process can be saved.
     AskDump,
-    /// The size in bytes, or why it cannot be saved.
-    DumpChecked(Result<u64, String>),
+    /// The size in bytes, if it is known without the password, or why it cannot be saved.
+    DumpChecked(Result<Option<u64>, String>),
     /// The user said yes.
     ConfirmDump,
     /// Also ends one that is running.
@@ -317,8 +317,9 @@ pub(crate) struct Dump {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DumpStep {
     Checking,
-    /// Waits for the answer of the user. With the size in bytes.
-    Asking(u64),
+    /// Waits for the answer of the user. With the size in bytes, or nothing if Linux
+    /// will ask for the password.
+    Asking(Option<u64>),
     Saving,
 }
 

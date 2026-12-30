@@ -1,18 +1,31 @@
 //! Saves the memory of a process in a file (a "core file") that debuggers like `gdb` can read.
 //!
 //! Only reads the process. The file is for the user alone, because it can contain passwords.
+//!
+//! Many systems let only an administrator read the memory of another program. Then `pkexec` asks for
+//! the password and starts SysMon a second time, only to read this one process. That one sends the
+//! memory through a pipe. It never writes a file; that is done here, with the rights of the user.
 
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use anyhow::{Context as _, anyhow};
 use rustix::fs::{AtFlags, CWD, Mode, OFlags, linkat};
 use sysmon_sensors::ProcessId;
-use sysmon_sensors::parse::{Mapping, maps};
+use sysmon_sensors::parse::{self, Mapping, maps};
+
+use crate::background;
+use crate::update::{PKEXEC, PROGRAM};
+
+/// Starts the part that only reads the memory of a process.
+pub(crate) const OPTION: &str = "--send-memory";
 
 /// So much is read at once.
 const PIECE: u64 = 1 << 20;
@@ -208,16 +221,28 @@ fn join(runs: Vec<Part>) -> Vec<Part> {
     }
 }
 
-/// How many bytes a dump would have, or why there cannot be one.
-pub(crate) fn size(id: ProcessId) -> Result<u64, String> {
-    let memory = Memory::open(id, &Stop::default());
-    memory.map(|memory| memory.used).map_err(|e| explain(&e))
+/// How many bytes a dump would have, or why there cannot be one. `None` if that is only known after
+/// the password.
+pub(crate) fn size(id: ProcessId) -> Result<Option<u64>, String> {
+    match Memory::open(id, &Stop::default()) {
+        Ok(memory) => Ok(Some(memory.used)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && can_ask() => Ok(None),
+        Err(error) => Err(explain(&error)),
+    }
+}
+
+/// Only the installed program is started with more rights. Other programs of the user could have
+/// changed one in their own folders.
+fn can_ask() -> bool {
+    let installed = background::path().is_ok_and(|path| path == Path::new(PROGRAM));
+    installed && Path::new(PKEXEC).exists()
 }
 
 fn explain(error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::PermissionDenied => {
-            "On this computer, Linux lets only an administrator save the memory of a program."
+            "On this computer, Linux lets only an administrator save the memory of a program. \
+             SysMon can ask for the password if it was installed with the .deb package."
                 .into()
         }
         io::ErrorKind::NotFound => "The program has ended.".into(),
@@ -235,7 +260,14 @@ pub(crate) fn save(id: ProcessId, name: &str, stop: &Stop) -> Result<Option<Path
     let Some(path) = dialog.save_file() else {
         return Ok(None);
     };
-    match write(id, &path, stop) {
+    let result = match write(id, &path, stop) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && can_ask() => {
+            let asking = [PKEXEC, PROGRAM].map(Path::new);
+            write_as_admin(id, &path, stop, asking)
+        }
+        result => result,
+    };
+    match result {
         Ok(()) => Ok(Some(path)),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(None),
         Err(error) => Err(explain(&error)),
@@ -246,17 +278,121 @@ pub(crate) fn write(id: ProcessId, path: &Path, stop: &Stop) -> io::Result<()> {
     let _running = stop.running.lock().unwrap_or_else(PoisonError::into_inner);
     stop.check()?;
     let memory = Memory::open(id, stop)?;
+    store(path, memory.used, |output| copy(&memory, output, stop))
+}
+
+/// Asks for the password and saves what the other SysMon sends.
+fn write_as_admin(
+    id: ProcessId,
+    path: &Path,
+    stop: &Stop,
+    [pkexec, program]: [&Path; 2],
+) -> io::Result<()> {
+    let mut child = Command::new(pkexec)
+        .arg(program)
+        .args([OPTION, &id.to_text()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (Some(mut input), Some(mut errors)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(io::ErrorKind::BrokenPipe.into());
+    };
+    let mut used = [0; 8];
+    // Waits for the password. SysMon can be closed meanwhile, so this does not count as running.
+    let begun = input.read_exact(&mut used);
+    let running = stop.running.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut finish = |input| {
+        // Ends the other one if it still wants to send something.
+        drop(input);
+        let mut text = String::new();
+        // Its message is short, so it never waits for this.
+        let _ = errors.read_to_string(&mut text);
+        let status = child.wait()?;
+        match status.code() {
+            Some(0) => Ok(()),
+            Some(126) => Err(io::Error::other("the password was not entered")),
+            Some(127) => Err(io::Error::other("Linux did not allow it")),
+            _ => {
+                let mut lines = text.lines().rev();
+                let reason = lines.find_map(|line| line.strip_prefix("Error: "));
+                Err(io::Error::other(
+                    reason.unwrap_or("Linux gave no reason").to_owned(),
+                ))
+            }
+        }
+    };
+    if begun.is_err() {
+        finish(input)?;
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let result = store(path, u64::from_ne_bytes(used), |output| {
+        let mut buffer = vec![0; PIECE as usize];
+        loop {
+            stop.check()?;
+            match input.read(&mut buffer)? {
+                // Without this, half of the memory could look like all of it.
+                0 => return finish(input),
+                count => output.write_all(&buffer[..count])?,
+            }
+        }
+    });
+    drop(running);
+    result
+}
+
+/// The other side: reads the memory with the rights of an administrator and sends it. First how much
+/// is in use, then the file.
+pub(crate) fn send(id: &OsStr) -> anyhow::Result<()> {
+    let id = id.to_str().and_then(ProcessId::from_text);
+    let id = id.context("this is no process")?;
+    let user = std::env::var("PKEXEC_UID").ok();
+    let user = user.and_then(|user| user.parse().ok());
+    let user = user.context("only SysMon itself starts this")?;
+    let output = io::stdout().as_fd().try_clone_to_owned()?;
+    send_to(id, user, &mut File::from(output)).map_err(|error| match error.kind() {
+        io::ErrorKind::PermissionDenied => anyhow!("Linux forbids it even for an administrator"),
+        io::ErrorKind::NotFound => anyhow!("the program has ended"),
+        _ => error.into(),
+    })
+}
+
+fn send_to(id: ProcessId, user: u32, output: &mut impl Write) -> io::Result<()> {
+    let stop = Stop::default();
+    let memory = Memory::open(id, &stop)?;
+    // Checked while the memory is already open, so that it is the same process.
+    let status = std::fs::read(format!("/proc/{}/status", id.pid))?;
+    let status = String::from_utf8_lossy(&status);
+    if ProcessId::current(id.pid) != Some(id) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    // Four numbers: started by, with the rights of, and two more.
+    let users = parse::status(&status, "Uid").unwrap_or_default();
+    let mut users = users.split_ascii_whitespace().peekable();
+    if users.peek().is_none() || !users.all(|one| one.parse() == Ok(user)) {
+        return Err(io::Error::other("it is not your own program"));
+    }
+    output.write_all(&memory.used.to_ne_bytes())?;
+    copy(&memory, output, &stop)
+}
+
+/// Makes the file. If anything goes wrong, there is none.
+fn store(
+    path: &Path,
+    used: u64,
+    fill: impl FnOnce(&mut Sparse) -> io::Result<()>,
+) -> io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new("/"));
     let space = rustix::fs::statvfs(folder)?;
-    if space.f_bavail * space.f_frsize < memory.used + RESERVE {
+    if space.f_bavail * space.f_frsize < used.saturating_add(RESERVE) {
         return Err(io::Error::other("there is not enough space on the drive"));
     }
     // Only the user may read it. Without a name it disappears if anything goes wrong, even if
     // SysMon is killed. Not every drive can do that.
     let flags = OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC;
     if let Ok(file) = rustix::fs::open(folder, flags, Mode::RUSR | Mode::WUSR) {
-        let mut file = File::from(file);
-        copy(&memory, &mut file, stop)?;
+        let file = File::from(file);
+        Sparse::fill(&file, fill)?;
         let nameless = format!("/proc/self/fd/{}", file.as_raw_fd());
         let named = tempfile::Builder::new().make_in(folder, |name| {
             linkat(CWD, &nameless, CWD, name, AtFlags::SYMLINK_FOLLOW)?;
@@ -264,14 +400,51 @@ pub(crate) fn write(id: ProcessId, path: &Path, stop: &Stop) -> io::Result<()> {
         })?;
         named.persist(path)?;
     } else {
-        let mut file = tempfile::NamedTempFile::new_in(folder)?;
-        copy(&memory, file.as_file_mut(), stop)?;
+        let file = tempfile::NamedTempFile::new_in(folder)
+            .map_err(|_| io::Error::other("nothing can be written into this folder"))?;
+        Sparse::fill(file.as_file(), fill)?;
         file.persist(path)?;
     }
     Ok(())
 }
 
-fn copy(memory: &Memory, output: &mut File, stop: &Stop) -> io::Result<()> {
+/// Writes a file from the start to the end, but leaves out zeros, so that they take no space.
+struct Sparse<'a> {
+    file: &'a File,
+    place: u64,
+}
+
+impl<'a> Sparse<'a> {
+    fn fill(file: &'a File, fill: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        let mut sparse = Self { file, place: 0 };
+        fill(&mut sparse)?;
+        file.set_len(sparse.place)
+    }
+}
+
+impl Write for Sparse<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        /// Drives keep files in blocks of this size.
+        const BLOCK: u64 = 4096;
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let length = (BLOCK - self.place % BLOCK).min(rest.len() as u64);
+            let (block, after) = rest.split_at(length as usize);
+            if block.iter().any(|byte| *byte != 0) {
+                self.file.write_all_at(block, self.place)?;
+            }
+            self.place += length;
+            rest = after;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn copy(memory: &Memory, output: &mut impl Write, stop: &Stop) -> io::Result<()> {
     if memory.parts.is_empty() {
         return Err(io::Error::other("it has no memory yet"));
     }
@@ -286,9 +459,8 @@ fn copy(memory: &Memory, output: &mut File, stop: &Stop) -> io::Result<()> {
         head.extend(part_head(part, place, page));
         place += part.end - part.start;
     }
+    head.resize(first as usize, 0);
     output.write_all(&head)?;
-    let whole = place;
-    let mut place = first;
     let mut buffer = vec![0; PIECE as usize];
     for part in &memory.parts {
         let mut from = part.start;
@@ -297,18 +469,11 @@ fn copy(memory: &Memory, output: &mut File, stop: &Stop) -> io::Result<()> {
             let length = (part.end - from).min(PIECE);
             let piece = &mut buffer[..length as usize];
             read(&memory.file, from, piece, page)?;
-            // Zeros are left out, so that they take no space.
-            for (bytes, number) in piece.chunks(page as usize).zip(0u64..) {
-                if bytes.iter().any(|byte| *byte != 0) {
-                    output.seek(SeekFrom::Start(place + number * page))?;
-                    output.write_all(bytes)?;
-                }
-            }
+            output.write_all(piece)?;
             from += length;
-            place += length;
         }
     }
-    output.set_len(whole)
+    Ok(())
 }
 
 /// Reads this part of the memory. What the program has given back meanwhile becomes zeros. Fails if
@@ -372,9 +537,7 @@ fn part_head(part: &Part, place: u64, page: u64) -> [u8; PART as usize] {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
 
     use super::*;
 
@@ -415,7 +578,54 @@ mod tests {
         let mut found = vec![0; secret.len()];
         file.read_exact_at(&mut found, place.unwrap()).unwrap();
         assert_eq!(found, secret);
-        assert!(size(id).unwrap() > 0);
+        assert!(size(id).unwrap() > Some(0));
+    }
+
+    #[test]
+    fn the_memory_comes_from_the_one_with_more_rights() {
+        let id = ProcessId::current(std::process::id()).unwrap();
+        let user = rustix::process::getuid().as_raw();
+        let dir = tempfile::tempdir().unwrap();
+        let sent = dir.path().join("sent");
+        send_to(id, user, &mut File::create(&sent).unwrap()).unwrap();
+        let refused = send_to(id, user + 1, &mut io::sink()).unwrap_err();
+        assert!(refused.to_string().contains("not your own"));
+
+        // Stands for the password window and the SysMon behind it.
+        let pkexec = dir.path().join("pkexec");
+        let ask = |script: &str, stop: &Stop| {
+            let script = format!("#!/bin/sh\n{script}");
+            std::fs::write(&pkexec, script).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&pkexec, mode).unwrap();
+            let path = dir.path().join("a.core");
+            let result = write_as_admin(id, &path, stop, [&pkexec, &sent]);
+            result.map_err(|error| error.to_string()).map(|()| path)
+        };
+        let go = Stop::default();
+        let check = format!("[ \"$2 $3\" = \"{OPTION} {}\" ] || exit 9", id.to_text());
+        for (end, expected) in [
+            ("exit 126", "the password was not entered"),
+            ("exit 127", "Linux did not allow it"),
+            ("cat \"$1\"; echo 'Error: it broke' >&2; exit 1", "it broke"),
+        ] {
+            assert_eq!(ask(&format!("{check}\n{end}"), &go).unwrap_err(), expected);
+        }
+        let stopped = Stop::default();
+        stopped.stop();
+        assert!(ask("cat \"$1\"", &stopped).is_err());
+        assert!(!dir.path().join("a.core").exists());
+
+        let path = ask(&format!("{check}\ncat \"$1\""), &go).unwrap();
+        let sent = std::fs::read(sent).unwrap();
+        assert!(std::fs::read(&path).unwrap() == sent[8..]);
+        let mode = path.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(
+            dir.path().read_dir().unwrap().count(),
+            3,
+            "nothing else is left"
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use egui::{ColorImage, Vec2, vec2};
 
 use crate::headless::Headless;
 use crate::state::{Action, Tab};
-use crate::{background, drives, mini, monitor, overlay, update, window};
+use crate::{background, drives, dump, mini, monitor, overlay, update, window};
 
 const HELP: &str = "\
 SysMon shows what takes up disk space and how the hardware is doing.
@@ -53,6 +53,12 @@ pub(crate) fn run(arguments: impl Iterator<Item = OsString>) -> Result<()> {
     }
     if arguments.iter().any(|a| a == mini::OPTION) {
         return mini::run();
+    }
+    // Only started by SysMon itself, after the password.
+    if let [option, id] = arguments.as_slice()
+        && option == dump::OPTION
+    {
+        return dump::send(id);
     }
     let arguments = parse(arguments)?;
     match &arguments.screenshot {

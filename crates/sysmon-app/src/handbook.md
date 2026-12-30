@@ -163,7 +163,7 @@ All of this lasts until the program ends.
 
 - **Right now** and **Threads** say what the program does or waits for. The name in brackets is the place inside Linux.
 - **Loaded libraries** are files with program code that it uses. “Old version” means that an update has replaced the file, and the program uses the new one after you close and open it.
-- **Save the memory …** writes everything the program has in its memory into a file, for a debugger. It can be big and contain passwords, so give it to nobody whom you do not trust. Zorin OS and Ubuntu usually allow this only for administrators; SysMon then says so.
+- **Save the memory …** writes everything the program has in its memory into a file, for a debugger. It can be big and contain passwords, so give it to nobody whom you do not trust. Zorin OS and Ubuntu usually ask for your password for this.
 
 ## Ending a program
 1. Click the program, then **End program …**

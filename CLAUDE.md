@@ -36,7 +36,8 @@ Read `ARCHITECTURE.md`, `ROADMAP.md` and `NOTES.md` before every session.
    system unless the user picks another one.
 3. **No root.** The app runs as a normal user. An unreadable folder or sensor is counted or left
    out, never a crash. `pkexec` only after a click of the user and for one task: the updater
-   (see the guide, section 7), raising a priority, starting and stopping services.
+   (see the guide, section 7), raising a priority, starting and stopping services, saving the memory of one
+   of the user's own programs.
 4. **Never block the window.** Scanning and sensor reading run on their own threads.
 5. **Never invent a value.** A sensor that is missing shows as missing, not as 0.
 6. Paths go to other programs as separate arguments, never through a shell.
