@@ -54,8 +54,8 @@ struct Part {
     end: u64,
     /// As a core file has it: 1 execute, 2 write, 4 read.
     rights: u32,
-    /// Which mapping it belongs to.
-    mapping: usize,
+    /// Pieces of the same area have only wanted memory between them.
+    area: usize,
 }
 
 /// The open memory of a process.
@@ -78,10 +78,8 @@ impl Memory {
         }
         let size = rustix::param::page_size() as u64;
         let mut runs = Vec::new();
-        for (number, mapping) in maps(&String::from_utf8_lossy(&text)).iter().enumerate() {
-            if let Some(wanted) = wanted(mapping) {
-                used_pages(&pages, (number, mapping), wanted, size, stop, &mut runs)?;
-            }
+        for (area, mapping, wanted) in areas(&maps(&String::from_utf8_lossy(&text))) {
+            used_pages(&pages, (area, mapping), wanted, size, stop, &mut runs)?;
         }
         let used = runs.iter().map(|part| part.end - part.start).sum();
         Ok(Self {
@@ -116,10 +114,30 @@ fn wanted(mapping: &Mapping) -> Option<Wanted> {
     }
 }
 
+/// The mappings that are saved, each with the number of its area. Neighbours of the same kind are one
+/// area. Some programs have more mappings than a core file can have parts.
+fn areas(mappings: &[Mapping]) -> Vec<(usize, &Mapping, Wanted)> {
+    let mut areas: Vec<(usize, &Mapping, Wanted)> = Vec::new();
+    for mapping in mappings {
+        let Some(kind) = wanted(mapping) else {
+            continue;
+        };
+        let rights = |of: &Mapping| (of.read, of.write, of.execute);
+        let number = areas.last().map_or(0, |(number, last, last_kind)| {
+            let same = last.end == mapping.start
+                && rights(last) == rights(mapping)
+                && (*last_kind, kind) == (Wanted::Used, Wanted::Used);
+            number + usize::from(!same)
+        });
+        areas.push((number, mapping, kind));
+    }
+    areas
+}
+
 /// Finds the pages that are in the memory or in the swap space. Programs reserve much more.
 fn used_pages(
     pages: &File,
-    (number, mapping): (usize, &Mapping),
+    (area, mapping): (usize, &Mapping),
     wanted: Wanted,
     size: u64,
     stop: &Stop,
@@ -157,7 +175,7 @@ fn used_pages(
                     start,
                     end: start + size,
                     rights,
-                    mapping: number,
+                    area,
                 })),
             }
         }
@@ -166,15 +184,18 @@ fn used_pages(
     Ok(())
 }
 
-/// Joins pieces of the same mapping that lie close together until there are few enough. The gaps are saved as zeros,
+/// Joins pieces of the same area that lie close together until there are few enough. The gaps are saved as zeros,
 /// which take no space on the drive.
 fn join(runs: Vec<Part>) -> Vec<Part> {
+    if runs.len() <= MOST_PARTS {
+        return runs;
+    }
     let mut gap = PIECE;
     loop {
         let mut parts: Vec<Part> = Vec::new();
         for run in &runs {
             match parts.last_mut() {
-                Some(last) if run.start - last.end <= gap && last.mapping == run.mapping => {
+                Some(last) if run.start - last.end <= gap && last.area == run.area => {
                     last.end = run.end;
                 }
                 _ => parts.push(*run),
@@ -254,8 +275,9 @@ fn copy(memory: &Memory, output: &mut File, stop: &Stop) -> io::Result<()> {
     if memory.parts.is_empty() {
         return Err(io::Error::other("it has no memory yet"));
     }
-    let parts = u16::try_from(memory.parts.len());
-    let parts = parts.map_err(|_| io::Error::other("it is in too many pieces"))?;
+    let parts = u16::try_from(memory.parts.len()).ok();
+    let parts = parts.filter(|parts| usize::from(*parts) <= MOST_PARTS);
+    let parts = parts.ok_or_else(|| io::Error::other("it is in too many pieces"))?;
     let page = rustix::param::page_size() as u64;
     let first = (HEAD + PART * u64::from(parts)).next_multiple_of(page);
     let mut head = head(parts).to_vec();
@@ -356,12 +378,12 @@ mod tests {
 
     use super::*;
 
-    fn part(start: u64, end: u64, mapping: usize) -> Part {
+    fn part(start: u64, end: u64, area: usize) -> Part {
         Part {
             start,
             end,
             rights: 6,
-            mapping,
+            area,
         }
     }
 
@@ -478,18 +500,31 @@ mod tests {
     }
 
     #[test]
-    fn close_pieces_are_joined() {
-        let far = 10 * PIECE;
-        let runs = vec![
-            part(0, 10, 1),
-            part(20, 30, 1),
-            // Something that nobody wants can lie between two mappings.
-            part(40, 50, 3),
-            part(far, far + 1, 3),
-        ];
-        let joined = [part(0, 30, 1), part(40, 50, 3), part(far, far + 1, 3)];
+    fn only_too_many_pieces_are_joined() {
+        let few = vec![part(0, 10, 1), part(20, 30, 1)];
+        assert_eq!(join(few.clone()), few);
+        let many = |number: u64| part(number * 20, number * 20 + 10, 1);
+        let mut runs: Vec<_> = (0..100_000).map(many).collect();
+        // Something that nobody wants can lie before the next area.
+        runs.push(part(2_000_010, 2_000_020, 2));
+        let joined = [part(0, 1_999_990, 1), part(2_000_010, 2_000_020, 2)];
         assert_eq!(join(runs), joined);
-        let many = (0..100_000).map(|n| part(n * 2 * PIECE, n * 2 * PIECE + 1, 1));
-        assert!(join(many.collect()).len() <= MOST_PARTS);
+        let far = (0..100_000).map(|n| part(n * 2 * PIECE, n * 2 * PIECE + 1, 1));
+        assert!(join(far.collect()).len() <= MOST_PARTS);
+    }
+
+    #[test]
+    fn neighbours_of_the_same_kind_are_one_area() {
+        let text = "\
+1000-2000 rw-p 00000000 00:00 0 
+2000-3000 rw-p 00000000 00:00 0 [anon:x]
+3000-4000 r--p 00000000 00:00 0 
+4000-5000 ---p 00000000 00:00 0 
+5000-6000 r--p 00000000 00:00 0 
+6000-7000 r--p 00000000 08:01 5 /usr/lib/a.so
+";
+        let mappings = maps(text);
+        let numbers: Vec<_> = areas(&mappings).iter().map(|area| area.0).collect();
+        assert_eq!(numbers, [0, 0, 1, 2, 3]);
     }
 }

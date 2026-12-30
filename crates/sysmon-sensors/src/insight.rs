@@ -133,12 +133,14 @@ fn thread(folder: &Path) -> Option<Thread> {
 
 /// Some programs make code while they run and give it a name that looks like a file.
 fn is_library(path: &str) -> bool {
+    // Add-ons of programs like editors and chats, and libraries for Windows programs.
+    let kinds = [".so", ".node", ".dll"];
     let made = ["/memfd:", "/dev/", "/SYSV"];
     let name = path.rsplit('/').next().unwrap_or_default();
     let name = name.strip_suffix(" (deleted)").unwrap_or(name);
     path.starts_with('/')
         && !made.iter().any(|start| path.starts_with(start))
-        && (name.ends_with(".so") || name.contains(".so."))
+        && (name.contains(".so.") || kinds.iter().any(|kind| name.ends_with(kind)))
 }
 
 fn library(path: &Path) -> Library {
@@ -198,7 +200,12 @@ mod tests {
 
     #[test]
     fn code_that_was_made_is_no_library() {
-        for path in ["/usr/lib/libc.so.6", "/opt/a.so", "/opt/a.so (deleted)"] {
+        for path in [
+            "/usr/lib/libc.so.6",
+            "/opt/a.so",
+            "/opt/a.so (deleted)",
+            "/opt/b.node",
+        ] {
             assert!(is_library(path), "{path}");
         }
         for path in [
