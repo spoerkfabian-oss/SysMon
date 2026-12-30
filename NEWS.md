@@ -3,6 +3,7 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Saving the memory of a program that is only just starting never gives an empty file.
 - Processes: click a program to see which package it comes from.
 - Settings, "Expert": shows the threads of a program and what they wait for, its loaded libraries, and a button that saves its memory for finding errors. Off until you switch it on.
 - Mini window: all loads in a small window that stays on top of the others. Click "Mini window" in the tab Hardware.

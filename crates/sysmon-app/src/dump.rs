@@ -251,6 +251,9 @@ pub(crate) fn write(id: ProcessId, path: &Path, stop: &Stop) -> io::Result<()> {
 }
 
 fn copy(memory: &Memory, output: &mut File, stop: &Stop) -> io::Result<()> {
+    if memory.parts.is_empty() {
+        return Err(io::Error::other("it has no memory yet"));
+    }
     let parts = u16::try_from(memory.parts.len());
     let parts = parts.map_err(|_| io::Error::other("it is in too many pieces"))?;
     let page = rustix::param::page_size() as u64;
@@ -347,7 +350,9 @@ fn part_head(part: &Part, place: u64, page: u64) -> [u8; PART as usize] {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
 
     use super::*;
 
@@ -427,10 +432,15 @@ mod tests {
 
     #[test]
     fn a_program_that_ends_meanwhile_gives_no_file() {
-        let mut child = std::process::Command::new("sleep")
-            .arg("60")
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        // Its answer shows that it has really started. Before that it shares the memory of this test.
+        child.stdin.as_mut().unwrap().write_all(b"a").unwrap();
+        let output = child.stdout.as_mut().unwrap();
+        output.read_exact(&mut [0]).unwrap();
         let id = ProcessId::current(child.id()).unwrap();
         let stop = Stop::default();
         let memory = Memory::open(id, &stop).unwrap();
@@ -438,6 +448,11 @@ mod tests {
         child.wait().unwrap();
         let mut file = tempfile::tempfile().unwrap();
         assert!(copy(&memory, &mut file, &stop).is_err());
+        let empty = Memory {
+            parts: Vec::new(),
+            ..memory
+        };
+        assert!(copy(&empty, &mut file, &stop).is_err());
         assert!(size(id).unwrap_err().contains("has ended"));
     }
 
