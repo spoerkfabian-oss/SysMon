@@ -12,12 +12,15 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::thread;
 
 use anyhow::{Context as _, anyhow};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{AtFlags, CWD, Mode, OFlags, linkat};
+use rustix::io::Errno;
 use sysmon_sensors::ProcessId;
 use sysmon_sensors::parse::{self, Mapping, maps};
 
@@ -288,18 +291,20 @@ fn write_as_admin(
     stop: &Stop,
     [pkexec, program]: [&Path; 2],
 ) -> io::Result<()> {
-    let mut child = Command::new(pkexec)
+    let child = Command::new(pkexec)
         .arg(program)
         .args([OPTION, &id.to_text()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let (Some(mut input), Some(mut errors)) = (child.stdout.take(), child.stderr.take()) else {
+    let mut helper = Helper(Some(child));
+    let Some((mut input, mut errors)) = helper.pipes() else {
         return Err(io::ErrorKind::BrokenPipe.into());
     };
-    let mut used = [0; 8];
     // Waits for the password. SysMon can be closed meanwhile, so this does not count as running.
+    wait_for(&input, stop)?;
+    let mut used = [0; 8];
     let begun = input.read_exact(&mut used);
     let running = stop.running.lock().unwrap_or_else(PoisonError::into_inner);
     let mut finish = |input| {
@@ -308,7 +313,7 @@ fn write_as_admin(
         let mut text = String::new();
         // Its message is short, so it never waits for this.
         let _ = errors.read_to_string(&mut text);
-        let status = child.wait()?;
+        let status = helper.wait()?;
         match status.code() {
             Some(0) => Ok(()),
             Some(126) => Err(io::Error::other("the password was not entered")),
@@ -339,6 +344,48 @@ fn write_as_admin(
     });
     drop(running);
     result
+}
+
+/// Returns when there is something to read, or at the end. Fails if the user does not want it any more.
+fn wait_for(input: &impl AsFd, stop: &Stop) -> io::Result<()> {
+    let pause = Timespec {
+        tv_sec: 0,
+        tv_nsec: 100_000_000,
+    };
+    loop {
+        stop.check()?;
+        let mut input = [PollFd::new(input, PollFlags::IN)];
+        match poll(&mut input, Some(&pause)) {
+            Ok(0) | Err(Errno::INTR) => {}
+            Ok(_) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// The password window and the SysMon behind it.
+struct Helper(Option<Child>);
+
+impl Helper {
+    fn pipes(&mut self) -> Option<(ChildStdout, ChildStderr)> {
+        let child = self.0.as_mut()?;
+        child.stdout.take().zip(child.stderr.take())
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        let mut child = self.0.take().ok_or(io::ErrorKind::NotFound)?;
+        child.wait()
+    }
+}
+
+impl Drop for Helper {
+    /// It ends by itself, at the latest when it cannot send anything any more. Only the password
+    /// window can stay open, so nobody waits for it here.
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            thread::spawn(move || child.wait());
+        }
+    }
 }
 
 /// The other side: reads the memory with the rights of an administrator and sends it. First how much
@@ -382,6 +429,20 @@ fn store(
     used: u64,
     fill: impl FnOnce(&mut Sparse) -> io::Result<()>,
 ) -> io::Result<()> {
+    store_file(path, used, fill).map_err(|error| match error.kind() {
+        // Else it would look as if the memory could not be read.
+        io::ErrorKind::PermissionDenied => {
+            io::Error::other("Linux does not let you write this file there")
+        }
+        _ => error,
+    })
+}
+
+fn store_file(
+    path: &Path,
+    used: u64,
+    fill: impl FnOnce(&mut Sparse) -> io::Result<()>,
+) -> io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new("/"));
     let space = rustix::fs::statvfs(folder)?;
     if space.f_bavail * space.f_frsize < used.saturating_add(RESERVE) {
@@ -400,8 +461,7 @@ fn store(
         })?;
         named.persist(path)?;
     } else {
-        let file = tempfile::NamedTempFile::new_in(folder)
-            .map_err(|_| io::Error::other("nothing can be written into this folder"))?;
+        let file = tempfile::NamedTempFile::new_in(folder)?;
         Sparse::fill(file.as_file(), fill)?;
         file.persist(path)?;
     }
@@ -617,7 +677,7 @@ mod tests {
         assert!(!dir.path().join("a.core").exists());
 
         let path = ask(&format!("{check}\ncat \"$1\""), &go).unwrap();
-        let sent = std::fs::read(sent).unwrap();
+        let sent = std::fs::read(&sent).unwrap();
         assert!(std::fs::read(&path).unwrap() == sent[8..]);
         let mode = path.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -626,6 +686,34 @@ mod tests {
             3,
             "nothing else is left"
         );
+
+        // The password window stays open, but the user cancels in SysMon.
+        let (window, answer) = (dir.path().join("window"), dir.path().join("answer"));
+        for pipe in [&window, &answer] {
+            let done = Command::new("mkfifo").arg(pipe).status().unwrap();
+            assert!(done.success());
+        }
+        let script = format!(
+            "echo > '{}'\nread x < '{}'",
+            window.display(),
+            answer.display()
+        );
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| ask(&script, &go));
+            std::fs::read(&window).unwrap();
+            go.stop();
+            assert!(waiting.join().unwrap().is_err());
+        });
+        std::fs::write(&answer, "\n").unwrap();
+    }
+
+    #[test]
+    fn a_refused_place_does_not_look_like_refused_memory() {
+        let refused = |_: &mut Sparse| Err(io::ErrorKind::PermissionDenied.into());
+        let dir = tempfile::tempdir().unwrap();
+        let error = store(&dir.path().join("a"), 0, refused).unwrap_err();
+        assert!(explain(&error).contains("write this file"));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]
