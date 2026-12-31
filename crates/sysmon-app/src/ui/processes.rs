@@ -21,8 +21,9 @@ use crate::processes::{
 use crate::state::{Action, Ending, ProcessList, State};
 
 const ROW: f32 = 24.0;
-/// Width of a column with numbers.
+/// Width of a column with numbers, and how wide it may become if there is room.
 const NUMBER: f32 = 98.0;
+const WIDE_NUMBER: f32 = 160.0;
 /// The names need at least this width before columns are left out.
 const NAME: f32 = 230.0;
 const HEAD: f32 = 42.0;
@@ -30,8 +31,6 @@ const ICON: f32 = 18.0;
 const ARROW: f32 = 20.0;
 /// How far a process in the tree stands to the right of the one that started it.
 const STEP: f32 = 16.0;
-/// Very wide lines are hard to follow.
-const WIDTH: f32 = 1100.0;
 /// This speed gets the strongest colour.
 const FAST: f64 = 200e6;
 
@@ -113,7 +112,7 @@ fn page(
         ui.weak("Looking for programs …");
         return;
     }
-    let columns = Columns::new(snapshot, ui.available_width().min(WIDTH));
+    let columns = Columns::new(snapshot, ui.available_width());
     columns.head(list.sorting, snapshot, ui, actions);
     let branches = match list.tree {
         true => tree(processes, &list.closed, &list.search, list.sorting),
@@ -238,8 +237,11 @@ impl Columns {
 
     /// The place for the name and those for the numbers.
     fn places(&self, rect: Rect) -> (Rect, impl Iterator<Item = (Sorting, Rect)>) {
-        let number = NUMBER.min(rect.width() / 4.0);
-        let start = rect.right() - number * self.numbers.len() as f32;
+        let count = self.numbers.len() as f32;
+        // In a wide window the numbers take up to half of it, so that they are not far from the names.
+        let number = (rect.width() / 2.0 / count).clamp(NUMBER, WIDE_NUMBER);
+        let number = number.min(rect.width() / 4.0);
+        let start = rect.right() - number * count;
         let places = self.numbers.iter().zip(0u8..).map(move |(own, place)| {
             let left = start + number * f32::from(place);
             (

@@ -18,8 +18,6 @@ use crate::system::{Period, Section, System};
 use crate::{usage, users};
 
 const ROW: f32 = 42.0;
-/// Very wide lines are hard to follow.
-const WIDTH: f32 = 1000.0;
 const RED: egui::Color32 = egui::Color32::from_rgb(240, 100, 90);
 
 /// The row that chooses what the tab shows.
@@ -109,7 +107,7 @@ fn list<T>(
     let area = ScrollArea::vertical().auto_shrink(false);
     area.show_rows(ui, ROW, lines.len(), |ui, range| {
         for number in range {
-            let size = vec2(ui.available_width().min(WIDTH), ROW);
+            let size = vec2(ui.available_width(), ROW);
             let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
             let Some(line) = lines.get(number) else {
                 continue;

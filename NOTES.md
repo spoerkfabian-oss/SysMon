@@ -75,6 +75,8 @@
   they do not all fit into the window, and more graphs for each part.
 - 2026-12-26: The session on `claude/affectionate-gauss-si8e8j` works on SysMon until Monday 2026-12-28,
   because the other one has reached its limit. Then `claude/fervent-babbage-0ba6gl` goes on.
+- 2026-12-31: `claude/fervent-babbage-0ba6gl` goes on alone from `build-16`. New work goes to `main` only after the
+  owner's OK.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.

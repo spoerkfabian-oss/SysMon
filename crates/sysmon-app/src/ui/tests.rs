@@ -1396,6 +1396,18 @@ fn apps_come_first_with_everything_that_belongs_to_them() {
 }
 
 #[test]
+fn the_list_uses_a_wide_window_up_to_its_right_edge() {
+    let mut program = list_with_apps();
+    let last = |program: &Headless| program.button("Sort by GPU").unwrap().x;
+    for width in [1000.0, 1900.0] {
+        program.size = vec2(width, 700.0);
+        program.wait();
+        // The middle of the last column.
+        assert!(last(&program) > width - 100.0, "{width}");
+    }
+}
+
+#[test]
 fn a_program_is_ended_only_after_a_question() {
     let (mut program, ids) = process_list();
     click(&mut program, "End program …");
@@ -2500,6 +2512,7 @@ fn the_tree_can_be_opened_and_closed() {
     assert!(program.button("web  901  (+1)").is_some());
     // In a small window the details are below the list.
     program.size = vec2(640.0, 480.0);
+    program.wait();
     click(&mut program, "web  901  (+1)");
     assert!(program.button("Pause").is_some());
     assert!(shows(&program, "web and 1 below it"));
