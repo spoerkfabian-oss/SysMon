@@ -191,15 +191,19 @@
   its notes, and the update window reads them from there.
 - 2027-01-01: A menu belongs to its program and not to its line, because the list sorts itself anew every second
   (`ui/menu.rs`). Else a click could hit another program.
-- 2027-01-02, after the audit: what cannot be written stays in memory (at most a day of minutes and 30 days of use
+- 2027-01-01, after the audit: what cannot be written stays in memory (at most a day of minutes and 30 days of use
   per program) and is tried again every minute; settings every 30 seconds while a window is open. The hint about the
   kept values is a message of the desktop, so it comes only if warnings are switched on.
-- 2027-01-02, after the audit: running services that cannot be started by hand get the button "Stop …" (the owner's
+- 2027-01-01, after the audit: at most 600 samples wait for a window that does not take them; then the oldest are
+  dropped. An NVIDIA card whose driver hangs is shown with "No answer"; this fix is part of the commit about priorities.
+- 2027-01-01, after the audit: the GitHub Actions are pinned to full commit ids. The release already depends on the
+  tests: its packages come from a job that runs `scripts/check.sh` first.
+- 2027-01-01, after the audit: running services that cannot be started by hand get the button "Stop …" (the owner's
   choice). The question warns that they cannot be started again by hand. Protected services stay protected.
-- 2027-01-02, after the audit: raising a priority starts SysMon itself with `pkexec` instead of `renice`. It checks
+- 2027-01-01, after the audit: raising a priority starts SysMon itself with `pkexec` instead of `renice`. It checks
   again after the password that these are the same processes of the same user. As with saving the memory, only the
   installed package can do that, because files in the user's own folders could have been changed by other programs.
-- 2027-01-02, after the audit: a duplicate is compared byte by byte with another copy right before the trash.
+- 2027-01-01, after the audit: a duplicate is compared byte by byte with another copy right before the trash.
 - 2027-01-01: While an app is being opened again, no second restart can begin. Two could open it twice.
 - 2027-01-01: Peaks are only looked for when new values arrive. With 500 processes it takes 8 ms, which was too much for
   each picture of the window. Measured with `speed_of_the_pages`: every page now takes about 1 ms or less.
@@ -272,3 +276,9 @@
 - The checksum of an update comes from the same GitHub account as the file. It finds damage, but does
   not help if somebody takes over the account. Signed packages would.
 - The password window (`pkexec`) and the menu entry must still be checked on the owner's computer.
+- From the audit of 2027-01-01, rare and only listed: sums of absurdly large values could overflow; settings, history and
+  autostart files are read whatever their size; a process that ends while its details are read could mix with a new one
+  of the same number; a scan of very many files has no limit for its memory; facts about the processor are read again
+  only if the number of cores changes; between the last check and `gio trash` a path could still be exchanged.
+  Hanging network drives: later. Not true for the user: the size in `Progress` stays the same after a removal, but it is
+  only shown while a scan runs.

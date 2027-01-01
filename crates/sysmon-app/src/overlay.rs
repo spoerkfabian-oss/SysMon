@@ -7,7 +7,6 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
@@ -16,6 +15,7 @@ use sysmon_sensors::Snapshot;
 
 use crate::background;
 use crate::history::cpu_temperature;
+use crate::monitor::Samples;
 use crate::settings::{Corner, Settings};
 use crate::state::{Heat, gpu_heat, sensor_heat};
 use crate::trace::Traced;
@@ -142,7 +142,7 @@ pub(crate) fn run() -> Result<()> {
 }
 
 struct Overlay {
-    samples: Receiver<Snapshot>,
+    samples: Samples,
     snapshot: Option<Snapshot>,
     settings: PathBuf,
     /// Place and size that the window was told last.
@@ -151,7 +151,7 @@ struct Overlay {
 
 impl eframe::App for Overlay {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if let Some(newest) = self.samples.try_iter().last() {
+        if let Some(newest) = self.samples.newest() {
             self.snapshot = Some(newest);
         }
         ctx.request_repaint_after(SETTINGS_INTERVAL);

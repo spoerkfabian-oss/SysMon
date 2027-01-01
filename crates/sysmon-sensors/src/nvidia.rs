@@ -285,6 +285,24 @@ mod tests {
     }
 
     #[test]
+    fn a_sleeping_card_keeps_its_name_but_no_values() {
+        let id = GpuId::parse("0000:01:00.0").unwrap();
+        let awake = Gpu {
+            id,
+            name: Some("GTX".into()),
+            load: Some(5.0),
+            ..Gpu::default()
+        };
+        let expected = Gpu {
+            load: None,
+            ..awake.clone()
+        };
+        let cards = |old: &[Gpu]| without_values(&[id], old).collect::<Vec<_>>();
+        assert_eq!(cards(&[awake]), [expected]);
+        assert_eq!(cards(&[])[0].name, None);
+    }
+
+    #[test]
     fn a_card_without_an_answer_keeps_its_name_but_no_values() {
         let dir = tempfile::tempdir().unwrap();
         let device = dir.path().join("bus/pci/devices/0000:01:00.0");

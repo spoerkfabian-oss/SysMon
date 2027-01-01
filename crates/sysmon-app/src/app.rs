@@ -9,13 +9,13 @@ use std::thread;
 use std::time::Duration;
 
 use sysmon_scan::{DuplicateSearch, ScanHandle, Work};
-use sysmon_sensors::{Details, Insight, ProcessId, Snapshot, addresses, connections};
+use sysmon_sensors::{Details, Insight, ProcessId, addresses, connections};
 use trace_client::zone;
 
 use crate::apps::{self, Apps};
 use crate::drives::DriveInfo;
 use crate::launch::{self, Launch};
-use crate::monitor::Wishes;
+use crate::monitor::{Samples, Wishes};
 use crate::package::Source;
 use crate::picker;
 use crate::services::Service;
@@ -42,7 +42,7 @@ pub(crate) struct App {
     cache: Cache,
     scan: Option<(Generation, ScanHandle)>,
     duplicates: Option<(Generation, DuplicateSearch)>,
-    samples: Option<Receiver<Snapshot>>,
+    samples: Option<Samples>,
     drives: Option<Receiver<Vec<DriveInfo>>>,
     /// The open window for choosing a folder.
     picker: Option<Receiver<Option<PathBuf>>>,
@@ -191,7 +191,7 @@ impl App {
     }
 
     /// Shows the samples that arrive here.
-    pub(crate) fn watch(&mut self, samples: Receiver<Snapshot>) {
+    pub(crate) fn watch(&mut self, samples: Samples) {
         self.samples = Some(samples);
     }
 
@@ -711,7 +711,7 @@ impl App {
     /// Takes over what the background threads have found out.
     pub(crate) fn news(&mut self) {
         zone!("Take over news");
-        while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
+        while let Some(sample) = self.samples.as_ref().and_then(Samples::next) {
             self.act(Action::Sample(Box::new(sample)));
             self.retry_settings(SETTINGS_RETRY);
         }
