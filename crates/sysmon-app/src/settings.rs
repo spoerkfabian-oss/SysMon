@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -270,6 +271,8 @@ pub(crate) struct Store {
     file: PathBuf,
     /// What the user has changed and is not in the file yet: the settings before and after.
     unsaved: Mutex<Vec<(Settings, Settings)>>,
+    /// When saving failed last, if it has not worked since.
+    failed: Mutex<Option<Instant>>,
     writing: Mutex<()>,
 }
 
@@ -278,6 +281,7 @@ impl Store {
         Self {
             file,
             unsaved: Mutex::default(),
+            failed: Mutex::default(),
             writing: Mutex::default(),
         }
     }
@@ -288,14 +292,26 @@ impl Store {
         self.unsaved().push((before, after));
     }
 
-    /// Writes what was changed. What cannot be written is given up.
+    /// Writes what was changed. What cannot be written stays for the next time.
     pub(crate) fn save(&self) -> io::Result<()> {
         let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let changes = std::mem::take(&mut *self.unsaved());
         if changes.is_empty() {
             return Ok(());
         }
-        self.with(&changes).save(&self.file)
+        let result = self.with(&changes).save(&self.file);
+        if result.is_err() {
+            // Newer changes may have come meanwhile. They count more, so they stay behind these.
+            self.unsaved().splice(0..0, changes);
+        }
+        *self.failed() = result.is_err().then(Instant::now);
+        result
+    }
+
+    /// Whether saving failed this long ago, so that it is time to try again.
+    pub(crate) fn should_retry(&self, pause: Duration) -> bool {
+        self.failed()
+            .is_some_and(|failed| failed.elapsed() >= pause)
     }
 
     /// The settings that count now. Another window may have changed them.
@@ -312,6 +328,10 @@ impl Store {
             merge(&mut json, &before.json(), &after.json());
         }
         Settings::read(&json)
+    }
+
+    fn failed(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn unsaved(&self) -> MutexGuard<'_, Vec<(Settings, Settings)>> {
@@ -376,6 +396,36 @@ mod tests {
         assert_eq!(Settings::load(&file), Settings::default());
         fs::write(&file, "{ broken").unwrap();
         assert_eq!(Settings::load(&file), Settings::default());
+    }
+
+    #[test]
+    fn what_cannot_be_saved_is_kept_and_saved_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("config");
+        // No folder can be made where a file is.
+        fs::write(&folder, "").unwrap();
+        let store = Store::new(folder.join("settings.json"));
+        let usual = Settings::default();
+        let first = Settings {
+            warn: false,
+            heat: false,
+            ..usual
+        };
+        store.change(usual, first);
+        assert!(!store.should_retry(Duration::ZERO));
+        assert!(store.save().is_err());
+        assert!(store.should_retry(Duration::ZERO));
+        assert!(!store.should_retry(Duration::from_secs(3600)));
+        assert_eq!(store.load(), first);
+        let second = Settings {
+            heat: true,
+            ..first
+        };
+        store.change(first, second);
+        fs::remove_file(&folder).unwrap();
+        store.save().unwrap();
+        assert!(!store.should_retry(Duration::ZERO));
+        assert_eq!(Settings::load(&folder.join("settings.json")), second);
     }
 
     #[test]

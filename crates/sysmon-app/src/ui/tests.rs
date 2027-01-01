@@ -1909,7 +1909,7 @@ fn settings_are_kept_and_shared_between_windows() {
 }
 
 #[test]
-fn settings_that_cannot_be_saved_are_not_shown_as_changed() {
+fn settings_that_cannot_be_saved_are_tried_again() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config"), "a file, not a folder").unwrap();
     let mut program = program();
@@ -1924,9 +1924,18 @@ fn settings_that_cannot_be_saved_are_not_shown_as_changed() {
     };
     program.app.act(Action::ChangeSettings(off));
     program.app.finish_jobs();
-    assert_eq!(program.app.state.settings, Settings::default());
+    assert_eq!(program.app.state.settings, off, "it still counts here");
     program.wait();
-    assert!(shows(&program, "could not be changed"));
+    assert!(shows(&program, "could not be saved"));
+    fs::remove_file(dir.path().join("config")).unwrap();
+    program.app.retry_settings(Duration::ZERO);
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "The settings are saved now."));
+    assert_eq!(
+        Settings::load(&dir.path().join("config/settings.json")),
+        off
+    );
 }
 
 #[test]

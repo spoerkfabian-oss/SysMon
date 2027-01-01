@@ -191,6 +191,10 @@
   its notes, and the update window reads them from there.
 - 2027-01-01: A menu belongs to its program and not to its line, because the list sorts itself anew every second
   (`ui/menu.rs`). Else a click could hit another program.
+- 2027-01-02, after the audit: what cannot be written stays in memory (at most a day of minutes and 30 days of use
+  per program) and is tried again every minute; settings every 30 seconds while a window is open. The hint about the
+  kept values is a message of the desktop, so it comes only if warnings are switched on.
+- 2027-01-02, after the audit: a duplicate is compared byte by byte with another copy right before the trash.
 - 2027-01-01: While an app is being opened again, no second restart can begin. Two could open it twice.
 - 2027-01-01: Peaks are only looked for when new values arrive. With 500 processes it takes 8 ms, which was too much for
   each picture of the window. Measured with `speed_of_the_pages`: every page now takes about 1 ms or less.

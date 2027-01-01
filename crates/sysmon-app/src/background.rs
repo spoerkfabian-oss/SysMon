@@ -24,7 +24,7 @@ use crate::archive::{self, Archive};
 use crate::settings::Settings;
 use crate::tray::Tray;
 use crate::usage::{self, Usage};
-use crate::warnings::{Watch, problems, show};
+use crate::warnings::{Watch, problems, show, unsaved};
 use crate::{drives, format, monitor, table};
 
 const OPTION: &str = "--background";
@@ -105,7 +105,7 @@ pub(crate) fn run() -> Result<()> {
         if settings.history {
             let kept = archive.get_or_insert_with(|| archive::folder().map(Archive::new));
             if let Some(kept) = kept {
-                // Without space on the drive a minute is missing. The next one is tried again.
+                // What could not be written is tried again. The user is told below.
                 let _ = kept.add(table::now(), table::measure(&snapshot));
             }
         } else {
@@ -124,7 +124,12 @@ pub(crate) fn run() -> Result<()> {
         if let Some(icon) = &icon {
             icon.update(&snapshot);
         }
-        let wrong = problems(settings, &snapshot, &drives);
+        let mut wrong = problems(settings, &snapshot, &drives);
+        let values = archive.as_ref().and_then(Option::as_ref);
+        let values = values.and_then(Archive::problem);
+        let uses = programs.as_ref().and_then(Option::as_ref);
+        let failed = values.or_else(|| uses.and_then(Usage::problem));
+        wrong.extend(failed.filter(|_| settings.warn).map(unsaved));
         for problem in watch.due(snapshot.time, wrong) {
             if show(&problem) {
                 watch.told(&problem);

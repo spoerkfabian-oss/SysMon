@@ -3,7 +3,7 @@
 //!
 //! Only names and sums are kept, never commands, files or window titles.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -189,7 +189,7 @@ pub(crate) fn delete(folder: &Path) -> io::Result<()> {
 }
 
 /// The last deletion, or nothing if there was none.
-fn deletion(folder: &Path) -> Option<String> {
+pub(crate) fn deletion(folder: &Path) -> Option<String> {
     fs::read_to_string(folder.join(DELETED)).ok()
 }
 
@@ -276,6 +276,8 @@ pub(crate) struct Usage {
     folder: PathBuf,
     date: Date,
     day: Day,
+    /// Days that are over, but could not be written yet. The oldest first.
+    waiting: VecDeque<(Date, Day)>,
     /// The time of the last sample.
     last: Option<Duration>,
     /// The time of the last writing, or of the start.
@@ -284,6 +286,8 @@ pub(crate) struct Usage {
     has_file: bool,
     /// The deletion that was noticed last.
     deletion: Option<String>,
+    /// Why the last writing failed, if it did.
+    problem: Option<String>,
 }
 
 impl Usage {
@@ -293,10 +297,12 @@ impl Usage {
             folder,
             date: today,
             day: Day::default(),
+            waiting: VecDeque::new(),
             last: None,
             written: None,
             has_file: false,
             deletion: None,
+            problem: None,
         };
         usage.deletion = deletion(&usage.folder);
         usage.open(today);
@@ -316,6 +322,13 @@ impl Usage {
         let mut result = Ok(());
         if today != self.date {
             result = self.finish();
+            if result.is_err() {
+                let day = std::mem::take(&mut self.day);
+                self.waiting.push_back((self.date, day));
+                if self.waiting.len() > DAYS as usize {
+                    self.waiting.pop_front();
+                }
+            }
             self.open(today);
             self.written = Some(now);
         }
@@ -340,23 +353,43 @@ impl Usage {
         if deletion != self.deletion {
             self.deletion = deletion;
             self.day = Day::default();
+            self.waiting.clear();
             self.has_file = false;
         }
     }
 
-    /// Writes what is there.
+    /// Writes what is there. What cannot be written stays for the next time.
     pub(crate) fn finish(&mut self) -> io::Result<()> {
+        let result = self.write_all();
+        self.problem = result.as_ref().err().map(io::Error::to_string);
+        result
+    }
+
+    /// Why the last writing failed, if it did.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    fn write_all(&mut self) -> io::Result<()> {
         self.notice_deletion();
-        let path = file(&self.folder, self.date);
         fs::create_dir_all(&self.folder)?;
         if !self.has_file {
             delete_old(&self.folder, self.date)?;
         }
-        // In one step, so that nobody ever reads half of it.
-        let mut new = tempfile::NamedTempFile::new_in(&self.folder)?;
-        new.write_all(self.day.text().as_bytes())?;
-        new.persist(path)?;
+        while let Some((date, day)) = self.waiting.front() {
+            self.write(*date, day)?;
+            self.waiting.pop_front();
+        }
+        self.write(self.date, &self.day)?;
         self.has_file = true;
+        Ok(())
+    }
+
+    /// In one step, so that nobody ever reads half of it.
+    fn write(&self, date: Date, day: &Day) -> io::Result<()> {
+        let mut new = tempfile::NamedTempFile::new_in(&self.folder)?;
+        new.write_all(day.text().as_bytes())?;
+        new.persist(file(&self.folder, date))?;
         Ok(())
     }
 }
@@ -535,6 +568,32 @@ mod tests {
         let mut days: Vec<_> = load(dir.path()).into_iter().map(|(day, _)| day).collect();
         days.sort_unstable();
         assert_eq!(days, [TODAY, tomorrow]);
+    }
+
+    #[test]
+    fn a_day_that_cannot_be_written_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("history");
+        let mut usage = Usage::new(folder.clone(), TODAY);
+        // No folder can be made where a file is.
+        fs::write(&folder, "").unwrap();
+        let processes = [process(1, "web", None, 100.0)];
+        usage.add(TODAY, &sample(10, &processes)).unwrap();
+        usage.add(TODAY, &sample(20, &processes)).unwrap();
+        let tomorrow = TODAY.tomorrow().unwrap();
+        assert!(usage.add(tomorrow, &sample(30, &processes)).is_err());
+        assert!(usage.problem().is_some());
+        fs::remove_file(&folder).unwrap();
+        usage.finish().unwrap();
+        assert!(usage.problem().is_none());
+        let mut days = load(&folder);
+        days.sort_by_key(|(day, _)| *day);
+        let open = |(day, _): &(Date, Day)| {
+            let lines = lines(&days, &Apps::default(), *day, 1);
+            (*day, lines[0].amounts.open)
+        };
+        let open: Vec<_> = days.iter().map(open).collect();
+        assert_eq!(open, [(TODAY, 10.0), (tomorrow, 10.0)]);
     }
 
     #[test]

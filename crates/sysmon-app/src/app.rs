@@ -34,6 +34,8 @@ use crate::{
 const APP_ENDS: Duration = Duration::from_millis(if cfg!(test) { 4 } else { 2000 });
 /// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
+/// The pause before settings that could not be saved are tried again.
+const SETTINGS_RETRY: Duration = Duration::from_secs(30);
 
 pub(crate) struct App {
     pub(crate) state: State,
@@ -520,33 +522,7 @@ impl App {
                     return;
                 };
                 store.change(before, after);
-                let (start, start_overlay) = (self.start_background, self.start_overlay);
-                let check_icon = self.check_icon;
-                self.start_job(step!("Save the settings"), move || {
-                    let saved = store.save();
-                    let settings = store.load();
-                    // What is switched off reads the settings and ends itself.
-                    let start_all = || {
-                        if settings.needs_background() {
-                            start().map_err(|error| ("the part without a window", error))?;
-                        }
-                        if settings.overlay.is_some() {
-                            start_overlay().map_err(|error| ("the small display", error))?;
-                        }
-                        // Last, because this only looks and starts nothing.
-                        if settings.icon {
-                            check_icon().map_err(|error| ("the icon beside the clock", error))?;
-                        }
-                        Ok(())
-                    };
-                    let problem = match saved {
-                        Err(error) => Some(format!("This could not be changed ({error}).")),
-                        Ok(()) => start_all().err().map(|(part, error)| {
-                            format!("Saved, but {part} could not be started ({error}).")
-                        }),
-                    };
-                    Some(Action::SettingsLoaded(settings, problem))
-                });
+                self.save_settings(store, false);
             }
             Effect::OpenWindow => self.open(&[]),
             Effect::OpenMini => self.open(&[mini::OPTION]),
@@ -677,11 +653,67 @@ impl App {
         }
     }
 
+    /// Saves the settings once more if that failed at least this long ago.
+    pub(crate) fn retry_settings(&mut self, pause: Duration) {
+        let store = self.store.clone();
+        if let Some(store) = store.filter(|store| store.should_retry(pause)) {
+            self.save_settings(store, true);
+        }
+    }
+
+    /// Saves what was changed, `again` if that failed before, and starts what is switched on.
+    fn save_settings(&mut self, store: Arc<Store>, again: bool) {
+        let (start, start_overlay) = (self.start_background, self.start_overlay);
+        let check_icon = self.check_icon;
+        self.start_job(step!("Save the settings"), move || {
+            let saved = store.save();
+            let saved_now = saved.is_ok();
+            let settings = store.load();
+            // What is switched off reads the settings and ends itself.
+            let start_all = || {
+                if settings.needs_background() {
+                    start().map_err(|error| ("the part without a window", error))?;
+                }
+                if settings.overlay.is_some() {
+                    start_overlay().map_err(|error| ("the small display", error))?;
+                }
+                // Last, because this only looks and starts nothing.
+                if settings.icon {
+                    check_icon().map_err(|error| ("the icon beside the clock", error))?;
+                }
+                Ok(())
+            };
+            let problem = match saved {
+                Err(error) => Some(format!(
+                    "This could not be saved ({error}). It counts for this window, and \
+                     SysMon tries again."
+                )),
+                Ok(()) => start_all().err().map(|(part, error)| {
+                    format!("Saved, but {part} could not be started ({error}).")
+                }),
+            };
+            match (again, saved_now, problem) {
+                // It was told already that this does not work.
+                (true, false, _) => None,
+                (true, true, None) => Some(Action::SettingsSaved),
+                (.., problem) => Some(Action::SettingsLoaded(settings, problem)),
+            }
+        });
+    }
+
+    /// The program ends. Tries a last time to save what is not saved yet.
+    pub(crate) fn save_at_end(&self) {
+        if let Some(store) = &self.store {
+            let _ = store.save();
+        }
+    }
+
     /// Takes over what the background threads have found out.
     pub(crate) fn news(&mut self) {
         zone!("Take over news");
         while let Some(sample) = self.samples.as_ref().and_then(|s| s.try_recv().ok()) {
             self.act(Action::Sample(Box::new(sample)));
+            self.retry_settings(SETTINGS_RETRY);
         }
         while let Ok(news) = self.results.1.try_recv() {
             self.finish_job(news);

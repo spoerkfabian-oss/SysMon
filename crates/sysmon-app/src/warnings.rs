@@ -100,6 +100,18 @@ pub(crate) fn problems(
     problems
 }
 
+/// The values of the last days cannot be written.
+pub(crate) fn unsaved(reason: &str) -> Problem {
+    Problem {
+        key: "unsaved".into(),
+        title: "Values could not be saved".into(),
+        text: format!(
+            "{reason}. SysMon keeps the values of the last days in memory and tries again every minute."
+        ),
+        urgent: false,
+    }
+}
+
 fn percent(part: u64, all: u64) -> u64 {
     (u128::from(part) * 100 / u128::from(all.max(1))) as u64
 }

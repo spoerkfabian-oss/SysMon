@@ -3,6 +3,7 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- If values of the last days or settings cannot be saved, SysMon keeps them, tells you and tries again.
 - Disk space: before a duplicate goes to the trash, SysMon compares it completely with another copy once more.
 - Processes: apps in folders with spaces in their name are recognised.
 - Processes: an app with a damaged icon no longer keeps SysMon from finding all others.

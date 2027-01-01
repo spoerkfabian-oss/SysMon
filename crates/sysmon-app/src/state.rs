@@ -235,6 +235,8 @@ pub(crate) enum Action {
     TestWarning,
     /// What is really in the settings file, and what went wrong.
     SettingsLoaded(Settings, Option<String>),
+    /// It failed before, but now it has worked.
+    SettingsSaved,
     /// Good news, or else a problem, for the settings window.
     SettingsReport(Result<String, String>),
     CheckUpdate(Asked),
@@ -1300,9 +1302,12 @@ impl State {
             }
             Action::SettingsLoaded(settings, problem) => {
                 self.use_settings(settings);
-                if let (Some(window), Some(problem)) = (&mut self.settings_window, problem) {
-                    window.message = Some(Err(problem));
+                if let Some(problem) = problem {
+                    self.tell_of_settings(Err(problem));
                 }
+            }
+            Action::SettingsSaved => {
+                self.tell_of_settings(Ok("The settings are saved now.".into()))
             }
             Action::CloseSettings => self.settings_window = None,
             Action::ShowGraph(page, name, shown) => {
@@ -1323,10 +1328,7 @@ impl State {
             Action::OpenMini => return Some(Effect::OpenMini),
             Action::NotOpened(reason) => {
                 let text = format!("The window could not be opened ({reason}).");
-                match &mut self.settings_window {
-                    Some(window) => window.message = Some(Err(text)),
-                    None => self.table_message = Some(Err(text)),
-                }
+                self.tell_of_settings(Err(text));
             }
             Action::StayOnTop(on_top) => {
                 let mut settings = self.settings;
@@ -1720,6 +1722,14 @@ impl State {
             step: TrashStep::Checking,
         });
         Some(effect)
+    }
+
+    /// In the window for settings, or in the main one if that is closed.
+    fn tell_of_settings(&mut self, message: Result<String, String>) {
+        match &mut self.settings_window {
+            Some(window) => window.message = Some(message),
+            None => self.table_message = Some(message),
+        }
     }
 
     /// Whether this can be moved to the trash now, as far as the state knows.

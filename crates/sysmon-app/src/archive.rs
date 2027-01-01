@@ -3,7 +3,7 @@
 //!
 //! Every line is JSON. A line with `columns` tells what the numbers in the next lines mean.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -11,11 +11,14 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::table::{Column, Measured, Table};
+use crate::usage::deletion;
 
 const MINUTE: i64 = 60;
 const DAY: i64 = 24 * 60 * MINUTE;
 /// Older files are deleted.
 pub(crate) const DAYS: i64 = 30;
+/// So many minutes wait at most if they cannot be written.
+const MOST_WAITING: usize = 24 * 60;
 const PREFIX: &str = "values-";
 const ENDING: &str = ".jsonl";
 
@@ -111,19 +114,36 @@ pub(crate) struct Archive {
     /// For each column the sum and the count of its values.
     sums: Vec<(f64, u32)>,
     places: HashMap<String, usize>,
+    /// Minutes that are over, but not written yet. The oldest first.
+    waiting: VecDeque<Minute>,
+    /// The deletion that was noticed last.
+    deletion: Option<String>,
     /// The file and the columns that were written last.
     written: Option<(PathBuf, Vec<Column>)>,
+    /// Why the last writing failed, if it did.
+    problem: Option<String>,
+}
+
+/// The averages of one minute.
+struct Minute {
+    /// Seconds since 1970.
+    time: i64,
+    columns: Vec<Column>,
+    values: Vec<Option<f64>>,
 }
 
 impl Archive {
     pub(crate) fn new(folder: PathBuf) -> Self {
         Self {
+            deletion: deletion(&folder),
+            waiting: VecDeque::new(),
             folder,
             minute: 0,
             columns: Vec::new(),
             sums: Vec::new(),
             places: HashMap::new(),
             written: None,
+            problem: None,
         }
     }
 
@@ -151,26 +171,63 @@ impl Archive {
         result
     }
 
-    /// Writes what is there.
+    /// Writes what is there. What cannot be written waits for the next time.
     pub(crate) fn finish(&mut self) -> io::Result<()> {
         self.places.clear();
         let columns = std::mem::take(&mut self.columns);
         let sums = std::mem::take(&mut self.sums);
-        if sums.iter().all(|(_, count)| *count == 0) {
-            return Ok(());
+        // What the user has deleted must not come back.
+        let deletion = deletion(&self.folder);
+        if deletion != self.deletion {
+            self.deletion = deletion;
+            self.waiting.clear();
         }
-        let time = self.minute * MINUTE;
-        let day = time.div_euclid(DAY);
-        let path = file(&self.folder, day);
+        if sums.iter().any(|(_, count)| *count > 0) {
+            let average = |(sum, count): (f64, u32)| {
+                let average = sum / f64::from(count);
+                (count > 0).then(|| (average * 1000.0).round() / 1000.0)
+            };
+            self.waiting.push_back(Minute {
+                time: self.minute * MINUTE,
+                columns,
+                values: sums.into_iter().map(average).collect(),
+            });
+        }
+        if self.waiting.len() > MOST_WAITING {
+            self.waiting.pop_front();
+        }
+        self.problem = None;
+        while let Some(minute) = self.waiting.pop_front() {
+            if let Err(error) = self.write(&minute) {
+                self.waiting.push_front(minute);
+                self.problem = Some(error.to_string());
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Why the last writing failed, if it did.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    fn write(&mut self, minute: &Minute) -> io::Result<()> {
+        let Minute {
+            time,
+            columns,
+            values,
+        } = minute;
+        let path = file(&self.folder, time.div_euclid(DAY));
         if self.written.as_ref().is_none_or(|(old, _)| *old != path) {
             fs::create_dir_all(&self.folder)?;
-            delete_old(&self.folder, time)?;
+            delete_old(&self.folder, *time)?;
         }
         let mut output = File::options().append(true).create(true).open(&path)?;
         let known = self
             .written
             .as_ref()
-            .is_some_and(|(old, before)| *old == path && *before == columns);
+            .is_some_and(|(old, before)| *old == path && before == columns);
         let mut text = String::new();
         // The user may have deleted the file in the meantime.
         if !known || output.metadata()?.len() == 0 {
@@ -178,16 +235,11 @@ impl Archive {
             // The line before may have been cut off by a power failure.
             text = format!("\n{}\n", json!({ "columns": pairs }));
         }
-        let average = |(sum, count): (f64, u32)| {
-            let average = sum / f64::from(count);
-            (count > 0).then(|| (average * 1000.0).round() / 1000.0)
-        };
-        let values: Vec<_> = sums.into_iter().map(average).collect();
         text.push_str(&format!("{}\n", json!({ "time": time, "values": values })));
         // Only counts as written if everything was.
         self.written = None;
         output.write_all(text.as_bytes())?;
-        self.written = Some((path, columns));
+        self.written = Some((path, columns.clone()));
         Ok(())
     }
 }
@@ -266,5 +318,37 @@ mod tests {
         output.write_all(b"{\"time\":17280").unwrap();
         write(START + 120, 2.0);
         assert_eq!(load(dir.path(), 0).len(), 2);
+    }
+
+    #[test]
+    fn what_cannot_be_written_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("history");
+        let mut archive = Archive::new(folder.clone());
+        // No folder can be made where a file is.
+        fs::write(&folder, "").unwrap();
+        let mut add =
+            |minute: i64| archive.add(START + minute * 60, measured(&[("a", Some(minute as f32))]));
+        add(0).unwrap();
+        assert!(add(1).is_err() && add(2).is_err());
+        fs::remove_file(&folder).unwrap();
+        add(3).unwrap();
+        let expected = format!(
+            "\u{feff}Time,\"a title\"\n{START},0\n{},1\n{},2\n",
+            START + 60,
+            START + 120
+        );
+        assert_eq!(text(&load(&folder, 0)), expected);
+
+        // What the user deletes meanwhile does not come back.
+        let path = file(&folder, 20_000);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(add(4).is_err());
+        crate::usage::delete(&folder).unwrap();
+        fs::remove_dir(&path).unwrap();
+        add(5).unwrap();
+        let expected = format!("\u{feff}Time,\"a title\"\n{},4\n", START + 240);
+        assert_eq!(text(&load(&folder, 0)), expected);
     }
 }
