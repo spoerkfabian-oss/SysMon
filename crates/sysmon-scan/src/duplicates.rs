@@ -17,6 +17,7 @@ use std::time::SystemTime;
 use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
 
+use crate::Work;
 use crate::category::Special;
 use crate::tree::{Kind, NodeId, Tree};
 
@@ -139,15 +140,23 @@ impl Drop for DuplicateSearch {
 
 /// Starts to compare files in the background. Only reads them.
 pub fn find_duplicates(files: Vec<(NodeId, PathBuf)>) -> DuplicateSearch {
+    find_duplicates_on(files, crate::spawn)
+}
+
+/// Like [`find_duplicates`], but `spawn` has to run the work on a thread of its choice.
+pub fn find_duplicates_on(
+    files: Vec<(NodeId, PathBuf)>,
+    spawn: impl FnOnce(Work),
+) -> DuplicateSearch {
     let shared = Arc::new(Shared::default());
     let (sender, result) = channel();
     let search = Arc::clone(&shared);
-    std::thread::spawn(move || {
+    spawn(Box::new(move || {
         if let Some(found) = run(files, &search) {
             // Nobody listens any more after a cancel.
             let _ = sender.send(found);
         }
-    });
+    }));
     DuplicateSearch { shared, result }
 }
 

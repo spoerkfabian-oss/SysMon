@@ -32,3 +32,6 @@ thiserror.workspace = true
 trace-client.workspace = true
 ureq.workspace = true
 winit.workspace = true
+
+[dev-dependencies]
+trace-format.workspace = true

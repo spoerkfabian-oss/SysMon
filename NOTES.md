@@ -169,6 +169,10 @@
   or with a real game.
 - 2026-12-24: Timesaver's client is pinned to its build-13, which can show several programs at once. SysMon
   gives it its name and build number, nothing else.
+- 2027-01-01: Every long step has a fixed name for Timesaver (the owner wants this in all apps): `start_job` and the
+  scans need one. Never names of files or programs. Each job has a thread of its own, so the lines in Timesaver are
+  used again (`Tracer::measure`), else a long session would have hundreds of them. The background process is still
+  not measured. The time of "Choose a place …" contains the waiting for the user.
 - 2026-12-26: Looking for open graphics devices needs a look at all files of a program. So each known
   program has its turn every 5 seconds, new ones at once. The background process never does it.
 - 2026-12-26: Type and speed of the memory come from `/run/udev/data/+dmi:id`, because the table of the

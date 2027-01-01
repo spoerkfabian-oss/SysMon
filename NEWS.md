@@ -3,6 +3,7 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- While Timesaver is open and shows "Live", it now also sees the long steps of SysMon, such as a scan or the search for duplicates.
 - Processes: the lists use the whole width of a big window.
 - Processes, for experts: where Linux lets only an administrator save the memory of a program, SysMon now asks for the password.
 - Saving the memory of a program that is only just starting never gives an empty file.

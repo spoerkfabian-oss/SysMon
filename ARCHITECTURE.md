@@ -52,7 +52,7 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `background` | The process without a window that warns and keeps values (`--background`). One per user, ends after logging out |
 | `warnings` | Pure decisions about what is wrong and when to tell it; sends messages with `gdbus` |
 | `settings` | What is switched on, in `~/.config/sysmon-desktop/settings.json` |
-| `trace` | Lets Timesaver measure the window and the sensor thread, only while it is open |
+| `trace` | Lets Timesaver measure the window, the sensor thread and every long step in the background, only while it is open. Steps have fixed names |
 | `handbook` | The chapters of the handbook. The text is in `handbook.md` and becomes blocks once; `ui::handbook` draws them |
 | `heat` | Names the parts that are too hot |
 | `files` | Shows files in the file manager |

@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use sysmon_scan::{DuplicateSearch, ScanHandle};
+use sysmon_scan::{DuplicateSearch, ScanHandle, Work};
 use sysmon_sensors::{Details, Insight, ProcessId, Snapshot, addresses, connections};
 use trace_client::zone;
 
@@ -21,7 +21,7 @@ use crate::services::Service;
 use crate::settings::{Settings, Store};
 use crate::state::{Action, Connections, Effect, Generation, More, Recording, State};
 use crate::table::{self, Saved, Table};
-use crate::trace::Tracer;
+use crate::trace::{Step, Tracer, step};
 use crate::ui::{self, Cache};
 use crate::users::Account;
 use crate::{
@@ -175,7 +175,7 @@ impl App {
             return;
         };
         if let Some(folder) = self.archive.clone() {
-            self.start_job(move || {
+            self.start_job(step!("Delete old values"), move || {
                 // Also when no new values are kept. What fails is tried again at the next start.
                 let _ = archive::delete_old(&folder, table::now());
                 let _ = usage::delete_old(&folder, usage::today());
@@ -188,7 +188,7 @@ impl App {
         self.store = Some(Arc::new(Store::new(file)));
         if self.state.settings.needs_background() {
             let start = self.start_background;
-            self.start_job(move || {
+            self.start_job(step!("Start the part without a window"), move || {
                 // Nobody has asked for it, so a problem is no news. The settings window
                 // tells it when something is changed there.
                 let _ = start();
@@ -197,7 +197,7 @@ impl App {
         }
         if self.state.settings.overlay.is_some() {
             let start = self.start_overlay;
-            self.start_job(move || {
+            self.start_job(step!("Start the small display"), move || {
                 let _ = start();
                 None
             });
@@ -306,11 +306,20 @@ impl App {
         match effect {
             // Dropping the handle of an old scan cancels it.
             Effect::StartScan(generation, path) => {
-                self.scan = Some((generation, sysmon_scan::start(path)));
+                self.scan = Some((
+                    generation,
+                    sysmon_scan::start_on(path, self.measured(step!("Scan"))),
+                ));
             }
             Effect::CancelScan => self.scan = None,
             Effect::FindDuplicates(generation, files) => {
-                self.duplicates = Some((generation, sysmon_scan::find_duplicates(files)));
+                self.duplicates = Some((
+                    generation,
+                    sysmon_scan::find_duplicates_on(
+                        files,
+                        self.measured(step!("Look for duplicates")),
+                    ),
+                ));
             }
             Effect::CancelDuplicates => self.duplicates = None,
             Effect::PickFolder => {
@@ -321,15 +330,19 @@ impl App {
             }
             Effect::FindApps => {
                 let find = self.find_apps;
-                self.start_job(move || Some(Action::AppsFound(find())));
+                self.start_job(step!("Look for apps"), move || {
+                    Some(Action::AppsFound(find()))
+                });
             }
             Effect::CopyText(text) => self.ctx.copy_text(text),
             Effect::ShowInFileManager(path) => {
-                self.start_job(move || files::show(&path).err().map(Action::Problem));
+                self.start_job(step!("Show in the file manager"), move || {
+                    files::show(&path).err().map(Action::Problem)
+                });
             }
             Effect::CheckTrash(target, path, folder, copies) => {
                 let home = self.state.home().map(Path::to_path_buf);
-                self.start_job(move || {
+                self.start_job(step!("Check before the trash"), move || {
                     let result = trash::check(&path, folder, home.as_deref());
                     let result = match copies {
                         Some(copies) => result.and_then(|checked| checked.only_with_copy(copies)),
@@ -340,44 +353,55 @@ impl App {
             }
             Effect::MoveToTrash(target, checked) => {
                 let command = self.trash_command.clone();
-                self.start_job(move || {
+                self.start_job(step!("Move to the trash"), move || {
                     let outcome = trash::move_there(&checked, &command);
                     Some(Action::TrashDone(target, outcome))
                 });
             }
             Effect::EndProcesses(ids, force) => {
-                self.start_job(move || Some(Action::ProcessesEnded(processes::end(&ids, force))));
+                self.start_job(step!("End programs"), move || {
+                    Some(Action::ProcessesEnded(processes::end(&ids, force)))
+                });
             }
             Effect::ControlProcesses(ids, control) => {
-                self.start_job(move || Some(Action::Controlled(control::control(&ids, &control))));
-            }
-            Effect::ReadDetails(choice, ids, expert, source) => self.start_job(move || {
-                let details = Details::read(&ids);
-                let insight = expert.then(|| Insight::read(&ids));
-                let program = details.program.clone();
-                let source = program.zip(details.oldest).map(|(program, id)| {
-                    let known = source.filter(|source| source.program == program);
-                    known.unwrap_or_else(|| Source {
-                        text: package::find(id, &program),
-                        program,
-                    })
+                self.start_job(step!("Control programs"), move || {
+                    Some(Action::Controlled(control::control(&ids, &control)))
                 });
-                let more = More {
-                    details,
-                    insight,
-                    source,
-                };
-                Some(Action::DetailsRead(choice, Box::new(more)))
-            }),
+            }
+            Effect::ReadDetails(choice, ids, expert, source) => {
+                self.start_job(step!("Read the details of a program"), move || {
+                    let details = Details::read(&ids);
+                    let insight = expert.then(|| Insight::read(&ids));
+                    let program = details.program.clone();
+                    let source = program.zip(details.oldest).map(|(program, id)| {
+                        let known = source.filter(|source| source.program == program);
+                        known.unwrap_or_else(|| Source {
+                            text: package::find(id, &program),
+                            program,
+                        })
+                    });
+                    let more = More {
+                        details,
+                        insight,
+                        source,
+                    };
+                    Some(Action::DetailsRead(choice, Box::new(more)))
+                })
+            }
             Effect::CheckDump(id) => {
-                self.start_job(move || Some(Action::DumpChecked(dump::size(id))));
+                self.start_job(step!("Measure the memory of a program"), move || {
+                    Some(Action::DumpChecked(dump::size(id)))
+                });
             }
             Effect::SaveDump(id, name) => {
                 let (save, stop) = (self.save_dump, Arc::clone(&self.stop_dump));
-                self.start_job(move || Some(Action::DumpDone(save(id, &name, &stop))));
+                self.start_job(
+                    step!("Choose a place and save the memory of a program"),
+                    move || Some(Action::DumpDone(save(id, &name, &stop))),
+                );
             }
             Effect::StopDump => self.stop_dump.stop(),
-            Effect::ReadConnections(ids) => self.start_job(move || {
+            Effect::ReadConnections(ids) => self.start_job(step!("Read connections"), move || {
                 Some(Action::ConnectionsRead(Connections {
                     addresses: addresses(),
                     connections: connections(&ids),
@@ -385,14 +409,14 @@ impl App {
             }),
             Effect::ReadLogin => {
                 let folders = self.login.clone();
-                self.start_job(move || {
+                self.start_job(step!("Read the programs at login"), move || {
                     let entries = folders.map(|folders| autostart::list(&folders));
                     Some(Action::LoginRead(entries.unwrap_or_default()))
                 });
             }
             Effect::SwitchLogin(file, on) => {
                 let folders = self.login.clone();
-                self.start_job(move || {
+                self.start_job(step!("Switch a program at login"), move || {
                     let switch = |folders| autostart::switch(&folders, &file, on);
                     let result = folders.map_or(Ok(()), switch);
                     let result = result.map_err(|e| format!("This could not be changed ({e})."));
@@ -401,18 +425,24 @@ impl App {
             }
             Effect::ReadServices => {
                 let find = self.find_services;
-                self.start_job(move || Some(Action::ServicesRead(find())));
+                self.start_job(step!("Read the services"), move || {
+                    Some(Action::ServicesRead(find()))
+                });
             }
             Effect::OrderService(id, order) => {
-                self.start_job(move || Some(Action::SystemChanged(services::order(&id, order))));
+                self.start_job(step!("Change a service"), move || {
+                    Some(Action::SystemChanged(services::order(&id, order)))
+                });
             }
             Effect::ReadUsers => {
                 let find = self.find_users;
-                self.start_job(move || Some(Action::UsersRead(find())));
+                self.start_job(step!("Read the users"), move || {
+                    Some(Action::UsersRead(find()))
+                });
             }
             Effect::ReadUsage => {
                 let folder = self.archive.clone();
-                self.start_job(move || {
+                self.start_job(step!("Load the use per program"), move || {
                     let days = folder.map_or(Vec::new(), |folder| usage::load(&folder));
                     Some(Action::UsageRead(days))
                 });
@@ -424,7 +454,7 @@ impl App {
                 store.change(before, after);
                 let (start, start_overlay) = (self.start_background, self.start_overlay);
                 let check_icon = self.check_icon;
-                self.start_job(move || {
+                self.start_job(step!("Save the settings"), move || {
                     let saved = store.save();
                     let settings = store.load();
                     // What is switched off reads the settings and ends itself.
@@ -454,26 +484,34 @@ impl App {
             Effect::OpenMini => self.open(&[mini::OPTION]),
             Effect::ReadShortcut => {
                 let is_on = self.shortcut.0;
-                self.start_job(move || Some(Action::ShortcutRead(is_on())));
+                self.start_job(step!("Read the keys"), move || {
+                    Some(Action::ShortcutRead(is_on()))
+                });
             }
             Effect::SwitchShortcut(on) => {
                 let switch = self.shortcut.1;
-                self.start_job(move || Some(Action::ShortcutRead(switch(on))));
+                self.start_job(step!("Switch the keys"), move || {
+                    Some(Action::ShortcutRead(switch(on)))
+                });
             }
             Effect::LoadSettings => {
                 if let Some(store) = self.store.clone() {
-                    self.start_job(move || Some(Action::SettingsLoaded(store.load(), None)));
+                    self.start_job(step!("Load the settings"), move || {
+                        Some(Action::SettingsLoaded(store.load(), None))
+                    });
                 }
             }
             Effect::SaveRecording(mut table) => {
                 table.set_start(table::now() - monitor::now().as_secs() as i64);
                 let save = self.save_table;
-                self.start_job(move || Some(Action::RecordingSaved(save(table))));
+                self.start_job(step!("Choose a place and save a recording"), move || {
+                    Some(Action::RecordingSaved(save(table)))
+                });
             }
             Effect::ExportHistory => {
                 let save = self.save_table;
                 let folder = self.archive.clone();
-                self.start_job(move || {
+                self.start_job(step!("Choose a place and save the last days"), move || {
                     let since = table::now() - archive::DAYS * 24 * 60 * 60;
                     let table = folder.map(|folder| archive::load(&folder, since));
                     let table = table.unwrap_or_default();
@@ -487,7 +525,7 @@ impl App {
             Effect::CloseWindow => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Effect::DeleteHistory => {
                 let folder = self.archive.clone();
-                self.start_job(move || {
+                self.start_job(step!("Delete the kept values"), move || {
                     let result = folder.map_or(Ok(()), |folder| {
                         archive::delete(&folder).and(usage::delete(&folder))
                     });
@@ -497,17 +535,21 @@ impl App {
                     }))
                 });
             }
-            Effect::TestWarning => self.start_job(|| {
+            Effect::TestWarning => self.start_job(step!("Send a test message"), || {
                 Some(Action::SettingsReport(match warnings::test() {
                     true => Ok("Sent. You should see it at the edge of the screen.".into()),
                     false => Err("Your desktop did not accept the message.".into()),
                 }))
             }),
             Effect::CheckUpdate(asked, build) => {
-                self.start_job(move || Some(Action::UpdateChecked(asked, update::check(build))));
+                self.start_job(step!("Look for an update"), move || {
+                    Some(Action::UpdateChecked(asked, update::check(build)))
+                });
             }
             Effect::DownloadUpdate(release) => {
-                self.start_job(move || Some(Action::UpdateDownloaded(update::download(&release))));
+                self.start_job(step!("Download an update"), move || {
+                    Some(Action::UpdateDownloaded(update::download(&release)))
+                });
             }
             Effect::InstallUpdate(package) => match update::install(package) {
                 Ok(waiting) => {
@@ -522,22 +564,32 @@ impl App {
         }
     }
 
+    /// Runs long work on a thread of its own, which Timesaver shows under the name of the step.
+    fn measured(&self, step: Step) -> impl FnOnce(Work) + use<> {
+        let tracer = self.tracer();
+        move |work| {
+            thread::spawn(move || tracer.measure(step, work));
+        }
+    }
+
     /// Opens another window of SysMon.
     fn open(&mut self, options: &'static [&'static str]) {
         let open = self.open_window;
-        self.start_job(move || {
+        self.start_job(step!("Open a window"), move || {
             let error = open(options).err()?;
             Some(Action::NotOpened(error.to_string()))
         });
     }
 
-    /// Runs something slow in the background.
-    fn start_job(&mut self, job: impl FnOnce() -> Option<Action> + Send + 'static) {
+    /// Runs something slow in the background. Timesaver shows it under the name of the step.
+    fn start_job(&mut self, step: Step, job: impl FnOnce() -> Option<Action> + Send + 'static) {
         self.jobs += 1;
         let (sender, ctx) = (self.results.0.clone(), self.ctx.clone());
+        let tracer = self.tracer();
         thread::spawn(move || {
+            let news = tracer.measure(step, job);
             // Nobody listens any more if the program was closed.
-            let _ = sender.send(job());
+            let _ = sender.send(news);
             ctx.request_repaint();
         });
     }

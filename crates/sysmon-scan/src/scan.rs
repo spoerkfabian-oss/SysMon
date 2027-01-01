@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rayon::Scope;
 
+use crate::Work;
 use crate::hints::{self, Hint};
 use crate::mounts::Mounts;
 use crate::tree::{Entry, Kind, NodeId, Tree, id};
@@ -153,14 +154,19 @@ impl Drop for ScanHandle {
 ///
 /// Symbolic links and other mounted file systems are listed, but not entered.
 pub fn start(root: PathBuf) -> ScanHandle {
+    start_on(root, crate::spawn)
+}
+
+/// Like [`start`], but `spawn` has to run the work on a thread of its choice.
+pub fn start_on(root: PathBuf, spawn: impl FnOnce(Work)) -> ScanHandle {
     let counters = Arc::new(Counters::default());
     let (sender, result) = channel();
     let shared = Arc::clone(&counters);
-    std::thread::spawn(move || {
+    spawn(Box::new(move || {
         let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
         // Nobody listens any more after a cancel.
         let _ = sender.send(run(&root, &Mounts::parse(&mounts), &shared));
-    });
+    }));
     ScanHandle { counters, result }
 }
 

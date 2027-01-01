@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 nix.workspace = true
 rustix.workspace = true
+trace-client.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

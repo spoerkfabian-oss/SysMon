@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use trace_client::{Config, DEFAULT_PORT, Handle, Session, set_program};
+use trace_client::{
+    Config, DEFAULT_PORT, Handle, Name, Session, ThreadToken, begin_zone, set_program,
+};
 
 use crate::settings::Store;
 use crate::update;
@@ -21,12 +23,33 @@ const CONFIG: Config = Config {
     events_per_thread: 4096,
 };
 
+/// The fixed name of a long step of work. Never contains names of files or programs.
+pub(crate) type Step = &'static Name;
+
+/// Makes a [`Step`] from a text.
+macro_rules! step {
+    ($text:literal) => {{
+        static NAME: trace_client::Name = trace_client::Name::new($text);
+        &NAME
+    }};
+}
+pub(crate) use step;
+
 /// Decides whether there is a session with Timesaver.
 #[derive(Default)]
 pub(crate) struct Tracer {
     /// Grows with every session.
     number: AtomicU64,
-    handle: Mutex<Option<Handle>>,
+    live: Mutex<Live>,
+}
+
+/// What belongs to the session of now.
+#[derive(Default)]
+struct Live {
+    handle: Option<Handle>,
+    /// Lines in Timesaver for work in the background that nobody uses now. Every job has a thread
+    /// of its own; without using lines again, a long session would have hundreds of them.
+    free: Vec<ThreadToken>,
 }
 
 impl Tracer {
@@ -61,11 +84,45 @@ impl Tracer {
             .then(|| Session::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), CONFIG).ok())
             .flatten();
         let handle = session.as_ref().map(|session| session.handle().clone());
+        self.use_handle(handle);
+    }
+
+    fn use_handle(&self, handle: Option<Handle>) {
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         let new = handle.is_some();
-        *self.handle.lock().unwrap_or_else(PoisonError::into_inner) = handle;
+        *live = Live {
+            handle,
+            free: Vec::new(),
+        };
         if new {
             self.number.fetch_add(1, Relaxed);
         }
+    }
+
+    /// Does the work of a thread in the background and shows it to Timesaver as this step.
+    pub(crate) fn measure<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {
+        let live = || self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let (number, mut line) = {
+            let mut live = live();
+            let Some(handle) = live.handle.clone() else {
+                drop(live);
+                return work();
+            };
+            let free = live.free.pop();
+            let line = free.unwrap_or_else(|| handle.prepare_thread("Background work"));
+            (self.number.load(Relaxed), line)
+        };
+        let result = {
+            let _scope = line.enter();
+            let _zone = begin_zone(step);
+            work()
+        };
+        let mut live = live();
+        // A line belongs to its session.
+        if live.handle.is_some() && self.number.load(Relaxed) == number {
+            live.free.push(line);
+        }
+        result
     }
 }
 
@@ -93,8 +150,8 @@ impl Traced {
             return;
         }
         // Never waits; else it is tried again in the next round.
-        if let Ok(handle) = self.tracer.handle.try_lock() {
-            if let Some(handle) = &*handle {
+        if let Ok(live) = self.tracer.live.try_lock() {
+            if let Some(handle) = &live.handle {
                 handle.register_thread(self.name);
             }
             self.joined = number;
@@ -117,12 +174,16 @@ fn listens(table: &str, port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use std::io::Read;
+    use std::io::Write;
     use std::net::TcpListener;
 
     use trace_client::{frame_mark, zone};
+    use trace_format::TraceReader;
 
     use super::*;
+    use crate::app::App;
     use crate::settings::Settings;
+    use crate::state::{Action, Tab};
 
     #[test]
     fn a_waiting_viewer_is_recognised() {
@@ -157,6 +218,93 @@ mod tests {
         let mut trace = Vec::new();
         stream.read_to_end(&mut trace).unwrap();
         trace
+    }
+
+    /// Keeps what a session writes.
+    #[derive(Clone, Default)]
+    struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Written {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Written {
+        /// Everything in the recording as text. The bytes themselves are compressed.
+        fn read(&self) -> String {
+            let bytes = self.0.lock().unwrap();
+            let mut reader = TraceReader::new(bytes.as_slice()).unwrap();
+            let chunks = std::iter::from_fn(|| reader.next_chunk().unwrap());
+            chunks.map(|chunk| format!("{chunk:?}\n")).collect()
+        }
+    }
+
+    #[test]
+    fn long_steps_have_names_and_use_the_same_line_again() {
+        let secret = tempfile::Builder::new().prefix("secret").tempdir().unwrap();
+        std::fs::write(secret.path().join("secret.txt"), "x").unwrap();
+        let mut app = App::new(&egui::Context::default());
+        let written = Written::default();
+        let session = Session::start_with(written.clone(), CONFIG).unwrap();
+        let tracer = app.tracer();
+        tracer.use_handle(Some(session.handle().clone()));
+
+        app.scan(secret.path());
+        app.finish_scan();
+        assert!(app.state.view.is_some());
+        let free = || tracer.live.lock().unwrap().free.len();
+        // The result arrives a moment before the thread is done.
+        let wait = || {
+            while free() == 0 {
+                thread::yield_now();
+            }
+        };
+        wait();
+        // Two kinds of work that the program starts in the background.
+        app.act(Action::FindDuplicates);
+        app.finish_duplicates();
+        wait();
+        app.act(Action::SelectTab(Tab::Processes));
+        app.finish_jobs();
+        // One after the other on different threads, then two at the same time.
+        for _ in 0..3 {
+            let tracer = Arc::clone(&tracer);
+            let work = move || tracer.measure(step!("First step"), || ());
+            thread::spawn(work).join().unwrap();
+        }
+        assert_eq!(free(), 1);
+        tracer.measure(step!("Second step"), || {
+            let tracer = Arc::clone(&tracer);
+            let work = move || tracer.measure(step!("Third step"), || 3);
+            assert_eq!(thread::spawn(work).join().unwrap(), 3);
+        });
+        assert_eq!(free(), 2);
+
+        // Work that outlives its session leaves nothing behind for the next one.
+        tracer.measure(step!("Long step"), || tracer.use_handle(None));
+        assert_eq!(free(), 0);
+        assert_eq!(tracer.measure(step!("Unseen step"), || 5), 5);
+        session.finish().unwrap();
+        let trace = written.read();
+        for name in [
+            "Scan",
+            "Look for duplicates",
+            "Look for apps",
+            "First step",
+            "Second step",
+            "Third step",
+        ] {
+            assert!(trace.contains(name), "{name}: {trace}");
+        }
+        assert_eq!(trace.matches("Background work").count(), 2, "{trace}");
+        assert!(!trace.contains("Unseen step"));
+        assert!(!trace.contains("secret"), "no names of files");
     }
 
     #[test]

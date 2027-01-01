@@ -30,6 +30,7 @@ tempfile = "3"
 thiserror = "2.0"
 # A fixed commit, so that a change there never gets into a release by surprise.
 trace-client = { git = "https://github.com/spoerkfabian-oss/Timesaver", rev = "8e5ef93c31b5173d7fe63ba3683424a43b31c3a9" }
+trace-format = { git = "https://github.com/spoerkfabian-oss/Timesaver", rev = "8e5ef93c31b5173d7fe63ba3683424a43b31c3a9" }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 winit = { version = "0.30", default-features = false, features = ["x11"] }
 

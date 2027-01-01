@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use trace_client::zone;
+
 use crate::clients::Clients;
 use crate::gpu::Gpus;
 use crate::parse::{self, CpuTime, DiskCounters, NetCounters};
@@ -161,6 +163,7 @@ impl Reader {
             sensors,
             batteries: self.batteries(),
             processes: self.processes.as_mut().map_or_else(Vec::new, |processes| {
+                zone!("Read the processes");
                 processes.read(&self.roots.proc, now, after.cores.len())
             }),
         };
