@@ -77,6 +77,8 @@
   because the other one has reached its limit. Then `claude/fervent-babbage-0ba6gl` goes on.
 - 2026-12-31: `claude/fervent-babbage-0ba6gl` goes on alone from `build-16`. New work goes to `main` only after the
   owner's OK.
+- 2027-01-01: Timesaver does **not** always run along in SysMon, and there is no crash memory (the other apps have both).
+  It stays as it is: SysMon is measured only while Timesaver is open and shows "Live".
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
