@@ -79,6 +79,11 @@
   owner's OK.
 - 2027-01-01: Timesaver does **not** always run along in SysMon, and there is no crash memory (the other apps have both).
   It stays as it is: SysMon is measured only while Timesaver is open and shows "Live".
+- 2027-01-01: A right click in the tab Processes opens a menu. It only marks the line and does not open the details.
+  What is not possible is grey, with the reason. Restarting always asks. The search uses Google. Menus also for
+  services, programs at login and the lists of programs in the tab Hardware.
+- 2027-01-01: Wishes passed on by the Creative Hub session, all for one release together with the menu: the README layout of
+  the suite with a German version, peaks, more contrast in the treemap, units at the graphs, a filter for programs.
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.
@@ -182,6 +187,11 @@
 - 2026-12-26: Icons are drawn with `resvg`, without fonts and photos, so that it stays small.
 - 2026-12-26: News are lines in `NEWS.md`. The workflow puts those that are new since the last release into
   its notes, and the update window reads them from there.
+- 2027-01-01: A menu belongs to its program and not to its line, because the list sorts itself anew every second
+  (`ui/menu.rs`). Else a click could hit another program.
+- 2027-01-01: Peaks need the processes all the time, so the big window reads them every 10 seconds while no list is on the
+  screen. There is no peak for the network: Linux tells normal users no traffic per program.
+- 2027-01-01: The package of a program is looked for only after its details have arrived, because the menu waits for them.
 
 ## Open questions for the owner
 - None.
@@ -214,6 +224,9 @@
 - 2026-12-27, phase 16: expert functions. `gdb` could read a dump of a real program.
 - 2026-12-27, phase 15: mini window, icon beside the clock, keys. Checked with openbox, the Xfce panel and the real
   `gsettings`; not yet on a real Zorin desktop.
+
+- 2027-01-01, phase 17, menu, peaks, README: see `NEWS.md`. Restarting was played through in a real window with a test program.
+  Not tested: the group of its own (no systemd session on the build machine) and the browser.
 
 ## Known issues
 - The load of Intel graphics, the apps with their icons, and the type of the memory are tested only with

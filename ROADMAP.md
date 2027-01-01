@@ -130,3 +130,9 @@ there, the ones marked "expert" only after switching them on in the settings.
 - [x] Threads, loaded libraries, what a program waits for
 - [x] Memory dump, with a warning that it can be big and contain passwords
 - [x] Which package a program comes from. Nothing is sent anywhere
+
+## Phase 17 – Menu, peaks and README
+- [x] Menu of the right mouse button for programs, services and programs at login; restart after a question
+- [x] Peaks: which programs suddenly used more in the last minutes
+- [x] Filter: all, apps, background; more contrast in the treemap; units and times at the graphs
+- [x] README in the layout of the suite, in English and German, with pictures
