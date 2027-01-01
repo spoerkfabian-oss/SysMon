@@ -195,7 +195,7 @@
   per program) and is tried again every minute; settings every 30 seconds while a window is open. The hint about the
   kept values is a message of the desktop, so it comes only if warnings are switched on.
 - 2027-01-01, after the audit: at most 600 samples wait for a window that does not take them; then the oldest are
-  dropped. An NVIDIA card whose driver hangs is shown with "No answer"; this fix is part of the commit about priorities.
+  dropped, and a recording would have a gap there. An NVIDIA card whose driver hangs is shown with "No answer"; this fix is part of the commit about priorities.
 - 2027-01-01, after the audit: the GitHub Actions are pinned to full commit ids. The release already depends on the
   tests: its packages come from a job that runs `scripts/check.sh` first.
 - 2027-01-01, after the audit: running services that cannot be started by hand get the button "Stop …" (the owner's

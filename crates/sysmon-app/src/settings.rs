@@ -276,6 +276,16 @@ struct Change {
     old: bool,
 }
 
+/// The settings with these changes.
+fn with(settings: Settings, changes: &[Change]) -> Settings {
+    let mut json = settings.json();
+    for change in changes {
+        let (before, after) = (change.before.json(), change.after.json());
+        merge(&mut json, &before, &after, change.old);
+    }
+    Settings::read(&json)
+}
+
 /// Saves settings from several threads, and always the newest ones last.
 pub(crate) struct Store {
     file: PathBuf,
@@ -316,11 +326,7 @@ impl Store {
         let result = self.with(&changes).save(&self.file);
         if result.is_err() {
             // Newer changes may have come meanwhile. They count more, so they stay behind these.
-            let old = |change| Change {
-                old: true,
-                ..change
-            };
-            self.unsaved().splice(0..0, changes.into_iter().map(old));
+            self.unsaved().splice(0..0, self.kept(changes));
         }
         *self.failed() = result.is_err().then(Instant::now);
         result
@@ -340,14 +346,28 @@ impl Store {
         self.with(&changes)
     }
 
+    /// These changes for a later attempt. The new ones count from what is in the file now, because
+    /// this window may have shown something older. So only what others change from now on is newer.
+    fn kept(&self, changes: Vec<Change>) -> Vec<Change> {
+        let mut now = Settings::load(&self.file);
+        let keep = |change: Change| {
+            let before = now;
+            now = with(before, &[change]);
+            match change.old {
+                true => change,
+                false => Change {
+                    before,
+                    after: now,
+                    old: true,
+                },
+            }
+        };
+        changes.into_iter().map(keep).collect()
+    }
+
     /// The file with these changes.
     fn with(&self, changes: &[Change]) -> Settings {
-        let mut json = Settings::load(&self.file).json();
-        for change in changes {
-            let (before, after) = (change.before.json(), change.after.json());
-            merge(&mut json, &before, &after, change.old);
-        }
-        Settings::read(&json)
+        with(Settings::load(&self.file), changes)
     }
 
     fn failed(&self) -> MutexGuard<'_, Option<Instant>> {
@@ -476,6 +496,39 @@ mod tests {
             ..limit(5)
         };
         assert_eq!(Settings::load(&file), both);
+    }
+
+    #[test]
+    fn a_failed_choice_still_replaces_what_was_in_the_file_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/settings.json");
+        let (late, other) = (Store::new(file.clone()), Store::new(file.clone()));
+        let limit = |free_limit| Settings {
+            free_limit,
+            ..Settings::default()
+        };
+        let save_other = |before, after| {
+            other.change(limit(before), limit(after));
+            other.save().unwrap();
+        };
+        // What `save` does if the file can be read, but not replaced.
+        let fail = || {
+            let changes = std::mem::take(&mut *late.unsaved());
+            let kept = late.kept(changes);
+            *late.unsaved() = kept;
+        };
+        // The late window still shows 10, but the file has 20 already.
+        save_other(10, 20);
+        late.change(limit(10), limit(5));
+        fail();
+        assert_eq!(late.load(), limit(5));
+        // Somebody else is newer, and then this window again.
+        save_other(20, 15);
+        assert_eq!(late.load(), limit(15));
+        late.change(limit(5), limit(20));
+        fail();
+        late.save().unwrap();
+        assert_eq!(Settings::load(&file), limit(20));
     }
 
     #[test]

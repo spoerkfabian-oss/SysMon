@@ -1759,7 +1759,7 @@ impl State {
             Refusal::Trash => "This belongs to the trash.",
             Refusal::Unknown => "Could not check whether this is safe.",
             Refusal::Unreadable => {
-                "Its copies could not be read, so it is not certain that one of them is the same."
+                "It or its copies could not be read, so it is not certain that one of them is the same."
             }
             Refusal::LastCopy => {
                 "It or its other copies have changed since the search, so this may be the only one \
