@@ -24,6 +24,7 @@ use crate::heat::device;
 use crate::history::{Series, cpu_clock, cpu_temperature, sum};
 use crate::processes::{Choice, Program, Sorting, Uses, biggest, programs};
 use crate::state::{Action, Heat, Kinds, Page, State, Tab, gpu_heat, sensor_heat};
+use crate::system::Section;
 use crate::{format, graphs};
 
 /// Lowest height of the most important graph of a page, and of the others.
@@ -882,6 +883,7 @@ impl View<'_> {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Show all programs").clicked() {
                     actions.push(Action::SelectTab(Tab::Processes));
+                    actions.push(Action::ShowSection(Section::Programs));
                     actions.push(Action::SortProcesses(sorting));
                     actions.push(Action::SearchProcesses(String::new()));
                     actions.push(Action::ShowPrograms(Kinds::All));

@@ -18,8 +18,8 @@ use ureq::Agent;
 use crate::format;
 
 const LATEST: &str = "https://api.github.com/repos/spoerkfabian-oss/SysMon/releases/latest";
-/// The newest ones, for the news of those between.
-const ALL: &str = "https://api.github.com/repos/spoerkfabian-oss/SysMon/releases?per_page=30";
+/// All there are, for the news of those between. The release workflow keeps only five.
+const ALL: &str = "https://api.github.com/repos/spoerkfabian-oss/SysMon/releases";
 /// Files from anywhere else are not downloaded.
 const FILES: &str = "https://github.com/spoerkfabian-oss/SysMon/releases/download/";
 const PACKAGE: &str = "SysMon-linux-amd64.deb";

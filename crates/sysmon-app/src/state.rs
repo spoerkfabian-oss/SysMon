@@ -1511,11 +1511,20 @@ impl State {
 
     /// Keeps what the chosen program uses now for its graphs.
     fn note_program(&mut self) {
-        let chosen = self.chosen();
-        if let (false, Some(snapshot)) = (chosen.is_empty(), &self.snapshot) {
-            let (time, uses) = (snapshot.time, Uses::of(chosen));
-            self.processes.history.add_program(time, &uses);
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        // Without a list nothing is known. A program that is missing in one does not run, and then
+        // its line has a gap.
+        if self.processes.selected.is_none() || snapshot.processes.is_empty() {
+            return;
         }
+        let chosen = self.chosen();
+        let uses = match chosen.is_empty() {
+            true => Uses::default(),
+            false => Uses::of(chosen),
+        };
+        self.processes.history.add_program(snapshot.time, &uses);
     }
 
     /// Reads the connections every few seconds.

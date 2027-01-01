@@ -244,6 +244,7 @@
   asleep, must still be checked on the owner's computer.
 - The list of names that the desktop needs (`processes::protection`) is written from general knowledge
   of the desktops. It is not checked on Zorin OS yet.
+- The update window knows only the news of the five newest releases, because older ones are deleted.
 - If `/home` is a second view (bind mount) of a folder on a scanned drive, the home folder is not
   recognised there. The system's own rights should still prevent moving it to the trash.
 - Moving a folder out of a scan with 100,000 files that have a second name elsewhere takes 20 ms.

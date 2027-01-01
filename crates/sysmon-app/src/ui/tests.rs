@@ -1324,6 +1324,7 @@ fn the_memory_page_shows_who_uses_it_and_what_is_plugged_in() {
     program
         .app
         .act(Action::ShowPrograms(crate::state::Kinds::Apps));
+    program.app.act(Action::ShowSection(Section::Peaks));
     click(&mut program, "Show all programs");
     assert!(program.button("service").is_some(), "really all");
     assert_eq!(program.app.state.tab, Tab::Processes);
@@ -3229,6 +3230,30 @@ fn a_program_that_suddenly_uses_more_is_named() {
     assert!(shows(&program, "from 1.0% to 71.0%, just now") && shows(&program, "+ 70.0%"));
     open_menu(&mut program, "service");
     assert!(shows(&program, "It belongs to the system"));
+}
+
+#[test]
+fn the_line_of_a_program_has_a_gap_while_it_does_not_run() {
+    let mut program = list_with_apps();
+    let choice = Choice::Program(ProgramKey::App("org.Web".into()));
+    program.app.act(Action::SelectProcess(choice));
+    let full = program.app.state.snapshot.clone().unwrap();
+    let mut sample = |seconds, kept: &dyn Fn(&Process) -> bool| {
+        let mut sample = full.clone();
+        sample.time += Duration::from_secs(seconds);
+        sample.processes.retain(kept);
+        program.app.act(Action::Sample(Box::new(sample)));
+    };
+    sample(1, &|_| true);
+    // Programs were not read in this one, which is not the same as not running.
+    sample(2, &|_| false);
+    sample(3, &|_| true);
+    sample(4, &|process| process.name == "service");
+    sample(5, &|_| true);
+    let pieces = program.app.state.processes.history;
+    let pieces = pieces.pieces(&crate::history::Series::ProgramMemory);
+    let lengths: Vec<_> = pieces.iter().map(Vec::len).collect();
+    assert_eq!(lengths, [3, 1]);
 }
 
 #[test]
