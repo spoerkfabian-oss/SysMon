@@ -1,7 +1,7 @@
 //! What the user has switched on and off, in a small file in the home folder.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -276,6 +276,19 @@ struct Change {
     old: bool,
 }
 
+/// What the file holds, or an error if that is not known right now.
+fn read_file(file: &Path) -> io::Result<Settings> {
+    match fs::read(file) {
+        Ok(text) => Ok(Settings::read(
+            &serde_json::from_slice(&text).unwrap_or_default(),
+        )),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(Settings::default())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The settings with these changes.
 fn with(settings: Settings, changes: &[Change]) -> Settings {
     let mut json = settings.json();
@@ -323,13 +336,28 @@ impl Store {
         if changes.is_empty() {
             return Ok(());
         }
-        let result = self.with(&changes).save(&self.file);
-        if result.is_err() {
+        // What cannot be read now must not be replaced: the other settings would be lost.
+        let result = match read_file(&self.file) {
+            Ok(held) => {
+                let wanted = with(held, &changes);
+                wanted.save(&self.file).map_err(|error| {
+                    // This window may have shown something older than the file. So only what others
+                    // change from now on is newer.
+                    let change = Change {
+                        before: held,
+                        after: wanted,
+                        old: true,
+                    };
+                    (error, vec![change])
+                })
+            }
+            Err(error) => Err((error, changes)),
+        };
+        let result = result.map_err(|(error, kept)| {
             // Newer changes may have come meanwhile. They count more, so they stay behind these.
-            // Read first, so that the window never waits for the disk.
-            let kept = self.kept(changes);
             self.unsaved().splice(0..0, kept);
-        }
+            error
+        });
         *self.failed() = result.is_err().then(Instant::now);
         result
     }
@@ -346,25 +374,6 @@ impl Store {
         let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let changes = self.unsaved().clone();
         self.with(&changes)
-    }
-
-    /// These changes for a later attempt. The new ones count from what is in the file now, because
-    /// this window may have shown something older. So only what others change from now on is newer.
-    fn kept(&self, changes: Vec<Change>) -> Vec<Change> {
-        let mut now = Settings::load(&self.file);
-        let keep = |change: Change| {
-            let before = now;
-            now = with(before, &[change]);
-            match change.old {
-                true => change,
-                false => Change {
-                    before,
-                    after: now,
-                    old: true,
-                },
-            }
-        };
-        changes.into_iter().map(keep).collect()
     }
 
     /// The file with these changes.
@@ -501,36 +510,43 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_choice_still_replaces_what_was_in_the_file_before() {
+    fn a_failed_choice_loses_only_against_later_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config/settings.json");
-        let (late, other) = (Store::new(file.clone()), Store::new(file.clone()));
+        let (folder, aside) = (dir.path().join("config"), dir.path().join("aside"));
+        let file = folder.join("settings.json");
+        let store = || Store::new(file.clone());
         let limit = |free_limit| Settings {
             free_limit,
             ..Settings::default()
         };
-        let save_other = |before, after| {
-            other.change(limit(before), limit(after));
-            other.save().unwrap();
+        let choose = |store: &Store, before, after| {
+            store.change(limit(before), limit(after));
+            store.save()
         };
-        // What `save` does if the file can be read, but not replaced.
-        let fail = || {
-            let changes = std::mem::take(&mut *late.unsaved());
-            let kept = late.kept(changes);
-            *late.unsaved() = kept;
-        };
-        // The late window still shows 10, but the file has 20 already.
-        save_other(10, 20);
-        late.change(limit(10), limit(5));
-        fail();
+        // No folder can be made where a file is. Without one, the usual 10 counts.
+        let block = || fs::write(&folder, "").unwrap();
+        let free = || fs::remove_file(&folder).unwrap();
+
+        // The window still shows 30, so its choice counts from the 10.
+        let late = store();
+        block();
+        assert!(choose(&late, 30, 5).is_err());
         assert_eq!(late.load(), limit(5));
-        // Somebody else is newer, and then this window again.
-        save_other(20, 15);
-        assert_eq!(late.load(), limit(15));
-        late.change(limit(5), limit(20));
-        fail();
+        // A step in between does not count any more.
+        assert!(choose(&late, 5, 20).is_err() && choose(&late, 20, 15).is_err());
+        free();
+        choose(&store(), 10, 20).unwrap();
         late.save().unwrap();
         assert_eq!(Settings::load(&file), limit(20));
+
+        // A file that cannot be read stays, and the choice waits for it.
+        fs::rename(&file, &aside).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(choose(&late, 20, 10).is_err());
+        fs::remove_dir(&file).unwrap();
+        fs::rename(&aside, &file).unwrap();
+        late.save().unwrap();
+        assert_eq!(Settings::load(&file), limit(10));
     }
 
     #[test]
