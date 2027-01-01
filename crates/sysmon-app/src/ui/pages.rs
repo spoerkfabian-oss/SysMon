@@ -882,8 +882,9 @@ impl View<'_> {
             ui.weak(RichText::new(title).size(look::SMALL));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Show all programs").clicked() {
-                    actions.push(Action::SelectTab(Tab::Processes));
+                    // First, so that the tab does not open with another list and read that.
                     actions.push(Action::ShowSection(Section::Programs));
+                    actions.push(Action::SelectTab(Tab::Processes));
                     actions.push(Action::SortProcesses(sorting));
                     actions.push(Action::SearchProcesses(String::new()));
                     actions.push(Action::ShowPrograms(Kinds::All));

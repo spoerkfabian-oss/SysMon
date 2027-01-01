@@ -1324,8 +1324,10 @@ fn the_memory_page_shows_who_uses_it_and_what_is_plugged_in() {
     program
         .app
         .act(Action::ShowPrograms(crate::state::Kinds::Apps));
-    program.app.act(Action::ShowSection(Section::Peaks));
+    program.app.act(Action::ShowSection(Section::Services));
+    program.app.act(Action::Pause(true));
     click(&mut program, "Show all programs");
+    assert!(program.app.state.paused, "nobody asked to go on");
     assert!(program.button("service").is_some(), "really all");
     assert_eq!(program.app.state.tab, Tab::Processes);
     assert_eq!(
