@@ -1321,6 +1321,9 @@ fn the_memory_page_shows_who_uses_it_and_what_is_plugged_in() {
         assert!(shows(&program, part), "{part}: {:?}", program.texts());
     }
     program.app.act(Action::SearchProcesses("web".into()));
+    program
+        .app
+        .act(Action::ShowPrograms(crate::state::Kinds::Apps));
     click(&mut program, "Show all programs");
     assert!(program.button("service").is_some(), "really all");
     assert_eq!(program.app.state.tab, Tab::Processes);
@@ -3029,6 +3032,11 @@ fn an_app_is_opened_again_only_after_it_has_ended() {
     let launch = Effect::Launch(app, Some("Web Browser".into()));
     assert_eq!(effect, Some(launch));
 
+    // Not a second time before the app is open again.
+    state.apply(Action::AskRestart);
+    assert!(state.processes.ending.is_none());
+    state.apply(Action::Restarted(Ok("open".into())));
+
     // If Linux does not allow it, the app still runs.
     state.apply(Action::AskRestart);
     state.apply(Action::ConfirmEnd);
@@ -3074,6 +3082,7 @@ fn an_app_that_runs_again_is_not_opened_twice() {
     program.app.finish_jobs();
     program.wait();
     assert!(shows(&program, "“Web Browser” is still running"));
+    assert!(!program.app.state.processes.restarting);
 }
 
 #[test]

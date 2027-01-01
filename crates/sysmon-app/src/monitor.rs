@@ -16,7 +16,7 @@ use crate::trace::Traced;
 const INTERVAL: Duration = Duration::from_secs(1);
 const NVIDIA: Duration = Duration::from_secs(2);
 /// So often the processes are read while none are on the screen. Rarely, because it is the most work.
-const RARELY: Duration = Duration::from_secs(10);
+pub(crate) const RARELY: Duration = Duration::from_secs(10);
 
 /// What the window wants to know, for the thread that reads.
 pub(crate) struct Wishes {

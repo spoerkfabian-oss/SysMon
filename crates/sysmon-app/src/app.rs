@@ -377,15 +377,15 @@ impl App {
                     {
                         let text =
                             format!("“{name}” is still running, so it was not opened again.");
-                        return Some(Action::ProcessReport(Ok(text)));
+                        return Some(Action::Restarted(Ok(text)));
                     }
                     match (launch(&what), name) {
-                        (Ok(()), None) => None,
+                        (result, None) => Some(Action::ProcessReport(Err(result.err()?))),
                         (Ok(()), Some(name)) => {
                             let text = format!("“{name}” was opened again.");
-                            Some(Action::ProcessReport(Ok(text)))
+                            Some(Action::Restarted(Ok(text)))
                         }
-                        (Err(problem), _) => Some(Action::ProcessReport(Err(problem))),
+                        (Err(problem), Some(_)) => Some(Action::Restarted(Err(problem))),
                     }
                 });
             }

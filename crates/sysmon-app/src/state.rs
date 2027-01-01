@@ -134,6 +134,8 @@ pub(crate) enum Action {
     SearchWeb(String),
     /// Good news about a program, or else a problem.
     ProcessReport(Result<String, String>),
+    /// How opening an app again went.
+    Restarted(Result<String, String>),
     /// Which programs are in the list.
     ShowPrograms(Kinds),
     /// Shows who started whom, or the apps and programs.
@@ -263,6 +265,8 @@ pub(crate) struct Connections {
 pub(crate) struct ProcessList {
     /// Whether the details of the chosen program are on the screen.
     pub(crate) details_shown: bool,
+    /// An app has ended and is being opened again.
+    pub(crate) restarting: bool,
     pub(crate) shown: Kinds,
     pub(crate) apps: Arc<Apps>,
     pub(crate) sorting: Sorting,
@@ -1039,6 +1043,10 @@ impl State {
             Action::CopyText(text) => return Some(Effect::CopyText(text)),
             Action::SearchWeb(text) => return Some(Effect::Launch(Launch::Search(text), None)),
             Action::ProcessReport(report) => self.processes.message = Some(report),
+            Action::Restarted(report) => {
+                self.processes.restarting = false;
+                self.processes.message = Some(report);
+            }
             Action::ShowPrograms(shown) => {
                 self.processes.shown = shown;
                 // It may be hidden now.
@@ -1609,6 +1617,10 @@ impl State {
     /// Always the whole app, also if only a part of it is chosen.
     fn ask_restart(&mut self) {
         let list = &mut self.processes;
+        // Two at once could open the same app twice.
+        if list.restarting {
+            return;
+        }
         let (Some(choice), Some(snapshot), None) = (&list.selected, &self.snapshot, &list.ending)
         else {
             return;
@@ -1645,6 +1657,7 @@ impl State {
         let name = &ending.name;
         let gone = ended.remaining.is_empty() && !ended.refused;
         if let Some(launch) = ending.restart.take_if(|_| gone) {
+            self.processes.restarting = true;
             return Some(Effect::Launch(launch, Some(ending.name)));
         }
         self.processes.message = Some(if gone {

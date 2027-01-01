@@ -114,6 +114,7 @@ fn content(state: &State, choice: &Choice, ui: &mut Ui, actions: &mut Vec<Action
         protection(&whole.of(&snapshot.processes, &list.apps))
     });
     let restart = match whole {
+        _ if list.restarting => Err("Please wait …"),
         Some(Some(reason)) => allowed.and(Err(reason)),
         Some(None) => allowed,
         None => allowed.and(Err("Only apps from your menu can be opened again.")),

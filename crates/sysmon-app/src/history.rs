@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use sysmon_sensors::{Cpu, GpuId, Sensor, SensorId, SensorKind, Snapshot};
 
+use crate::monitor::RARELY;
 use crate::processes::Uses;
 
 /// Between two points further apart, nothing was measured.
@@ -285,9 +286,17 @@ impl History {
     pub(crate) fn pieces(&self, series: &Series) -> Vec<Vec<(Duration, f64)>> {
         let mut pieces: Vec<Vec<(Duration, f64)>> = Vec::new();
         let mut last = None;
+        let gap = match series {
+            // While no programs are on the screen, they are read rarely.
+            Series::ProgramLoad
+            | Series::ProgramMemory
+            | Series::ProgramDisk
+            | Series::ProgramGpu => RARELY + GAP,
+            _ => GAP,
+        };
         for (time, value) in self.lines.get(series).into_iter().flatten() {
             if let Some(value) = value {
-                let connected = last.is_some_and(|last| time.saturating_sub(last) <= GAP);
+                let connected = last.is_some_and(|last| time.saturating_sub(last) <= gap);
                 match pieces.last_mut().filter(|_| connected) {
                     Some(piece) => piece.push((*time, *value)),
                     None => pieces.push(vec![(*time, *value)]),
@@ -321,6 +330,21 @@ mod tests {
         pieces
             .map(|piece| piece.iter().map(|(time, _)| time.as_secs()).collect())
             .collect()
+    }
+
+    #[test]
+    fn a_program_that_is_read_rarely_still_has_a_line() {
+        let mut history = History::default();
+        for seconds in [0, 11, 22, 40] {
+            let uses = Uses {
+                load: Some(1.0),
+                ..Uses::default()
+            };
+            history.add_program(Duration::from_secs(seconds), &uses);
+        }
+        let pieces = history.pieces(&Series::ProgramLoad);
+        let lengths: Vec<_> = pieces.iter().map(Vec::len).collect();
+        assert_eq!(lengths, [3, 1]);
     }
 
     #[test]
