@@ -194,6 +194,9 @@
 - 2027-01-02, after the audit: what cannot be written stays in memory (at most a day of minutes and 30 days of use
   per program) and is tried again every minute; settings every 30 seconds while a window is open. The hint about the
   kept values is a message of the desktop, so it comes only if warnings are switched on.
+- 2027-01-02, after the audit: raising a priority starts SysMon itself with `pkexec` instead of `renice`. It checks
+  again after the password that these are the same processes of the same user. As with saving the memory, only the
+  installed package can do that, because files in the user's own folders could have been changed by other programs.
 - 2027-01-02, after the audit: a duplicate is compared byte by byte with another copy right before the trash.
 - 2027-01-01: While an app is being opened again, no second restart can begin. Two could open it twice.
 - 2027-01-01: Peaks are only looked for when new values arrive. With 500 processes it takes 8 ms, which was too much for

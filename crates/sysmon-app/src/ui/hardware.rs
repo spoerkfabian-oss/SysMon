@@ -176,6 +176,8 @@ fn entries(snapshot: &Snapshot, heat_limit: Option<u8>) -> Vec<Entry> {
         };
         let (value, graph) = if gpu.asleep {
             ("Asleep".into(), None)
+        } else if gpu.silent {
+            ("No answer".into(), None)
         } else if hides_load(gpu) {
             let graph = (Series::GpuClock(gpu.id), Scale::Highest(LEAST_CLOCK));
             (clock(gpu.mhz.map(f64::from)), Some(graph))

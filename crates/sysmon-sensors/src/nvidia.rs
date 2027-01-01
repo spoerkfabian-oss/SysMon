@@ -60,7 +60,7 @@ fn watch(
     program: &str,
 ) {
     while !stopped.load(Relaxed) {
-        let mut gpus = Vec::new();
+        let gpus;
         let rest = rest(sys);
         // Asking would wake up a sleeping laptop card and empty the battery.
         if let Rest::Asleep(cards) = &rest {
@@ -68,31 +68,23 @@ fn watch(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
-            gpus = sleeping(cards, &old);
+            let asleep = |gpu| Gpu {
+                asleep: true,
+                ..gpu
+            };
+            gpus = without_values(cards, &old).map(asleep).collect();
         } else {
             let arguments = [parse::NVIDIA_QUERY, "--format=csv,noheader,nounits"];
-            match run(program, &arguments, TIMEOUT) {
-                Ok(Answer::Text(text)) => gpus = parse::nvidia_smi(&text),
-                Ok(Answer::Failed) => {}
-                Ok(Answer::TimedOut(mut child)) => {
-                    // A process that hangs in the driver cannot even be killed. Wait here, so
-                    // that there is never a second one.
-                    latest
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clear();
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    // A card that was shown as sleeping is awake now, but nobody can ask it.
+            match ask(latest, sys, program, &arguments, TIMEOUT) {
+                Some(answer) => gpus = answer,
+                // Nobody can ask a card that was shown as sleeping.
+                None => {
                     latest
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .clear();
                     return;
                 }
-                Err(_) => {}
             }
         }
         *latest.lock().unwrap_or_else(PoisonError::into_inner) = gpus;
@@ -100,6 +92,37 @@ fn watch(
             Rest::Sparing => SPARING_INTERVAL.max(interval),
             Rest::Normal | Rest::Asleep(_) => interval,
         });
+    }
+}
+
+/// The cards as the tool describes them, or nothing if there is no such tool.
+fn ask(
+    latest: &Mutex<Vec<Gpu>>,
+    sys: &Path,
+    program: &str,
+    arguments: &[&str],
+    timeout: Duration,
+) -> Option<Vec<Gpu>> {
+    match run(program, arguments, timeout) {
+        Ok(Answer::Text(text)) => Some(parse::nvidia_smi(&text)),
+        Ok(Answer::TimedOut(mut child)) => {
+            let cards: Vec<_> = cards(sys).into_iter().map(|(id, _)| id).collect();
+            let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+            let silent = |gpu| Gpu {
+                silent: true,
+                ..gpu
+            };
+            let silent: Vec<_> = without_values(&cards, &latest).map(silent).collect();
+            latest.clone_from(&silent);
+            drop(latest);
+            // A process that hangs in the driver cannot even be killed. Wait here, so that there is
+            // never a second one.
+            let _ = child.kill();
+            let _ = child.wait();
+            Some(silent)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Ok(Answer::Failed) | Err(_) => Some(Vec::new()),
     }
 }
 
@@ -114,10 +137,11 @@ enum Rest {
     Asleep(Vec<GpuId>),
 }
 
-fn rest(sys: &Path) -> Rest {
+/// All NVIDIA cards that the system knows, without asking the driver.
+fn cards(sys: &Path) -> Vec<(GpuId, Power)> {
     let devices = fs::read_dir(sys.join("bus/pci/devices"));
     let devices = devices.into_iter().flatten().flatten();
-    let cards: Vec<_> = devices
+    devices
         .filter_map(|device| {
             let path = device.path();
             let read = |name: &str| fs::read_to_string(path.join(name)).ok();
@@ -126,7 +150,11 @@ fn rest(sys: &Path) -> Rest {
             let id = GpuId::parse(&device.file_name().to_string_lossy())?;
             (nvidia && graphics).then(|| (id, power(&path)))
         })
-        .collect();
+        .collect()
+}
+
+fn rest(sys: &Path) -> Rest {
+    let cards = cards(sys);
     if !cards.is_empty() && cards.iter().all(|(_, power)| *power == Power::Asleep) {
         Rest::Asleep(cards.into_iter().map(|(id, _)| id).collect())
     } else if cards.iter().any(|(_, power)| *power != Power::Normal) {
@@ -136,18 +164,17 @@ fn rest(sys: &Path) -> Rest {
     }
 }
 
-/// Sleeping cards without values. Their names are known if they were awake before.
-fn sleeping(cards: &[GpuId], old: &[Gpu]) -> Vec<Gpu> {
+/// Only the cards themselves. Their names are known if they had values before.
+fn without_values(cards: &[GpuId], old: &[Gpu]) -> impl Iterator<Item = Gpu> {
     let card = |id: &GpuId| Gpu {
         id: *id,
         name: old
             .iter()
             .find(|gpu| gpu.id == *id)
             .and_then(|gpu| gpu.name.clone()),
-        asleep: true,
         ..Gpu::default()
     };
-    cards.iter().map(card).collect()
+    cards.iter().map(card)
 }
 
 enum Answer {
@@ -258,20 +285,30 @@ mod tests {
     }
 
     #[test]
-    fn a_sleeping_card_keeps_its_name_but_no_values() {
-        let id = GpuId::parse("0000:01:00.0").unwrap();
-        let awake = Gpu {
-            id,
+    fn a_card_without_an_answer_keeps_its_name_but_no_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = dir.path().join("bus/pci/devices/0000:01:00.0");
+        fs::create_dir_all(&device).unwrap();
+        fs::write(device.join("vendor"), "0x10de\n").unwrap();
+        fs::write(device.join("class"), "0x030000\n").unwrap();
+        let known = Gpu {
+            id: GpuId::parse("0000:01:00.0").unwrap(),
             name: Some("GTX".into()),
             load: Some(5.0),
             ..Gpu::default()
         };
-        let expected = Gpu {
+        let silent = Gpu {
             load: None,
-            asleep: true,
-            ..awake.clone()
+            silent: true,
+            ..known.clone()
         };
-        assert_eq!(sleeping(&[id], &[awake]), [expected]);
-        assert_eq!(sleeping(&[id], &[])[0].name, None);
+        let latest = Mutex::new(vec![known]);
+        // Nobody answers at once, so this has to count as hanging.
+        let answer = ask(&latest, dir.path(), "sleep", &["1000"], Duration::ZERO);
+        assert_eq!(answer, Some(vec![silent.clone()]));
+        assert_eq!(latest.into_inner().unwrap(), [silent]);
+        let nobody = Mutex::default();
+        let answer = ask(&nobody, dir.path(), "sleep", &["1000"], Duration::ZERO);
+        assert_eq!(answer.unwrap()[0].name, None, "but it is there");
     }
 }

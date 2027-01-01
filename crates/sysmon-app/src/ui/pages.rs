@@ -1025,6 +1025,13 @@ impl View<'_> {
             ui.weak("Asleep right now to save power.");
             return;
         }
+        if gpu.silent {
+            ui.label(
+                "The driver of this card does not answer. SysMon goes on as soon as it does. If this \
+                 stays so, restart the computer.",
+            );
+            return;
+        }
         let speed = clocks("Speed", vec![line(Series::GpuClock(gpu.id), GPU, "Speed")]);
         let mut charts = Vec::new();
         if hides_load(gpu) {
@@ -1191,7 +1198,7 @@ fn about_gpu(gpu: &Gpu, heat_limit: Option<u8>, ui: &Ui) -> About {
         product: Some(gpu_name(gpu).to_owned()),
         ..About::default()
     };
-    if gpu.asleep {
+    if gpu.asleep || gpu.silent {
         return about;
     }
     let fan = match gpu.fan_rpm {

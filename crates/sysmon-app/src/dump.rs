@@ -236,7 +236,7 @@ pub(crate) fn size(id: ProcessId) -> Result<Option<u64>, String> {
 
 /// Only the installed program is started with more rights. Other programs of the user could have
 /// changed one in their own folders.
-fn can_ask() -> bool {
+pub(crate) fn can_ask() -> bool {
     let installed = background::path().is_ok_and(|path| path == Path::new(PROGRAM));
     installed && Path::new(PKEXEC).exists()
 }
@@ -393,9 +393,7 @@ impl Drop for Helper {
 pub(crate) fn send(id: &OsStr) -> anyhow::Result<()> {
     let id = id.to_str().and_then(ProcessId::from_text);
     let id = id.context("this is no process")?;
-    let user = std::env::var("PKEXEC_UID").ok();
-    let user = user.and_then(|user| user.parse().ok());
-    let user = user.context("only SysMon itself starts this")?;
+    let user = asking_user()?;
     let output = io::stdout().as_fd().try_clone_to_owned()?;
     send_to(id, user, &mut File::from(output)).map_err(|error| match error.kind() {
         io::ErrorKind::PermissionDenied => anyhow!("Linux forbids it even for an administrator"),
@@ -404,10 +402,15 @@ pub(crate) fn send(id: &OsStr) -> anyhow::Result<()> {
     })
 }
 
-fn send_to(id: ProcessId, user: u32, output: &mut impl Write) -> io::Result<()> {
-    let stop = Stop::default();
-    let memory = Memory::open(id, &stop)?;
-    // Checked while the memory is already open, so that it is the same process.
+/// The user who has entered the password for this process.
+pub(crate) fn asking_user() -> anyhow::Result<u32> {
+    let user = std::env::var("PKEXEC_UID").ok();
+    let user = user.and_then(|user| user.parse().ok());
+    user.context("only SysMon itself starts this")
+}
+
+/// An error if this process has ended or does not belong to this user.
+pub(crate) fn check_owner(id: ProcessId, user: u32) -> io::Result<()> {
     let status = std::fs::read(format!("/proc/{}/status", id.pid))?;
     let status = String::from_utf8_lossy(&status);
     if ProcessId::current(id.pid) != Some(id) {
@@ -419,6 +422,14 @@ fn send_to(id: ProcessId, user: u32, output: &mut impl Write) -> io::Result<()> 
     if users.peek().is_none() || !users.all(|one| one.parse() == Ok(user)) {
         return Err(io::Error::other("it is not your own program"));
     }
+    Ok(())
+}
+
+fn send_to(id: ProcessId, user: u32, output: &mut impl Write) -> io::Result<()> {
+    let stop = Stop::default();
+    let memory = Memory::open(id, &stop)?;
+    // Checked while the memory is already open, so that it is the same process.
+    check_owner(id, user)?;
     output.write_all(&memory.used.to_ne_bytes())?;
     copy(&memory, output, &stop)
 }

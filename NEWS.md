@@ -3,6 +3,8 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Processes: the usual priority only goes back to exactly the program you chose, also if it ends while you enter the password. This now needs the installed `.deb`.
+- Hardware: an NVIDIA card whose driver hangs stays in the list and says so, instead of disappearing.
 - If values of the last days or settings cannot be saved, SysMon keeps them, tells you and tries again.
 - Disk space: before a duplicate goes to the trash, SysMon compares it completely with another copy once more.
 - Processes: apps in folders with spaces in their name are recognised.

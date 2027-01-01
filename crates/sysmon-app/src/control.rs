@@ -1,6 +1,7 @@
 //! Pauses programs, slows them down and chooses their cores.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -9,7 +10,9 @@ use rustix::process::{Pid, Signal, getpriority_process, setpriority_process};
 use rustix::thread::{CpuSet, sched_setaffinity};
 use sysmon_sensors::{ProcessId, threads};
 
+use crate::dump::{asking_user, can_ask, check_owner};
 use crate::processes::send;
+use crate::update::{PKEXEC, PROGRAM};
 
 /// Lets others go first, but still gets everything that nobody else wants.
 const LOWER: i32 = 10;
@@ -26,15 +29,21 @@ pub(crate) enum Control {
     Cores(BTreeSet<u32>),
 }
 
-/// The programs that ask for the password and change the priority.
-const RAISE: [&str; 2] = ["/usr/bin/pkexec", "/usr/bin/renice"];
+/// Starts SysMon only to set the usual priority. Processes follow.
+pub(crate) const OPTION: &str = "--usual-priority";
 
 /// Changes all of these processes. The error is for the user.
 pub(crate) fn control(ids: &[ProcessId], control: &Control) -> Result<(), String> {
-    control_with(ids, control, RAISE.map(Path::new))
+    let asking = can_ask().then(|| [PKEXEC, PROGRAM].map(Path::new));
+    control_with(ids, control, asking)
 }
 
-fn control_with(ids: &[ProcessId], control: &Control, raise: [&Path; 2]) -> Result<(), String> {
+/// `asking` are the programs that ask for the password and change the priority, if there are any.
+fn control_with(
+    ids: &[ProcessId],
+    control: &Control,
+    asking: Option<[&Path; 2]>,
+) -> Result<(), String> {
     let result = match control {
         Control::Pause => signal(ids, Signal::STOP),
         Control::Continue => signal(ids, Signal::CONT),
@@ -44,7 +53,12 @@ fn control_with(ids: &[ProcessId], control: &Control, raise: [&Path; 2]) -> Resu
         Control::UsualPriority => {
             match for_threads(ids, |thread| setpriority_process(Some(thread), 0)) {
                 // Only an administrator may take it back.
-                Err(Errno::ACCESS | Errno::PERM) => return raise_priority(ids, raise),
+                Err(Errno::ACCESS | Errno::PERM) => {
+                    return match asking {
+                        Some(asking) => raise_priority(ids, asking),
+                        None => Err("Only the installed package of SysMon can do this.".into()),
+                    };
+                }
                 result => result,
             }
         }
@@ -94,12 +108,27 @@ fn for_threads(ids: &[ProcessId], change: impl Fn(Pid) -> Result<(), Errno>) -> 
     result
 }
 
-fn raise_priority(ids: &[ProcessId], [pkexec, renice]: [&Path; 2]) -> Result<(), String> {
-    let threads: Vec<_> = ids.iter().flat_map(|id| threads(*id)).collect();
+/// The other side: sets the usual priority with the rights of an administrator. Whoever has ended
+/// while the password was entered is left out, also if another process has its number now.
+pub(crate) fn usual_priority(ids: &[OsString]) -> anyhow::Result<()> {
+    let user = asking_user()?;
+    let ids = ids
+        .iter()
+        .filter_map(|id| ProcessId::from_text(id.to_str()?));
+    Ok(usual_priority_of(ids, user)?)
+}
+
+fn usual_priority_of(ids: impl Iterator<Item = ProcessId>, user: u32) -> Result<(), Errno> {
+    let own: Vec<_> = ids.filter(|id| check_owner(*id, user).is_ok()).collect();
+    for_threads(&own, |thread| setpriority_process(Some(thread), 0))
+}
+
+/// Asks for the password and lets another SysMon do it.
+fn raise_priority(ids: &[ProcessId], [pkexec, program]: [&Path; 2]) -> Result<(), String> {
     let status = Command::new(pkexec)
-        .arg(renice)
-        .args(["-n", "0", "-p"])
-        .args(threads.iter().map(u32::to_string))
+        .arg(program)
+        .arg(OPTION)
+        .args(ids.iter().map(|id| id.to_text()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -107,13 +136,13 @@ fn raise_priority(ids: &[ProcessId], [pkexec, renice]: [&Path; 2]) -> Result<(),
     match status.map(|status| status.code()) {
         Ok(Some(127)) => Err("Nothing was changed: Linux did not allow it.".into()),
         Ok(Some(126)) => Err("Nothing was changed: the password was not entered.".into()),
-        // `renice` also fails if one of many threads has ended meanwhile, which does no harm.
+        // It may have failed for a program that has ended meanwhile, which does no harm.
         Ok(Some(_)) => {
-            let low = |thread: &u32| {
-                let thread = i32::try_from(*thread).ok().and_then(Pid::from_raw);
+            let low = |thread: u32| {
+                let thread = i32::try_from(thread).ok().and_then(Pid::from_raw);
                 thread.is_some_and(|thread| getpriority_process(Some(thread)).is_ok_and(|n| n > 0))
             };
-            match threads.iter().any(low) {
+            match ids.iter().flat_map(|id| threads(*id)).any(low) {
                 true => Err("The priority could not be changed.".into()),
                 false => Ok(()),
             }
@@ -198,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn the_password_is_asked_for_with_the_threads_only() {
+    fn the_password_is_asked_for_exactly_these_processes() {
         let dir = tempfile::tempdir().unwrap();
         let (_child, id) = Sleeper::new();
         for (code, good) in [(0, true), (1, true), (126, false), (127, false)] {
@@ -206,14 +235,32 @@ mod tests {
             let asked = dir.path().join("asked");
             let script = format!("echo \"$@\" > '{}'\nexit {code}", asked.display());
             crate::fake::script(&pkexec, &script);
-            let result = raise_priority(&[id], [&pkexec, Path::new("/usr/bin/renice")]);
+            let result = raise_priority(&[id], [&pkexec, Path::new("/x/sysmon")]);
             assert_eq!(result.is_ok(), good, "{result:?}");
             let asked = fs::read_to_string(asked).unwrap();
-            assert_eq!(asked, format!("/usr/bin/renice -n 0 -p {}\n", id.pid));
+            assert_eq!(asked, format!("/x/sysmon {OPTION} {}\n", id.to_text()));
         }
         control(&[id], &Control::LowerPriority).unwrap();
-        let nothing = [Path::new("/bin/true"), Path::new("/usr/bin/renice")];
+        let nothing = [Path::new("/bin/true"), Path::new("/x/sysmon")];
         assert!(raise_priority(&[id], nothing).is_err(), "it is still low");
+    }
+
+    #[test]
+    fn only_the_same_process_of_the_same_user_gets_its_priority_back() {
+        let (_child, id) = Sleeper::new();
+        let user = rustix::process::getuid().as_raw();
+        // Another process that has the number now.
+        let (_other, newer) = Sleeper::new();
+        let old = ProcessId::from_text(&format!("{}:1", newer.pid)).unwrap();
+        for id in [id, newer] {
+            control(&[id], &Control::LowerPriority).unwrap();
+        }
+        // The tests may run without the rights for this, so only who is left out is certain.
+        let _ = usual_priority_of([old].into_iter(), user);
+        let _ = usual_priority_of([id].into_iter(), user + 1);
+        assert_eq!((stat(id).nice, stat(newer).nice), (LOWER, LOWER));
+        let allowed = usual_priority_of([id].into_iter(), user).is_ok();
+        assert_eq!(stat(id).nice, if allowed { 0 } else { LOWER });
     }
 
     #[test]

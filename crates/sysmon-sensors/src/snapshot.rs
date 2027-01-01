@@ -313,6 +313,8 @@ pub struct Gpu {
     pub name: Option<String>,
     /// Switched off to save power. Then there are no values, because asking would wake it up.
     pub asleep: bool,
+    /// The driver does not answer. Then there are no values either.
+    pub silent: bool,
     /// Load in percent. For Intel only that of the user's own programs.
     pub load: Option<f32>,
     /// Load of the units for video in percent, only that of the user's own programs.

@@ -1047,6 +1047,13 @@ fn hot_parts_are_named_and_sleeping_cards_show_no_values() {
     program.app.act(sample(gpu(None, true)));
     program.wait();
     assert!(shows(&program, "Asleep right now") && !shows(&program, "Power"));
+    let silent = Gpu {
+        silent: true,
+        ..Gpu::default()
+    };
+    program.app.act(sample(silent));
+    program.wait();
+    assert!(shows(&program, "does not answer") && !shows(&program, "Power"));
     assert!(!shows(&program, "Hot:"));
 }
 

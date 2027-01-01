@@ -308,10 +308,11 @@ impl Store {
         result
     }
 
-    /// Whether saving failed this long ago, so that it is time to try again.
+    /// Whether saving failed this long ago, so that it is time to try again. Says so only once for
+    /// each failure, so that attempts do not pile up if the drive does not answer.
     pub(crate) fn should_retry(&self, pause: Duration) -> bool {
-        self.failed()
-            .is_some_and(|failed| failed.elapsed() >= pause)
+        let over = |failed: &mut Instant| failed.elapsed() >= pause;
+        self.failed().take_if(over).is_some()
     }
 
     /// The settings that count now. Another window may have changed them.
@@ -414,8 +415,9 @@ mod tests {
         store.change(usual, first);
         assert!(!store.should_retry(Duration::ZERO));
         assert!(store.save().is_err());
-        assert!(store.should_retry(Duration::ZERO));
         assert!(!store.should_retry(Duration::from_secs(3600)));
+        assert!(store.should_retry(Duration::ZERO));
+        assert!(!store.should_retry(Duration::ZERO), "only one attempt");
         assert_eq!(store.load(), first);
         let second = Settings {
             heat: true,
