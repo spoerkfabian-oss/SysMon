@@ -65,12 +65,19 @@ pub fn stat(text: &str) -> (Option<CpuTime>, Vec<(u32, CpuTime)>) {
             continue;
         };
         let (waiting, others) = rest.split_first().unwrap_or((&0, &[]));
-        let time = CpuTime {
-            busy: user + nice + system + others.iter().sum::<u64>(),
-            idle: idle + waiting,
-            // The last one is time that another computer on the same machine has taken.
-            system: system + others.iter().take(2).sum::<u64>(),
+        let sum = |mut times: std::slice::Iter<'_, u64>, start: u64| {
+            times.try_fold(start, |sum, time| sum.checked_add(*time))
         };
+        // The last one is time that another computer on the same machine has taken.
+        let (own, _) = others.split_at(others.len().min(2));
+        let (Some(busy), Some(idle), Some(system)) = (
+            sum([*nice, *system].iter(), *user).and_then(|busy| sum(others.iter(), busy)),
+            idle.checked_add(*waiting),
+            sum(own.iter(), *system),
+        ) else {
+            continue;
+        };
+        let time = CpuTime { busy, idle, system };
         match number {
             Some(number) => cores.push((number, time)),
             None => all = Some(time),
@@ -1072,6 +1079,110 @@ nonsense
             "java -jar",
         ] {
             assert_eq!(name(unclear), None, "{unclear}");
+        }
+    }
+
+    /// Gives all functions of this module a text. What they make of it does not matter.
+    fn read_as_everything(text: &str) {
+        let (all, cores) = stat(text);
+        for time in cores.iter().map(|(_, time)| *time).chain(all) {
+            let zero = CpuTime {
+                busy: 0,
+                idle: 0,
+                system: 0,
+            };
+            time.load_since(zero);
+            time.system_since(zero);
+        }
+        if let Some(memory) = meminfo(text) {
+            memory.used();
+            memory.swap_used();
+        }
+        pressure(text);
+        status(text, "VmSwap");
+        core_list(text);
+        sockets(text, true);
+        threads(text);
+        uptime(text);
+        wireless(text);
+        cache_size(text);
+        swapped_pages(text);
+        diskstats(text);
+        net_dev(text);
+        cpuinfo(text);
+        number(text);
+        nvidia_smi(text);
+        pci_name(text, "0x1002", "0x73bf");
+        process_stat(text);
+        maps(text);
+        statm(text);
+        script(text);
+        process_io(text);
+        process_swap(text);
+        cgroup_app(text);
+        gpu_client(text);
+        memory_modules(text);
+    }
+
+    #[test]
+    fn broken_text_never_ends_the_program() {
+        const SAMPLES: [&str; 12] = [
+            STAT,
+            "MemTotal: 24539516 kB\nMemFree: 1203844 kB\nSwapTotal: 20 kB\nSwapFree: 7 kB\n\
+             Cached: 30 kB\nVmSwap: 12 kB\n",
+            "some avg10=2.35 avg60=1.10 total=123\npswpin 12\npswpout 40\n",
+            "0-3,8",
+            " 0: 00000000:1F90 08080808:01BB 0A 0:0 00:0 0 1000 0 4242 1\n\
+             1: 0000000000000000FFFF00000100007F:1F90 00000000000000000000000000000000:0000 0A \
+             0:0 00:0 0 1000 0 4242 1\n",
+            "0.52 0.58 0.59 2/1480 9999\n703.50 2407.45\n32768K\n",
+            " 259 0 nvme0n1 184302 51233 12890342 30211 95012 88123 9823144 120331 0 98120 160212\n\
+             wlp3s0: 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0\nwlp3s0: 0000 58. -52. -256 0\n",
+            "processor\t: 0\nmodel name\t: Intel(R) é\ncpu MHz\t\t: 4300.012\n\
+             7, 1021, 8192, 46, 23, 38.52, 1506, 00000000:01:00.0, NVIDIA GeForce\n",
+            "1002  Advanced Micro Devices, Inc.\n\t73bf  Navi 21 [Radeon RX 6800]\n",
+            "26707 (a (b) c) R 26693 26707 26693 0 -1 4194304 83 0 0 0 12 30 0 0 20 0 1 0 13278 2\n\
+             7f00-7f10 rw-p 00000000 00:00 0  /usr/lib/a b\nread_bytes: 5\nwrite_bytes: 6\n",
+            "0::/user.slice/app-gnome-google\\x2dchrome-4242.scope\n\
+             0::/app.slice/snap.firefox.firefox-01234567-89ab-cdef-0123-456789abcdef.scope\n",
+            "drm-client-id:\t7\ndrm-pdev:\t0000:00:02.0\ndrm-resident-system0:\t2 MiB\n\
+             drm-engine-render:\t25662 ns\ndrm-engine-capacity-video:\t2\n\
+             E:MEMORY_ARRAY_NUM_DEVICES=2\nE:MEMORY_DEVICE_0_SIZE=8589934592\n",
+        ];
+        const PIECES: [&str; 14] = [
+            "",
+            " ",
+            "\n",
+            "-",
+            ":",
+            "0",
+            "-1",
+            "18446744073709551615",
+            "4294967295",
+            "NaN",
+            "inf",
+            "é",
+            "\\x",
+            ")",
+        ];
+        // Always the same numbers, so that the test always does the same.
+        let mut seed = 1u64;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..1500 {
+            for sample in SAMPLES {
+                let mut letters: Vec<char> = sample.chars().collect();
+                for _ in 0..=random(4) {
+                    let start = random(letters.len() + 1);
+                    let end = (start + random(12)).min(letters.len());
+                    letters.splice(start..end, PIECES[random(PIECES.len())].chars());
+                }
+                read_as_everything(&letters.into_iter().collect::<String>());
+            }
         }
     }
 }
