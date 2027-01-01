@@ -33,7 +33,7 @@ jobs:
             "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
           git checkout --detach "$GITHUB_SHA"
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: scripts/check.sh
       - name: Check the menu entry and the description
         run: |
@@ -59,7 +59,7 @@ jobs:
           test "${code:-0}" = 124
       - name: An update works
         run: scripts/test-update.sh target/packages/SysMon-linux-amd64.deb target/next/SysMon-linux-amd64.deb
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: SysMon-linux
           path: target/packages/*
@@ -85,7 +85,7 @@ jobs:
           git -c http.extraHeader="$auth" clone --no-checkout \
             "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
           git checkout --detach "$GITHUB_SHA"
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: SysMon-linux
           path: packages
