@@ -133,7 +133,6 @@ pub(crate) fn saver_cores(all: &BTreeSet<u32>) -> BTreeSet<u32> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Child;
 
     use sysmon_sensors::{Details, parse};
@@ -205,12 +204,8 @@ mod tests {
         for (code, good) in [(0, true), (1, true), (126, false), (127, false)] {
             let pkexec = dir.path().join(format!("pkexec{code}"));
             let asked = dir.path().join("asked");
-            let script = format!(
-                "#!/bin/sh\necho \"$@\" > '{}'\nexit {code}\n",
-                asked.display()
-            );
-            fs::write(&pkexec, script).unwrap();
-            fs::set_permissions(&pkexec, fs::Permissions::from_mode(0o755)).unwrap();
+            let script = format!("echo \"$@\" > '{}'\nexit {code}", asked.display());
+            crate::fake::script(&pkexec, &script);
             let result = raise_priority(&[id], [&pkexec, Path::new("/usr/bin/renice")]);
             assert_eq!(result.is_ok(), good, "{result:?}");
             let asked = fs::read_to_string(asked).unwrap();

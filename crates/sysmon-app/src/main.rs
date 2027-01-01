@@ -9,6 +9,8 @@ mod cli;
 mod control;
 mod drives;
 mod dump;
+#[cfg(test)]
+mod fake;
 mod files;
 mod format;
 mod graphs;

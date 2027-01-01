@@ -301,7 +301,6 @@ pub(crate) fn explain_result(code: i32) -> Result<&'static str, String> {
 mod tests {
     use std::fs;
     use std::net::TcpListener;
-    use std::os::unix::fs::PermissionsExt;
     use std::thread;
 
     use super::*;
@@ -472,12 +471,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let program = |name: &str, text: String| {
             let path = dir.join(name);
-            fs::write(
-                &path,
-                format!("#!/bin/sh\ncd \"$(dirname \"$0\")\"\n{text}\n"),
-            )
-            .unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::fake::script(&path, &format!("cd \"$(dirname \"$0\")\"\n{text}"));
             path
         };
         let pkexec = program(

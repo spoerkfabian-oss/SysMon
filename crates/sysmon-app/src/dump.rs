@@ -654,10 +654,7 @@ mod tests {
         // Stands for the password window and the SysMon behind it.
         let pkexec = dir.path().join("pkexec");
         let ask = |script: &str, stop: &Stop| {
-            let script = format!("#!/bin/sh\n{script}");
-            std::fs::write(&pkexec, script).unwrap();
-            let mode = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(&pkexec, mode).unwrap();
+            crate::fake::script(&pkexec, script);
             let path = dir.path().join("a.core");
             let result = write_as_admin(id, &path, stop, [&pkexec, &sent]);
             result.map_err(|error| error.to_string()).map(|()| path)
