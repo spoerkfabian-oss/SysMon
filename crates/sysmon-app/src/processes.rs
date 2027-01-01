@@ -99,7 +99,7 @@ pub(crate) enum ProgramKey {
 }
 
 impl ProgramKey {
-    fn of(process: &Process, apps: &Apps) -> Self {
+    pub(crate) fn of(process: &Process, apps: &Apps) -> Self {
         if let Some(app) = apps.of(process) {
             Self::App(app.to_owned())
         } else if process.runner {

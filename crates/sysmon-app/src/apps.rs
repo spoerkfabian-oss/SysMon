@@ -25,6 +25,8 @@ const MOST_PIXELS: u32 = 2048;
 pub(crate) struct InstalledApp {
     pub(crate) name: String,
     pub(crate) icon: Option<ColorImage>,
+    /// Its `.desktop` file, which also says how to open it.
+    pub(crate) file: PathBuf,
 }
 
 /// All apps in the menu, by the names of their `.desktop` files.
@@ -71,6 +73,7 @@ impl Apps {
         let app = InstalledApp {
             name: name.into(),
             icon: Some(ColorImage::filled([2, 2], egui::Color32::RED)),
+            file: format!("/apps/{id}.desktop").into(),
         };
         Self {
             apps: [(id.to_owned(), app)].into(),
@@ -111,8 +114,8 @@ fn folders() -> Vec<PathBuf> {
     folders
 }
 
-fn find_in(folders: &[PathBuf], theme: &str) -> Apps {
-    let mut entries: HashMap<String, Option<Entry>> = HashMap::new();
+pub(crate) fn find_in(folders: &[PathBuf], theme: &str) -> Apps {
+    let mut entries: HashMap<String, Option<(Entry, PathBuf)>> = HashMap::new();
     for folder in folders {
         let folder = folder.join("applications");
         let mut files = Vec::new();
@@ -123,9 +126,10 @@ fn find_in(folders: &[PathBuf], theme: &str) -> Apps {
             };
             let id = id.trim_end_matches(".desktop").replace('/', "-");
             // The first one counts, also if it hides the app.
-            entries
-                .entry(id)
-                .or_insert_with(|| read_text(&file).and_then(|text| desktop_entry(&text)));
+            entries.entry(id).or_insert_with(|| {
+                let entry = desktop_entry(&read_text(&file)?)?;
+                Some((entry, file))
+            });
         }
     }
     let mut entries: Vec<_> = entries
@@ -133,16 +137,16 @@ fn find_in(folders: &[PathBuf], theme: &str) -> Apps {
         .filter_map(|(id, entry)| Some((id, entry?)))
         .collect();
     // Several can start the same program. The one without anything special is the app itself.
-    entries.sort_by(|(a, x), (b, y)| (x.arguments, a).cmp(&(y.arguments, b)));
+    entries.sort_by(|(a, (x, _)), (b, (y, _))| (x.arguments, a).cmp(&(y.arguments, b)));
     let icons = Icons::new(folders, theme);
     let mut apps = Apps::default();
-    for (id, entry) in entries {
+    for (id, (entry, file)) in entries {
         if let Some(program) = entry.program {
             apps.programs.entry(program).or_insert_with(|| id.clone());
         }
         let icon = entry.icon.and_then(|name| icons.load(&name));
         let name = entry.name;
-        apps.apps.insert(id, InstalledApp { name, icon });
+        apps.apps.insert(id, InstalledApp { name, icon, file });
     }
     apps
 }

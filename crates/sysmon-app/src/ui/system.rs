@@ -9,10 +9,12 @@ use egui::{
 use sysmon_sensors::Snapshot;
 
 use super::hardware::speed;
-use super::{keys, look, recording};
+use super::{keys, look, menu, processes, recording};
 use crate::autostart::Entry;
 use crate::format;
-use crate::services::{Condition, Order, Scope, Service};
+use crate::peaks::{self, Part, Peak};
+use crate::processes::Choice;
+use crate::services::{Condition, Order, Scope, Service, ServiceId};
 use crate::state::{Action, State};
 use crate::system::{Period, Section, System};
 use crate::{usage, users};
@@ -25,6 +27,7 @@ pub(super) fn sections(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
         for (section, text) in [
             (Section::Programs, "Programs"),
+            (Section::Peaks, "Peaks"),
             (Section::Login, "At login"),
             (Section::Services, "Services"),
             (Section::Users, "Users"),
@@ -37,7 +40,10 @@ pub(super) fn sections(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 actions.push(Action::ShowSection(section));
             }
         }
-        if matches!(state.system.section, Section::Programs | Section::Users) {
+        if matches!(
+            state.system.section,
+            Section::Programs | Section::Peaks | Section::Users
+        ) {
             ui.add_space(12.0);
             recording::pause(state, ui, actions);
         }
@@ -49,6 +55,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     CentralPanel::default().frame(look::area()).show(ui, |ui| {
         sections(state, ui, actions);
         let system = &state.system;
+        processes::message(&state.processes, ui, actions);
         if let Some(problem) = &system.message {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(ui.visuals().warn_fg_color, problem);
@@ -66,6 +73,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
         match system.section {
             // Has a page of its own.
             Section::Programs => {}
+            Section::Peaks => peaks(state, ui, actions),
             Section::Login => login(system, ui, actions),
             Section::Services => services(system, ui, actions),
             Section::Users => people(state, ui),
@@ -97,12 +105,13 @@ fn parts<'a, T>(parts: Vec<(&str, Vec<&'a T>)>) -> Vec<Line<'a, T>> {
 
 /// Draws the lines that are visible. `right` adds what stands at the right edge, `texts` gives the
 /// name, a note behind it and the smaller line below.
-fn list<T>(
-    lines: &[Line<'_, T>],
+fn list<'a, T>(
+    lines: &[Line<'a, T>],
     ui: &mut Ui,
     texts: impl Fn(&T) -> (String, &'static str, String),
     mut right: impl FnMut(&T, &mut Ui),
-) {
+) -> Option<&'a T> {
+    let mut opened = None;
     ui.spacing_mut().item_spacing.y = 0.0;
     let area = ScrollArea::vertical().auto_shrink(false);
     area.show_rows(ui, ROW, lines.len(), |ui, range| {
@@ -126,6 +135,9 @@ fn list<T>(
                 true => look::HOVERED,
                 false => look::STRIPE,
             };
+            if menu::wanted(&response) {
+                opened = Some(*item);
+            }
             let filled = rect.with_max_y(rect.bottom() - 2.0);
             ui.painter().rect_filled(filled, 0.0, fill);
             let row = Layout::right_to_left(Align::Center);
@@ -149,10 +161,67 @@ fn list<T>(
             child.add(Label::new(below).truncate());
         }
     });
+    opened
 }
 
 fn clean(text: &str) -> String {
     format::name(text.as_ref())
+}
+
+/// A time of a few minutes at most.
+fn short(time: Duration) -> String {
+    match time.as_secs() {
+        seconds @ ..60 => format!("{seconds} seconds"),
+        _ => format::long(time),
+    }
+}
+
+fn peaks(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.weak(
+        "Which programs suddenly used more in the last 5 minutes, the biggest rise first. Linux does not \
+         tell which program uses the network.",
+    );
+    ui.add_space(4.0);
+    let (peaks, seen) = state.peaks();
+    if seen < peaks::LENGTH {
+        let seen = short(seen);
+        ui.weak(format!("SysMon has been watching for {seen}."));
+    }
+    if peaks.is_empty() {
+        ui.label("No program has used much more so far.");
+        return;
+    }
+    let of = |part: Part| peaks.iter().filter(|peak| peak.part == part).collect();
+    let lines = parts(vec![
+        ("CPU", of(Part::Cpu)),
+        ("Memory", of(Part::Memory)),
+        ("Disk", of(Part::Disk)),
+    ]);
+    let value = |peak: &Peak, value: f64| match peak.part {
+        Part::Cpu => format::optional(Some(value), 1, "%"),
+        Part::Memory => format::bytes(value as u64),
+        Part::Disk => speed(Some(value)),
+    };
+    let texts = |peak: &Peak| {
+        let (from, to) = (value(peak, peak.from), value(peak, peak.to));
+        let when = match peak.age.as_secs() {
+            0..10 => "just now".to_owned(),
+            _ => format!("{} ago", short(peak.age)),
+        };
+        let note = if peak.running { "" } else { "has ended" };
+        (
+            clean(&peak.name),
+            note,
+            format!("from {from} to {to}, {when}"),
+        )
+    };
+    let opened = list(&lines, ui, texts, |peak, ui| {
+        ui.strong(format!("+ {}", value(peak, peak.to - peak.from)));
+    });
+    if let Some(peak) = opened.filter(|peak| peak.running) {
+        let choice = Choice::Program(peak.key.clone());
+        actions.push(Action::OpenMenu(choice));
+    }
 }
 
 fn login(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -182,7 +251,7 @@ fn login(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
         let below = entry.comment.as_ref().unwrap_or(&entry.command);
         (clean(&entry.name), "", clean(below))
     };
-    list(&lines, ui, texts, |entry, ui| {
+    let opened = list(&lines, ui, texts, |entry, ui| {
         if entry.needed {
             ui.weak(if entry.on { "On" } else { "Off" });
             return;
@@ -193,6 +262,27 @@ fn login(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
         if tick.on_hover_text(clean(&entry.command)).changed() {
             actions.push(Action::SwitchLogin(entry.file.clone(), on));
         }
+    });
+    let opened = opened.map(|entry| entry.file.clone());
+    menu::show(ui, "login", opened, |file: &String, ui| {
+        // It may have been switched meanwhile.
+        let Some(entry) = entries.iter().find(|entry| entry.file == *file) else {
+            ui.weak("This entry is gone.");
+            return;
+        };
+        ui.label(RichText::new(clean(&entry.name)).strong());
+        ui.separator();
+        let possible = match (entry.needed, &system.working) {
+            (true, _) => Err("The desktop needs it."),
+            (false, Some(_)) => Err("Please wait …"),
+            (false, None) => Ok(()),
+        };
+        let switch = if entry.on { "Switch off" } else { "Switch on" };
+        if menu::item(ui, switch, possible) {
+            actions.push(Action::SwitchLogin(entry.file.clone(), !entry.on));
+        }
+        ui.separator();
+        name_items(&entry.name, Some(&entry.command), ui, actions);
     });
 }
 
@@ -257,7 +347,7 @@ fn services(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
             format!("{}{start}", clean(&service.id.name)),
         )
     };
-    list(&lines, ui, texts, |service, ui| {
+    let opened = list(&lines, ui, texts, |service, ui| {
         // From right to left, so that the usual order is seen.
         for order in service.orders().iter().rev() {
             let button = Button::new(word(*order));
@@ -283,6 +373,49 @@ fn services(system: &System, ui: &mut Ui, actions: &mut Vec<Action>) {
             Condition::Done | Condition::Stopped => {}
         }
     });
+    let opened = opened.map(|service| service.id.clone());
+    menu::show(ui, "service", opened, |id: &ServiceId, ui| {
+        // It may have been started or stopped meanwhile.
+        let Some(service) = services.iter().find(|service| service.id == *id) else {
+            ui.weak("This service is gone.");
+            return;
+        };
+        ui.label(RichText::new(clean(&service.title)).strong());
+        ui.separator();
+        let possible = match &system.working {
+            Some(_) => Err("Please wait …"),
+            None => Ok(()),
+        };
+        for order in service.orders() {
+            if menu::item(ui, word(*order), possible) {
+                actions.push(Action::AskOrder(service.id.clone(), *order));
+            }
+        }
+        if service.orders().is_empty() {
+            let reason = service.protection();
+            let reason = reason.unwrap_or("It cannot be started or stopped by hand.");
+            menu::item(ui, word(Order::Stop), Err(reason));
+            ui.set_max_width(230.0);
+            ui.add(Label::new(RichText::new(reason).size(look::SMALL).weak()).wrap());
+        }
+        ui.separator();
+        name_items(&service.id.name, None, ui, actions);
+    });
+}
+
+/// The last lines of the menus: what can be done with a name.
+fn name_items(name: &str, command: Option<&str>, ui: &mut Ui, actions: &mut Vec<Action>) {
+    if menu::item(ui, "Copy name", Ok(())) {
+        actions.push(Action::CopyText(name.to_owned()));
+    }
+    if let Some(command) = command
+        && menu::item(ui, "Copy command", Ok(()))
+    {
+        actions.push(Action::CopyText(command.to_owned()));
+    }
+    if menu::item(ui, "Search with Google", Ok(())) {
+        actions.push(Action::SearchWeb(name.to_owned()));
+    }
 }
 
 fn word(order: Order) -> &'static str {

@@ -3,6 +3,12 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Processes: right-click a program for a menu: details, pause, lower priority, saver mode, its file, copy, search with Google, restart and end. Services, programs at login and the lists in the tab Hardware have a menu too.
+- Processes: "Restart …" ends an app and opens it again, after a question.
+- Processes: "Peaks" names the programs that suddenly used much more in the last 5 minutes.
+- Processes: "All", "Apps" and "Background" choose which programs you see.
+- Disk space: the coloured rectangles have more contrast, and pointing at one also shows its share.
+- Hardware: the graphs have units and times at their edges.
 - While Timesaver is open and shows "Live", it now also sees the long steps of SysMon, such as a scan or the search for duplicates.
 - Processes: the lists use the whole width of a big window.
 - Processes, for experts: where Linux lets only an administrator save the memory of a program, SysMon now asks for the password.

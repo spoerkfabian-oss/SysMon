@@ -56,6 +56,8 @@ sysmon-scan     sysmon-sensors      (no UI, do not know each other)
 | `handbook` | The chapters of the handbook. The text is in `handbook.md` and becomes blocks once; `ui::handbook` draws them |
 | `heat` | Names the parts that are too hot |
 | `files` | Shows files in the file manager |
+| `launch` | Opens apps again and the browser, each in a systemd group of its own, so that they do not count as a part of SysMon |
+| `peaks` | Finds the programs whose use rose the most in the last 5 minutes |
 | `graphs` | Which graphs of the hardware pages the user has hidden |
 | `history` | The last minutes for the graphs, as long as the settings say. A missing value breaks the line |
 | `package` | Which package a program comes from (`dpkg-query`, Flatpak, Snap) |

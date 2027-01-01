@@ -19,6 +19,8 @@ const REFRESH: Duration = Duration::from_secs(10);
 pub(crate) enum Section {
     #[default]
     Programs,
+    /// What suddenly used much more.
+    Peaks,
     /// What starts after logging in.
     Login,
     Services,
@@ -91,7 +93,7 @@ impl System {
     /// Reads what is shown.
     pub(crate) fn read(&mut self) -> Option<Effect> {
         let effect = match self.section {
-            Section::Programs => return None,
+            Section::Programs | Section::Peaks => return None,
             Section::Login => Effect::ReadLogin,
             Section::Services => Effect::ReadServices,
             Section::Users => Effect::ReadUsers,
@@ -110,7 +112,13 @@ impl System {
         let old = self
             .last
             .is_none_or(|last| now.saturating_sub(last) >= REFRESH);
-        if self.reading || !old || matches!(self.section, Section::Programs | Section::Login) {
+        if self.reading
+            || !old
+            || matches!(
+                self.section,
+                Section::Programs | Section::Peaks | Section::Login
+            )
+        {
             return None;
         }
         self.last = Some(now);

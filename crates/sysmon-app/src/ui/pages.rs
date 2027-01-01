@@ -7,8 +7,8 @@ use std::net::IpAddr;
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::ecolor::Hsva;
 use egui::{
-    CentralPanel, Color32, Frame, Id, Panel, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense,
-    Ui, vec2,
+    CentralPanel, Color32, Frame, Id, Panel, PopupCloseBehavior, Rect, Response, RichText,
+    ScrollArea, Sense, Ui, vec2,
 };
 use sysmon_sensors::{
     Battery, Core, Cpu, Disk, Gpu, GpuMaker, Memory, Network, Process, Sensor, SensorKind, Snapshot,
@@ -17,12 +17,12 @@ use sysmon_sensors::{
 use super::graph::{Graph, Line, Scale};
 use super::hardware::*;
 use super::look::{self, ACCENT, HOT, WARM};
-use super::{heat_color, sensors};
+use super::{heat_color, menu, sensors};
 use crate::drives::DriveInfo;
 use crate::handbook;
 use crate::heat::device;
 use crate::history::{Series, cpu_clock, cpu_temperature, sum};
-use crate::processes::{Program, Sorting, Uses, biggest, programs};
+use crate::processes::{Choice, Program, Sorting, Uses, biggest, programs};
 use crate::state::{Action, Heat, Page, State, Tab, gpu_heat, sensor_heat};
 use crate::{format, graphs};
 
@@ -359,7 +359,7 @@ impl View<'_> {
                     speeds("Send", vec![send()]),
                 ];
                 self.grid(ui, heights, &charts);
-                self.connected(ui);
+                self.connected(ui, actions);
             }
             Page::Gpu(id) => {
                 if let Some(gpu) = snapshot.gpus.iter().find(|gpu| gpu.id == *id) {
@@ -425,6 +425,7 @@ impl View<'_> {
         if ui.is_rect_visible(rect) {
             let columns = if size.x > 400.0 { 12 } else { 6 };
             graph.paint(ui.painter(), rect, (columns, 4));
+            graph.axes(ui.painter(), rect, chart.label);
             graph.explain(ui, &response, chart.label);
         }
         ui.add_space(6.0);
@@ -897,7 +898,11 @@ impl View<'_> {
                 Sorting::Disk => speed(Some(amount)),
                 _ => format::optional(Some(amount), 1, "%"),
             };
-            bar(ui, HEIGHT, program.name, &numbers, (part as f32, color));
+            let response = bar(ui, HEIGHT, program.name, &numbers, (part as f32, color));
+            if menu::wanted(&response) {
+                let choice = Choice::Program(program.key.clone());
+                actions.push(Action::OpenMenu(choice));
+            }
         }
         // So that the graphs below stay where they are.
         for _ in programs.len()..COUNT {
@@ -909,7 +914,7 @@ impl View<'_> {
     }
 
     /// The user's own programs that are connected to other computers.
-    fn connected(&self, ui: &mut Ui) {
+    fn connected(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         const MOST: usize = 10;
         let Some(news) = &self.state.connections else {
             return;
@@ -927,7 +932,7 @@ impl View<'_> {
             let remote = remote.filter(|address| !address.ip().is_loopback());
             remote.count()
         };
-        let mut lines: Vec<_> = programs.iter().map(|p| (p.name, remote(p))).collect();
+        let mut lines: Vec<_> = programs.iter().map(|p| (p, remote(p))).collect();
         lines.retain(|(_, remote)| *remote > 0);
         lines.sort_by_key(|(_, remote)| std::cmp::Reverse(*remote));
         ends(
@@ -939,9 +944,14 @@ impl View<'_> {
             ui.weak("None right now.");
         }
         let most = lines.first().map_or(1, |(_, remote)| *remote);
-        for (name, remote) in lines.iter().take(MOST) {
+        for (program, remote) in lines.iter().take(MOST) {
             let part = *remote as f32 / most as f32;
-            bar(ui, 20.0, name, &remote.to_string(), (part, NETWORK));
+            let numbers = remote.to_string();
+            let response = bar(ui, 20.0, program.name, &numbers, (part, NETWORK));
+            if menu::wanted(&response) {
+                let choice = Choice::Program(program.key.clone());
+                actions.push(Action::OpenMenu(choice));
+            }
         }
         if lines.len() > MOST {
             ui.weak(format!("… and {} more", lines.len() - MOST));
@@ -1377,7 +1387,13 @@ fn meters(ui: &mut Ui, meters: &[Meter]) {
 }
 
 /// A line with a name, a value at its right end, and a bar behind both.
-fn bar(ui: &mut Ui, height: f32, name: &str, numbers: &str, (part, color): (f32, Color32)) {
+fn bar(
+    ui: &mut Ui,
+    height: f32,
+    name: &str,
+    numbers: &str,
+    (part, color): (f32, Color32),
+) -> Response {
     let size = vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let text = format!("{name}  {numbers}");
@@ -1397,6 +1413,7 @@ fn bar(ui: &mut Ui, height: f32, name: &str, numbers: &str, (part, color): (f32,
     let names = painter.with_clip_rect(room);
     names.text(left, middle, name, font, light);
     painter.galley(corner, numbers, light);
+    response
 }
 
 /// A bar that shows what the memory is used for.

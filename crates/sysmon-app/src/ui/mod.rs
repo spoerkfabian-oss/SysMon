@@ -6,10 +6,12 @@ mod handbook;
 mod hardware;
 mod keys;
 mod look;
+mod menu;
 mod mini;
 mod pages;
 mod processes;
 mod program;
+mod program_menu;
 mod recording;
 mod sensors;
 mod settings;
@@ -98,6 +100,8 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
     update::dialog(state, ui, &mut actions);
     settings::dialog(state, ui, &mut actions);
     recording::dialog(state, ui, &mut actions);
+    processes::end_dialog(&state.processes, ui, &mut actions);
+    program_menu::show(state, ui, &mut actions);
     program::dump_dialog(&state.processes, ui, &mut actions);
     if own_bar {
         window_bar::frame(ui);

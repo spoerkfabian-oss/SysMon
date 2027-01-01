@@ -14,12 +14,13 @@ use trace_client::zone;
 
 use crate::apps::{self, Apps};
 use crate::drives::DriveInfo;
+use crate::launch::{self, Launch};
 use crate::monitor::Wishes;
 use crate::package::Source;
 use crate::picker;
 use crate::services::Service;
 use crate::settings::{Settings, Store};
-use crate::state::{Action, Connections, Effect, Generation, More, Recording, State};
+use crate::state::{Action, Connections, Effect, FromPackage, Generation, More, Recording, State};
 use crate::table::{self, Saved, Table};
 use crate::trace::{Step, Tracer, step};
 use crate::ui::{self, Cache};
@@ -30,6 +31,8 @@ use crate::{
 };
 
 /// How often the numbers of a running scan change on the screen.
+/// How long the last parts of an app may need to end before it is opened again.
+const APP_ENDS: Duration = Duration::from_millis(if cfg!(test) { 4 } else { 2000 });
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) struct App {
@@ -68,6 +71,10 @@ pub(crate) struct App {
     pub(crate) shortcut: Shortcut,
     /// Whether the size of the mini window was chosen already.
     sized: bool,
+    /// Opens apps and the browser.
+    pub(crate) launch: fn(&Launch) -> Result<(), String>,
+    /// Whether an app runs right now.
+    pub(crate) app_runs: fn(&Apps, &str) -> bool,
     /// Looks for the apps in the menu of the desktop.
     pub(crate) find_apps: fn() -> Apps,
     /// Asks for a place and saves a table there.
@@ -93,6 +100,17 @@ type Shortcut = (
     fn() -> Result<bool, String>,
     fn(bool) -> Result<bool, String>,
 );
+
+/// Whether this stays true. Parts of an app may need a moment to end after the app itself.
+fn stays(runs: impl Fn() -> bool) -> bool {
+    for _ in 0..4 {
+        if !runs() {
+            return false;
+        }
+        thread::sleep(APP_ENDS / 4);
+    }
+    runs()
+}
 
 /// The smallest useful window.
 pub(crate) const LEAST_SIZE: egui::Vec2 = egui::vec2(640.0, 400.0);
@@ -133,6 +151,17 @@ impl App {
                 (shortcut::is_on, shortcut::switch)
             },
             sized: false,
+            app_runs: if cfg!(test) {
+                |_, _| false
+            } else {
+                monitor::runs
+            },
+            // Tests must never open anything.
+            launch: if cfg!(test) {
+                |_| Ok(())
+            } else {
+                launch::launch
+            },
             // Tests must not depend on what is installed.
             find_apps: if cfg!(test) {
                 Apps::default
@@ -285,8 +314,11 @@ impl App {
             self.ctx.send_viewport_cmd(command);
         }
         format::use_fahrenheit(settings.fahrenheit);
-        self.wishes
-            .set(self.state.shows_processes(), settings.interval);
+        self.wishes.set(
+            self.state.shows_processes(),
+            !self.state.mini,
+            settings.interval,
+        );
     }
 
     pub(crate) fn act(&mut self, action: Action) {
@@ -335,6 +367,36 @@ impl App {
                 });
             }
             Effect::CopyText(text) => self.ctx.copy_text(text),
+            Effect::Launch(what, name) => {
+                let (launch, runs) = (self.launch, self.app_runs);
+                let apps = self.state.processes.apps.clone();
+                self.start_job(step!("Open an app"), move || {
+                    // It may have been opened by hand, or open itself again. Twice would be wrong.
+                    if let (Launch::App { id, .. }, Some(name)) = (&what, &name)
+                        && stays(|| runs(&apps, id))
+                    {
+                        let text =
+                            format!("“{name}” is still running, so it was not opened again.");
+                        return Some(Action::ProcessReport(Ok(text)));
+                    }
+                    match (launch(&what), name) {
+                        (Ok(()), None) => None,
+                        (Ok(()), Some(name)) => {
+                            let text = format!("“{name}” was opened again.");
+                            Some(Action::ProcessReport(Ok(text)))
+                        }
+                        (Err(problem), _) => Some(Action::ProcessReport(Err(problem))),
+                    }
+                });
+            }
+            Effect::ShowProgramFile(id, path) => {
+                self.start_job(step!("Show in the file manager"), move || {
+                    let shown = files::show_program(id, &path);
+                    shown
+                        .err()
+                        .map(|problem| Action::ProcessReport(Err(problem)))
+                });
+            }
             Effect::ShowInFileManager(path) => {
                 self.start_job(step!("Show in the file manager"), move || {
                     files::show(&path).err().map(Action::Problem)
@@ -368,14 +430,20 @@ impl App {
                     Some(Action::Controlled(control::control(&ids, &control)))
                 });
             }
-            Effect::ReadDetails(choice, ids, expert, source) => {
+            Effect::ReadDetails(choice, ids, expert, package) => {
                 self.start_job(step!("Read the details of a program"), move || {
                     let details = Details::read(&ids);
                     let insight = expert.then(|| Insight::read(&ids));
                     let program = details.program.clone();
-                    let source = program.zip(details.oldest).map(|(program, id)| {
-                        let known = source.filter(|source| source.program == program);
-                        known.unwrap_or_else(|| Source {
+                    let source = program.zip(details.oldest).and_then(|(program, id)| {
+                        match package {
+                            FromPackage::Later => return None,
+                            FromPackage::Known(source) if source.program == program => {
+                                return Some(source);
+                            }
+                            FromPackage::Known(_) | FromPackage::Wanted => {}
+                        }
+                        Some(Source {
                             text: package::find(id, &program),
                             program,
                         })

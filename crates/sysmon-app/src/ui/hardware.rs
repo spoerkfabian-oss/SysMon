@@ -11,7 +11,7 @@ use sysmon_sensors::{Battery, Gpu, GpuMaker, Network, Snapshot};
 use super::graph::{Graph, Line, Scale};
 use super::look::{self, ACCENT, HOT};
 use super::pages::View;
-use super::recording;
+use super::{processes, recording};
 use crate::format;
 use crate::heat::hot_parts;
 use crate::history::{Series, cpu_clock, cpu_temperature};
@@ -56,6 +56,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         });
     CentralPanel::default().frame(look::area()).show(ui, |ui| {
+        processes::message(&state.processes, ui, actions);
         let hot = hot_parts(snapshot, state.settings.heat_limit).into_iter();
         let hot: Vec<_> = hot
             .map(|part| format!("{} ({})", part.name, part.value))

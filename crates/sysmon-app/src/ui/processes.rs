@@ -11,14 +11,14 @@ use sysmon_sensors::{Process, Snapshot};
 
 use super::disk::Cache;
 use super::hardware::speed;
-use super::{keys, look, program, system, triangle};
+use super::{keys, look, menu, program, system, triangle};
 use crate::apps::Apps;
 use crate::format;
 use crate::history::sum;
 use crate::processes::{
     Branch, Choice, Program, ProgramKey, Sorting, Uses, programs, protection, tree,
 };
-use crate::state::{Action, Ending, ProcessList, State};
+use crate::state::{Action, Ending, Kinds, ProcessList, State};
 
 const ROW: f32 = 24.0;
 /// Width of a column with numbers, and how wide it may become if there is room.
@@ -62,7 +62,7 @@ pub(super) fn show(state: &State, cache: &mut Cache, ui: &mut Ui, actions: &mut 
         let list = &state.processes;
         let nothing = Snapshot::default();
         let snapshot = state.snapshot.as_ref().unwrap_or(&nothing);
-        if list.selected.is_some() {
+        if list.selected.is_some() && list.details_shown {
             /// Below this width the list would be too narrow beside the details.
             const WIDE: f32 = 900.0;
             let size = ui.available_size();
@@ -96,17 +96,7 @@ fn page(
     let processes = &snapshot.processes;
     toolbar(list, processes, ui, actions);
     program::dump_progress(list, ui, actions);
-    if let Some(message) = &list.message {
-        ui.horizontal_wrapped(|ui| {
-            match message {
-                Ok(text) => ui.label(text),
-                Err(text) => ui.colored_label(ui.visuals().warn_fg_color, text),
-            };
-            if ui.button("OK").clicked() {
-                actions.push(Action::CloseProcessMessage);
-            }
-        });
-    }
+    message(list, ui, actions);
     ui.add_space(4.0);
     if processes.is_empty() {
         ui.weak("Looking for programs …");
@@ -118,12 +108,20 @@ fn page(
         true => tree(processes, &list.closed, &list.search, list.sorting),
         false => Vec::new(),
     };
-    let programs = match list.tree {
+    let mut programs = match list.tree {
         true => Vec::new(),
         false => programs(processes, &list.apps, &list.search, list.sorting),
     };
+    programs.retain(|program| match list.shown {
+        Kinds::All => true,
+        Kinds::Apps => program.is_app(),
+        Kinds::Background => !program.is_app(),
+    });
     if programs.is_empty() && branches.is_empty() {
-        ui.weak("No running program has this name.");
+        ui.weak(match list.search.trim().is_empty() {
+            true => "No such program is running.",
+            false => "No running program has this name.",
+        });
     }
     let (apps, others): (Vec<_>, Vec<_>) = programs.iter().partition(|program| program.is_app());
     let mut lines: Vec<_> = branches.iter().map(Line::Branch).collect();
@@ -152,9 +150,22 @@ fn page(
                 }
             }
         });
-    if let Some(ending) = list.ending.as_ref().filter(|ending| !ending.running) {
-        dialog(ending, ui, actions);
-    }
+}
+
+/// What was done last, until the user has read it.
+pub(super) fn message(list: &ProcessList, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let Some(message) = &list.message else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        match message {
+            Ok(text) => ui.label(text),
+            Err(text) => ui.colored_label(ui.visuals().warn_fg_color, text),
+        };
+        if ui.button("OK").clicked() {
+            actions.push(Action::CloseProcessMessage);
+        }
+    });
 }
 
 fn toolbar(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -188,6 +199,23 @@ fn toolbar(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut
         let help = "Shows which program has started which.";
         if ui.checkbox(&mut tree, "Tree").on_hover_text(help).changed() {
             actions.push(Action::ShowTree(tree));
+        }
+        // The tree shows who started whom, and that goes across both kinds.
+        if !list.tree {
+            for (shown, text, help) in [
+                (Kinds::All, "All", "Every running program."),
+                (Kinds::Apps, "Apps", "Only the apps from your menu."),
+                (
+                    Kinds::Background,
+                    "Background",
+                    "Only what works without being in your menu.",
+                ),
+            ] {
+                let button = ui.selectable_label(list.shown == shown, text);
+                if button.on_hover_text(help).clicked() {
+                    actions.push(Action::ShowPrograms(shown));
+                }
+            }
         }
         if list.ending.as_ref().is_some_and(|ending| ending.running) {
             ui.spinner();
@@ -520,9 +548,18 @@ impl Line<'_> {
                 actions.push(toggle);
             }
         }
-        if response.clicked() && !arrow_clicked {
+        if menu::wanted(&response) {
+            actions.push(Action::OpenMenu(choice));
+        } else if response.clicked() && !arrow_clicked {
             actions.push(Action::SelectProcess(choice));
         }
+    }
+}
+
+/// Asks before a program is ended.
+pub(super) fn end_dialog(list: &ProcessList, ui: &mut Ui, actions: &mut Vec<Action>) {
+    if let Some(ending) = list.ending.as_ref().filter(|ending| !ending.running) {
+        dialog(ending, ui, actions);
     }
 }
 
@@ -530,13 +567,24 @@ fn dialog(ending: &Ending, ui: &mut Ui, actions: &mut Vec<Action>) {
     let modal = egui::Modal::new(egui::Id::unique("end")).show(ui.ctx(), |ui| {
         ui.set_width(440.0);
         let name = format::name(ending.name.as_ref());
-        let (heading, text, button) = match ending.force {
-            false => (
+        let (heading, text, button) = match (ending.force, &ending.restart) {
+            (false, Some(_)) => (
+                format!("Restart “{name}”?"),
+                "The app is asked to close and is then opened again. Work that is not saved can be \
+                 lost.",
+                "Restart app",
+            ),
+            (true, Some(_)) => (
+                format!("“{name}” does not react. Force it to end and open it again?"),
+                "It gets no chance to save anything. Work that is not saved is lost.",
+                "Force to restart",
+            ),
+            (false, None) => (
                 format!("End “{name}”?"),
                 "The program is asked to close. Work that is not saved can be lost.",
                 "End program",
             ),
-            true => (
+            (true, None) => (
                 format!("“{name}” does not react. Force it to end?"),
                 "It gets no chance to save anything. Work that is not saved is lost.",
                 "Force to end",

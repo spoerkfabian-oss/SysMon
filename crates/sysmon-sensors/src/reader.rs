@@ -72,6 +72,8 @@ pub struct Reader {
     gpus: Gpus,
     /// Only while somebody looks at them, because it takes the longest.
     processes: Option<Processes>,
+    /// Whether the next samples leave them out.
+    skip_processes: bool,
     /// The longest time between two samples that belong together.
     pause: Duration,
     /// Only for a window, for the same reason.
@@ -98,6 +100,7 @@ impl Reader {
             held: HashMap::new(),
             gpus: Gpus::default(),
             processes: None,
+            skip_processes: false,
             pause: PAUSE,
         }
     }
@@ -115,6 +118,12 @@ impl Reader {
         } else if self.processes.is_none() {
             self.processes = Some(Processes::default());
         }
+    }
+
+    /// Whether the next samples leave the processes out. The first one that has them again knows what
+    /// they have used since the last one that had them.
+    pub fn skip_processes(&mut self, skip: bool) {
+        self.skip_processes = skip;
     }
 
     /// From now on, the samples say what the user's programs use of the graphics cards.
@@ -162,10 +171,14 @@ impl Reader {
                 .read(&self.roots, &mut self.sparing, &sensors, now),
             sensors,
             batteries: self.batteries(),
-            processes: self.processes.as_mut().map_or_else(Vec::new, |processes| {
-                zone!("Read the processes");
-                processes.read(&self.roots.proc, now, after.cores.len())
-            }),
+            processes: self
+                .processes
+                .as_mut()
+                .filter(|_| !self.skip_processes)
+                .map_or_else(Vec::new, |processes| {
+                    zone!("Read the processes");
+                    processes.read(&self.roots.proc, now, after.cores.len())
+                }),
         };
         self.before = Some(after);
         if let Some(clients) = &mut self.clients {

@@ -152,6 +152,15 @@ impl Headless {
     }
 
     #[cfg(test)]
+    /// Whether the button with this text is there, but cannot be used.
+    pub(crate) fn grey(&self, label: &str) -> bool {
+        let mut nodes = self.nodes.iter().map(|(_, node)| node);
+        nodes.any(|node| {
+            node.role() == Role::Button && node.label() == Some(label) && node.is_disabled()
+        })
+    }
+
+    #[cfg(test)]
     /// The middle of anything with this text.
     pub(crate) fn text(&self, label: &str) -> Option<Pos2> {
         self.place(label, |_| true)

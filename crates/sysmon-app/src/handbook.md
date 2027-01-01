@@ -26,7 +26,7 @@ Here you find out why a drive is full.
 
 ## The coloured picture
 ![treemap]
-Every box is a file. The bigger the box, the bigger the file. The colour says what kind of file it is. Click a box to find the file in the list.
+Every box is a file. The bigger the box, the bigger the file. The colour says what kind of file it is. Click a box to find the file in the list. Point at a box to see its path, its size and its share.
 
 ## Going around
 - **Up** or the Backspace key goes back.
@@ -54,7 +54,7 @@ Your own videos, pictures and downloads are your decision. Files outside your ho
 ![graph]
 The right edge is now, the left edge is one minute ago. Each corner of a line is the average of three seconds. Only the last one is the value of this moment.
 
-- The number at the upper right of a graph says how much its upper edge stands for.
+- The numbers at the left edge say how much the upper edge and the middle stand for, those at the bottom how long ago it was.
 - Move the mouse over a graph to see earlier values.
 - A gap in a line means that nothing was measured then, for example while the computer was asleep.
 
@@ -146,6 +146,7 @@ A process is a running program. The apps from your menu come first, each with ev
 - Click a title such as **CPU** or **Memory** to sort.
 - Type into **Search** to find a program.
 - The small arrow shows the single processes of a program.
+- **All**, **Apps** and **Background** choose which programs you see.
 - Tick **Tree** to see which program has started which. A closed line stands for everything below it, also when you end or pause it.
 
 ## More about a program
@@ -157,6 +158,16 @@ Click a program. Beside the list you see graphs only for it, how long it has bee
 - **Cores** lets you choose each core yourself.
 
 All of this lasts until the program ends.
+
+## The menu of the right mouse button
+Right-click a program, here or in a list of the tab **Hardware**. The menu has everything from above, and also:
+
+- **Show program file** opens the folder in which the program is.
+- **Copy** copies its name, its number or its path, for example to ask for help.
+- **Search with Google** opens your browser. Google gets the name of the program, nothing else.
+- **Restart …** ends an app and opens it again, after a question. It helps when an app hangs. Save your work first.
+
+Grey lines are not possible right now. For programs of the system, the reason is at the bottom.
 
 ## For experts
 **Settings …**, **Expert** switches this on.
@@ -170,6 +181,9 @@ All of this lasts until the program ends.
 2. Agree. The program is asked politely to stop.
 
 What you have not saved in that program is lost. Programs of the system and those that your desktop needs cannot be ended here.
+
+## Peaks
+Names the programs that suddenly used much more processor, memory or disk in the last 5 minutes. Look here when the fan gets loud. SysMon watches only while its big window is open.
 
 # login: Start and services
 The tab **Processes** has a row at the top. Besides the programs it shows what starts by itself, the services and the users.
@@ -187,6 +201,8 @@ A service works in the background, for example for printers or Bluetooth.
 - **Ended with an error** comes first. **Start** tries it again.
 - **Restart …** often helps when something hangs, for example the sound.
 - **Stop …** lasts until you start it again or, for most, until the computer starts again.
+
+A right click on a service or on a program **At login** opens a menu, also to search for its name.
 
 If you do not know a service, leave it as it is. What the whole system needs cannot be changed here.
 

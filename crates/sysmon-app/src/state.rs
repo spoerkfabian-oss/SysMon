@@ -23,7 +23,9 @@ use crate::drives::DriveInfo;
 use crate::handbook::Key;
 use crate::heat::has_own_limit;
 use crate::history::History;
+use crate::launch::Launch;
 use crate::package::Source;
+use crate::peaks::{Peak, Peaks};
 use crate::processes::{Choice, Ended, ProgramKey, Sorting, Uses, must_not_pause, protection};
 use crate::services::{Order, Service, ServiceId};
 use crate::settings::Settings;
@@ -120,6 +122,20 @@ pub(crate) enum Action {
     ToggleProgram(ProgramKey),
     SelectProcess(Choice),
     DeselectProcess,
+    /// Chooses a program without showing its details, because its menu is opened.
+    OpenMenu(Choice),
+    /// Shows the details of the chosen program.
+    ShowDetails,
+    ShowProgramFile,
+    CopyOfProgram(Copied),
+    /// Looks for the name of the chosen program on the internet.
+    SearchProgram,
+    CopyText(String),
+    SearchWeb(String),
+    /// Good news about a program, or else a problem.
+    ProcessReport(Result<String, String>),
+    /// Which programs are in the list.
+    ShowPrograms(Kinds),
     /// Shows who started whom, or the apps and programs.
     ShowTree(bool),
     /// Shows or hides what a process has started.
@@ -158,6 +174,8 @@ pub(crate) enum Action {
     CloseSystemMessage,
     /// Asks the user whether to end what is selected.
     AskEnd,
+    /// Asks the user whether to end the chosen app and to open it again.
+    AskRestart,
     /// The user said yes.
     ConfirmEnd,
     CancelEnd,
@@ -243,6 +261,9 @@ pub(crate) struct Connections {
 /// The list of running programs.
 #[derive(Default)]
 pub(crate) struct ProcessList {
+    /// Whether the details of the chosen program are on the screen.
+    pub(crate) details_shown: bool,
+    pub(crate) shown: Kinds,
     pub(crate) apps: Arc<Apps>,
     pub(crate) sorting: Sorting,
     pub(crate) search: String,
@@ -273,8 +294,21 @@ pub(crate) struct ProcessList {
 impl ProcessList {
     /// The name of what is chosen, if any of it still runs.
     pub(crate) fn name(&self, chosen: &[&Process]) -> Option<String> {
+        self.name_of(self.selected.as_ref()?, chosen)
+    }
+
+    /// The name of the program alone, without numbers.
+    fn short_name(&self, chosen: &[&Process]) -> Option<String> {
+        match self.selected.as_ref()? {
+            choice @ Choice::Program(_) => self.name_of(choice, chosen),
+            Choice::One(_) | Choice::Branch(_) => Some(chosen.first()?.name.clone()),
+        }
+    }
+
+    /// The name of this choice, whose processes are these.
+    pub(crate) fn name_of(&self, choice: &Choice, chosen: &[&Process]) -> Option<String> {
         let first = chosen.first()?;
-        Some(match self.selected.as_ref()? {
+        Some(match choice {
             Choice::Program(ProgramKey::App(id)) => {
                 let app = self.apps.get(id);
                 app.map_or(&first.name, |app| &app.name).clone()
@@ -334,6 +368,37 @@ pub(crate) struct Ending {
     pub(crate) force: bool,
     /// The user has agreed.
     pub(crate) running: bool,
+    /// Opens it again afterwards.
+    pub(crate) restart: Option<Launch>,
+}
+
+/// What is already known about the package of a program.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FromPackage {
+    Known(Source),
+    /// It is to be looked for.
+    Wanted,
+    /// Not yet, because something else is needed sooner.
+    Later,
+}
+
+/// What can be copied of a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Copied {
+    Name,
+    Numbers,
+    /// Where its file is.
+    Path,
+}
+
+/// Which programs are in the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Kinds {
+    #[default]
+    All,
+    Apps,
+    /// Everything that is not in the menu of the desktop.
+    Background,
 }
 
 /// A part of the settings.
@@ -402,6 +467,10 @@ pub(crate) enum Effect {
     DeleteHistory,
     CloseWindow,
     ShowInFileManager(PathBuf),
+    /// Opens something. With the name of an app, the user is told how it went.
+    Launch(Launch, Option<String>),
+    /// Shows the file of this running program in the file manager.
+    ShowProgramFile(ProcessId, PathBuf),
     CopyText(String),
     /// A path, and whether it is a folder.
     /// If it is to go as a duplicate, with all files of its group.
@@ -411,7 +480,7 @@ pub(crate) enum Effect {
     EndProcesses(Vec<ProcessId>, bool),
     ControlProcesses(Vec<ProcessId>, Control),
     /// With the inside if an expert looks at it, and with what is known already.
-    ReadDetails(Choice, Vec<ProcessId>, bool, Option<Source>),
+    ReadDetails(Choice, Vec<ProcessId>, bool, FromPackage),
     CheckDump(ProcessId),
     /// Asks for a place and saves the memory of this process with this name.
     SaveDump(ProcessId, String),
@@ -606,6 +675,7 @@ pub(crate) struct State {
     pub(crate) trash: Option<Trash>,
     pub(crate) processes: ProcessList,
     pub(crate) system: System,
+    peaks: Peaks,
     /// Only read while a network page is open.
     pub(crate) connections: Option<Connections>,
     /// When the last reading of them was started, and whether it is still running.
@@ -652,6 +722,7 @@ impl State {
             trash: None,
             processes: ProcessList::default(),
             system: System::default(),
+            peaks: Peaks::default(),
             connections: None,
             connections_asked: (None, false),
             handbook: HandbookState {
@@ -723,6 +794,7 @@ impl State {
     fn change(&mut self, action: Action) -> Option<Effect> {
         match action {
             Action::SelectTab(tab) => {
+                self.forget_marked();
                 self.tab = tab;
                 self.go_on();
                 if tab == Tab::Processes && self.system.section != Section::Programs {
@@ -904,10 +976,66 @@ impl State {
             }
             Action::SelectProcess(choice) => {
                 self.processes.select(Some(choice));
+                self.processes.details_shown = true;
                 self.note_program();
                 return self.read_details();
             }
             Action::DeselectProcess => self.processes.select(None),
+            Action::OpenMenu(choice) => {
+                let list = &mut self.processes;
+                // If the details are open, they follow.
+                list.details_shown &= list.selected.is_some();
+                list.select(Some(choice));
+                self.note_program();
+                // Also in the other tab, because the menu needs some of it.
+                return self.read_chosen();
+            }
+            Action::ShowDetails => {
+                let list = &mut self.processes;
+                list.details_shown = true;
+                if !self.shows_programs() {
+                    // The line must be in the list.
+                    let list = &mut self.processes;
+                    list.search.clear();
+                    list.shown = Kinds::All;
+                    list.tree = false;
+                    self.system.section = Section::Programs;
+                    self.tab = Tab::Processes;
+                }
+                return self.read_details();
+            }
+            Action::ShowProgramFile => {
+                let details = self.processes.details.as_ref()?;
+                let (id, path) = (details.oldest?, details.program.clone()?);
+                return Some(Effect::ShowProgramFile(id, path));
+            }
+            Action::CopyOfProgram(copied) => {
+                let chosen = self.chosen();
+                let text = match copied {
+                    Copied::Name => self.processes.short_name(&chosen)?,
+                    Copied::Numbers => {
+                        let numbers = chosen.iter().map(|process| process.id.pid.to_string());
+                        numbers.collect::<Vec<_>>().join(" ")
+                    }
+                    Copied::Path => {
+                        let path = self.processes.details.as_ref()?.program.as_ref()?;
+                        path.to_string_lossy().into_owned()
+                    }
+                };
+                return Some(Effect::CopyText(text));
+            }
+            Action::SearchProgram => {
+                let name = self.processes.short_name(&self.chosen())?;
+                return Some(Effect::Launch(Launch::Search(name), None));
+            }
+            Action::CopyText(text) => return Some(Effect::CopyText(text)),
+            Action::SearchWeb(text) => return Some(Effect::Launch(Launch::Search(text), None)),
+            Action::ProcessReport(report) => self.processes.message = Some(report),
+            Action::ShowPrograms(shown) => {
+                self.processes.shown = shown;
+                // It may be hidden now.
+                self.processes.select(None);
+            }
             Action::ShowTree(tree) => {
                 self.processes.tree = tree;
                 // A line of the other list.
@@ -943,6 +1071,8 @@ impl State {
                 self.processes.reading = false;
                 if self.processes.selected.as_ref() == Some(&choice) {
                     let list = &mut self.processes;
+                    // Looking for the package takes longer, so it comes after the first answer.
+                    let first = list.details.is_none() && details.details.program.is_some();
                     list.details = Some(details.details);
                     list.source = details.source;
                     let before = list.insight.take();
@@ -950,9 +1080,12 @@ impl State {
                     if let (Some(insight), Some(before)) = (&mut list.insight, &before) {
                         insight.compare(before);
                     }
+                    if first && list.source.is_none() {
+                        return self.read_chosen();
+                    }
                 } else {
                     // Meanwhile something else was chosen.
-                    return self.read_details();
+                    return self.read_chosen();
                 }
             }
             Action::AskDump => {
@@ -1001,6 +1134,7 @@ impl State {
                 };
             }
             Action::AskEnd => self.ask_end(),
+            Action::AskRestart => self.ask_restart(),
             Action::ConfirmEnd => {
                 self.paused = false;
                 let ending = self.processes.ending.as_mut().filter(|e| !e.running)?;
@@ -1010,17 +1144,19 @@ impl State {
             Action::CancelEnd => {
                 self.processes.ending.take_if(|ending| !ending.running);
             }
-            Action::ProcessesEnded(ended) => self.processes_ended(ended),
+            Action::ProcessesEnded(ended) => return self.processes_ended(ended),
             Action::CloseProcessMessage => self.processes.message = None,
             Action::ConnectionsRead(connections) => {
                 self.connections = Some(connections);
                 self.connections_asked.1 = false;
             }
             Action::ShowSection(section) => {
+                self.forget_marked();
                 let effect = self.system.show(section);
                 self.go_on();
                 // The apps may never have been looked for.
-                return effect.or_else(|| self.shows_programs().then_some(Effect::FindApps));
+                let apps = matches!(section, Section::Programs | Section::Peaks);
+                return effect.or_else(|| apps.then_some(Effect::FindApps));
             }
             Action::LoginRead(entries) => {
                 self.system.login = Some(entries);
@@ -1279,6 +1415,7 @@ impl State {
                     return full.then(|| self.apply(Action::StopRecording))?;
                 }
                 self.history.add(&snapshot);
+                self.peaks.add(snapshot.time, &snapshot.processes);
                 let time = snapshot.time;
                 self.snapshot = Some(*snapshot);
                 self.note_program();
@@ -1386,7 +1523,27 @@ impl State {
 
     /// Reads more about the chosen program, one at a time.
     fn read_details(&mut self) -> Option<Effect> {
-        if !self.shows_programs() || self.processes.reading {
+        if !self.shows_programs() {
+            return None;
+        }
+        self.read_chosen()
+    }
+
+    /// The programs that suddenly used more, and how far back the values go.
+    pub(crate) fn peaks(&self) -> (Vec<Peak>, Duration) {
+        (self.peaks.find(&self.processes.apps), self.peaks.seen())
+    }
+
+    /// A program that was only marked for its menu may be hidden in the next list. Nobody must end it
+    /// there by accident.
+    fn forget_marked(&mut self) {
+        if !self.processes.details_shown {
+            self.processes.select(None);
+        }
+    }
+
+    fn read_chosen(&mut self) -> Option<Effect> {
+        if self.processes.reading {
             return None;
         }
         let ids: Vec<_> = self.chosen().iter().map(|process| process.id).collect();
@@ -1398,7 +1555,12 @@ impl State {
         self.processes.reading = true;
         let source = self.processes.source.clone();
         let expert = self.settings.expert;
-        Some(Effect::ReadDetails(choice, ids, expert, source))
+        let package = match (source, &self.processes.details) {
+            (Some(source), _) => FromPackage::Known(source),
+            (None, Some(_)) => FromPackage::Wanted,
+            (None, None) => FromPackage::Later,
+        };
+        Some(Effect::ReadDetails(choice, ids, expert, package))
     }
 
     fn ask_end(&mut self) {
@@ -1424,15 +1586,52 @@ impl State {
             mixed: processes.iter().any(|process| process.name != first.name),
             force: false,
             running: false,
+            restart: None,
         });
     }
 
-    fn processes_ended(&mut self, ended: Ended) {
-        let Some(ending) = self.processes.ending.take_if(|ending| ending.running) else {
+    /// Always the whole app, also if only a part of it is chosen.
+    fn ask_restart(&mut self) {
+        let list = &mut self.processes;
+        let (Some(choice), Some(snapshot), None) = (&list.selected, &self.snapshot, &list.ending)
+        else {
             return;
         };
+        let chosen = choice.of(&snapshot.processes, &list.apps);
+        let app = chosen.first().and_then(|process| list.apps.of(process));
+        let Some((id, app)) = app.and_then(|id| Some((id, list.apps.get(id)?))) else {
+            return;
+        };
+        let whole = Choice::Program(ProgramKey::App(id.to_owned()));
+        let processes = whole.of(&snapshot.processes, &list.apps);
+        let Some(first) = processes
+            .first()
+            .filter(|_| protection(&processes).is_none())
+        else {
+            return;
+        };
+        list.message = None;
+        list.ending = Some(Ending {
+            name: app.name.clone(),
+            ids: processes.iter().map(|process| process.id).collect(),
+            mixed: processes.iter().any(|process| process.name != first.name),
+            force: false,
+            running: false,
+            restart: Some(Launch::App {
+                id: id.to_owned(),
+                file: app.file.clone(),
+            }),
+        });
+    }
+
+    fn processes_ended(&mut self, ended: Ended) -> Option<Effect> {
+        let mut ending = self.processes.ending.take_if(|ending| ending.running)?;
         let name = &ending.name;
-        self.processes.message = Some(if ended.remaining.is_empty() && !ended.refused {
+        let gone = ended.remaining.is_empty() && !ended.refused;
+        if let Some(launch) = ending.restart.take_if(|_| gone) {
+            return Some(Effect::Launch(launch, Some(ending.name)));
+        }
+        self.processes.message = Some(if gone {
             Ok(format!("“{name}” was ended."))
         } else if ended.refused {
             Err(format!("Linux did not allow ending all of “{name}”."))
@@ -1448,8 +1647,9 @@ impl State {
                 running: false,
                 ..ending
             });
-            return;
+            return None;
         });
+        None
     }
 
     fn ask_trash(&mut self, node: NodeId) -> Option<Effect> {

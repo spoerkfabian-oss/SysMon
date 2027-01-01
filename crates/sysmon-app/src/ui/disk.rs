@@ -887,6 +887,15 @@ fn treemap(state: &State, view: &View, cache: &mut Cache, ui: &mut Ui, actions: 
             text = format!("{text} in {files}");
         }
         ui.strong(text);
+        let share = |of: NodeId| {
+            let whole = shown.size(of).max(1) as f64;
+            format::optional(Some(shown.size(cell.node) as f64 / whole * 100.0), 1, "%")
+        };
+        let mut shares = format!("{} of this folder", share(view.folder));
+        if view.folder != Tree::ROOT {
+            shares = format!("{shares}, {} of everything scanned", share(Tree::ROOT));
+        }
+        ui.label(shares);
         if tree.unreadable(cell.node) {
             ui.colored_label(WARM, UNREADABLE);
         }
@@ -935,13 +944,21 @@ impl Treemap {
     }
 }
 
-/// A rectangle that gets darker to the lower right, with one soft thin line to its neighbours.
+/// A rectangle that gets darker to the lower right, with a dark line to its neighbours and a light
+/// edge, so that neighbours of the same colour can be told apart.
 fn add_cell(mesh: &mut Mesh, rect: Rect, color: Color32) {
-    let line = (rect.width().min(rect.height()) / 6.0).min(1.0);
+    let size = rect.width().min(rect.height());
+    let line = (size / 5.0).min(1.5);
     let dark = |part| color.lerp_to_gamma(Color32::BLACK, part);
-    add_rect(mesh, rect, [dark(0.5); 4]);
+    add_rect(mesh, rect, [dark(0.85); 4]);
     let inner = Rect::from_min_max(rect.min, rect.max - vec2(line, line));
-    add_rect(mesh, inner, [color, dark(0.15), dark(0.35), dark(0.15)]);
+    if size > 8.0 {
+        add_rect(mesh, inner, [color.lerp_to_gamma(Color32::WHITE, 0.35); 4]);
+        let face = Rect::from_min_max(inner.min + vec2(1.0, 1.0), inner.max);
+        add_rect(mesh, face, [color, dark(0.2), dark(0.45), dark(0.2)]);
+    } else {
+        add_rect(mesh, inner, [color, dark(0.2), dark(0.45), dark(0.2)]);
+    }
 }
 
 /// The colours belong to the corners, clockwise from the upper left.
@@ -974,7 +991,7 @@ fn cell_label(shown: Shown, cell: &Cell, painter: &egui::Painter) {
         text = format!("{text}  {}", format::bytes(shown.size(cell.node)));
     }
     let color = if folder {
-        Color32::from_gray(225)
+        Color32::from_gray(240)
     } else {
         Color32::from_black_alpha(220)
     };
@@ -999,7 +1016,7 @@ fn node_color(tree: &Tree, node: NodeId, depth: u32) -> Color32 {
     match tree.kind(node) {
         // Every second level is a little lighter.
         Kind::Folder | Kind::Foreign => {
-            Color32::from_gray(if depth.is_multiple_of(2) { 66 } else { 84 })
+            Color32::from_gray(if depth.is_multiple_of(2) { 44 } else { 64 })
         }
         Kind::File | Kind::Other => category_color(tree.category(node)),
     }

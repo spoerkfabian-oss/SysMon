@@ -1,8 +1,11 @@
 //! Shows files in the file manager of the system.
 
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+use sysmon_sensors::ProcessId;
 
 /// Opens the file manager. May take a while. The error is a message for the user.
 pub(crate) fn show(path: &Path) -> Result<(), String> {
@@ -37,6 +40,28 @@ pub(crate) fn show(path: &Path) -> Result<(), String> {
     } else {
         Err("The file manager cannot be opened.".into())
     }
+}
+
+/// Shows the file of this running program.
+pub(crate) fn show_program(id: ProcessId, path: &Path) -> Result<(), String> {
+    let running = Path::new("/proc").join(id.pid.to_string()).join("exe");
+    if !same_file(&running, path) {
+        // Packages like Flatpak have folders of their own, where the same path means another file.
+        return Err(
+            "The file is inside the package of the app, or an update has replaced it, so it \
+             cannot be shown."
+                .into(),
+        );
+    }
+    show(path)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    let number = |path: &Path| {
+        let data = path.metadata().ok()?;
+        Some((data.dev(), data.ino()))
+    };
+    number(a).is_some_and(|a| number(b) == Some(a))
 }
 
 fn run(program: &str, arguments: &[&str]) -> bool {

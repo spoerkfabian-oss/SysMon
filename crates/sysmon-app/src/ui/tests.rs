@@ -17,13 +17,14 @@ use crate::autostart::Folders;
 use crate::control::Control;
 use crate::drives::DriveInfo;
 use crate::headless::Headless;
+use crate::launch::Launch;
 use crate::package::Source;
 use crate::processes::{Choice, Ended, ProgramKey};
 use crate::services::{Condition, Order, Service};
 use crate::settings::{Corner, Settings};
 use crate::state::{
-    Action, Asked, Connections, Effect, Listing, More, Page, Recording, Search, SettingsGroup, Tab,
-    Update,
+    Action, Asked, Connections, Copied, Effect, FromPackage, Listing, More, Page, Recording,
+    Search, SettingsGroup, Tab, Update,
 };
 use crate::system::Section;
 use crate::table::Saved;
@@ -2921,4 +2922,509 @@ fn settings_pictures() {
             save(&mut program, &format!("x-{file}{name}.png"));
         }
     }
+}
+
+/// Opens the menu of this line with the right mouse button.
+fn open_menu(program: &mut Headless, line: &str) {
+    let place = program.button(line).or_else(|| program.text(line));
+    program.right_click(place.unwrap_or_else(|| panic!("{line}")));
+    program.app.finish_jobs();
+    program.wait();
+}
+
+#[test]
+fn the_menu_stays_with_its_program_when_the_list_changes() {
+    let (mut program, ids) = process_list();
+    open_menu(&mut program, "web (2)");
+    let chosen = Some(Choice::Program(ProgramKey::Program {
+        name: "web".into(),
+        own: true,
+    }));
+    assert_eq!(program.app.state.processes.selected, chosen);
+    // It is only marked. The details stay closed.
+    assert!(program.button("Show details").is_some());
+    assert!(program.button("Hide details").is_none());
+    // Now it is the first in the list and no longer the second.
+    let before = program.button("web (2)").unwrap();
+    let mut sample = program.app.state.snapshot.clone().unwrap();
+    sample.processes[0].load = Some(90.0);
+    program.app.act(Action::Sample(Box::new(sample)));
+    program.wait();
+    assert_ne!(program.button("web (2)").unwrap(), before);
+    click(&mut program, "End program …");
+    let ending = program.app.state.processes.ending.clone().unwrap();
+    assert_eq!(ending.ids, ids[..2]);
+    assert!(shows(&program, "End “web”?"));
+}
+
+#[test]
+fn the_menu_of_a_system_program_says_why_it_cannot_be_ended() {
+    let (mut program, _) = process_list();
+    open_menu(&mut program, "service");
+    assert!(shows(&program, "It belongs to the system"));
+    for line in ["Pause", "Lower priority", "Restart …"] {
+        let place = program.button(line).unwrap();
+        program.click(place);
+        assert!(program.app.state.processes.ending.is_none(), "{line}");
+        assert!(!program.app.state.processes.controlling, "{line}");
+        open_menu(&mut program, "service");
+    }
+    // Looking is always possible.
+    click(&mut program, "Show details");
+    assert!(program.button("Hide details").is_some());
+}
+
+#[test]
+fn an_app_is_opened_again_only_after_it_has_ended() {
+    let mut program = list_with_apps();
+    click(&mut program, "Expand: Web Browser");
+    // Also from one of its processes, but then the question names the whole app.
+    open_menu(&mut program, "Process 901: web");
+    click(&mut program, "Restart …");
+    assert!(shows(&program, "Restart “Web Browser”?") && shows(&program, "3 processes"));
+    let state = &mut program.app.state;
+    let effect = state.apply(Action::ConfirmEnd);
+    let Some(Effect::EndProcesses(ids, false)) = effect else {
+        panic!("{effect:?}");
+    };
+    assert_eq!(ids.len(), 3);
+    // One does not react, so nothing is opened yet.
+    let ended = Ended {
+        remaining: vec![ids[0]],
+        refused: false,
+    };
+    assert_eq!(state.apply(Action::ProcessesEnded(ended)), None);
+    assert!(matches!(
+        state.apply(Action::ConfirmEnd),
+        Some(Effect::EndProcesses(_, true))
+    ));
+    let app = Launch::App {
+        id: "org.Web".into(),
+        file: "/apps/org.Web.desktop".into(),
+    };
+    let effect = state.apply(Action::ProcessesEnded(Ended::default()));
+    let launch = Effect::Launch(app, Some("Web Browser".into()));
+    assert_eq!(effect, Some(launch));
+
+    // If Linux does not allow it, the app still runs.
+    state.apply(Action::AskRestart);
+    state.apply(Action::ConfirmEnd);
+    let refused = Ended {
+        remaining: Vec::new(),
+        refused: true,
+    };
+    assert_eq!(state.apply(Action::ProcessesEnded(refused)), None);
+    assert!(matches!(state.processes.message, Some(Err(_))));
+}
+
+#[test]
+fn the_menu_copies_and_searches_only_the_name() {
+    let (mut program, _) = process_list();
+    open_menu(&mut program, "web (2)");
+    let state = &mut program.app.state;
+    let mut copy = |what| state.apply(Action::CopyOfProgram(what));
+    let text = |text: &str| Some(Effect::CopyText(text.into()));
+    assert_eq!(copy(Copied::Name), text("web"));
+    assert_eq!(copy(Copied::Numbers), text("901 902"));
+    let search = state.apply(Action::SearchProgram);
+    let expected = Effect::Launch(Launch::Search("web".into()), None);
+    assert_eq!(search, Some(expected));
+    state.processes.details = Some(Details {
+        program: Some("/usr/bin/web".into()),
+        ..Details::default()
+    });
+    let path = state.apply(Action::CopyOfProgram(Copied::Path));
+    assert_eq!(path, text("/usr/bin/web"));
+}
+
+#[test]
+fn an_app_that_runs_again_is_not_opened_twice() {
+    let mut program = list_with_apps();
+    program.app.app_runs = |_, id| id == "org.Web";
+    program.app.launch = |_| Err("It was opened.".into());
+    let choice = Choice::Program(ProgramKey::App("org.Web".into()));
+    let state = &mut program.app.state;
+    state.apply(Action::SelectProcess(choice));
+    state.apply(Action::AskRestart);
+    state.apply(Action::ConfirmEnd);
+    program.app.act(Action::ProcessesEnded(Ended::default()));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "“Web Browser” is still running"));
+}
+
+#[test]
+fn what_was_only_marked_elsewhere_cannot_be_ended_in_the_list() {
+    let mut program = list_with_apps();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let choice = Choice::Program(ProgramKey::App("org.Web".into()));
+    program.app.act(Action::OpenMenu(choice.clone()));
+    program.app.act(Action::SelectTab(Tab::Processes));
+    assert_eq!(program.app.state.processes.selected, None);
+    // With its details on the screen, everybody sees what is chosen.
+    program.app.act(Action::SelectProcess(choice.clone()));
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.app.act(Action::SelectTab(Tab::Processes));
+    assert_eq!(program.app.state.processes.selected, Some(choice));
+}
+
+#[test]
+fn restart_is_grey_if_another_part_of_the_app_is_protected() {
+    let mut program = list_with_apps();
+    let mut sample = program.app.state.snapshot.clone().unwrap();
+    sample.processes[3].name = "Xwayland".into();
+    program.app.act(Action::Sample(Box::new(sample)));
+    program.wait();
+    click(&mut program, "Expand: Web Browser");
+    open_menu(&mut program, "Process 901: web");
+    assert!(program.grey("Restart …") && !program.grey("End program …"));
+}
+
+#[test]
+fn a_failed_search_is_told_where_it_was_asked_for() {
+    let mut program = program();
+    program.app.launch = |_| Err("The browser cannot be opened.".into());
+    program.app.act(Action::SelectTab(Tab::Processes));
+    program.app.act(Action::ShowSection(Section::Services));
+    program.app.act(Action::SearchWeb("cups".into()));
+    program.app.finish_jobs();
+    program.wait();
+    assert!(shows(&program, "The browser cannot be opened."));
+}
+
+#[test]
+fn the_menu_does_not_wait_for_the_package() {
+    let (mut program, ids) = process_list();
+    let state = &mut program.app.state;
+    let choice = Choice::One(ids[3]);
+    let effect = state.apply(Action::OpenMenu(choice.clone()));
+    let read = |package| Effect::ReadDetails(choice.clone(), vec![ids[3]], false, package);
+    assert_eq!(effect, Some(read(FromPackage::Later)));
+    let more = || {
+        Box::new(More {
+            details: Details {
+                program: Some("/usr/bin/game".into()),
+                ..Details::default()
+            },
+            ..More::default()
+        })
+    };
+    let effect = state.apply(Action::DetailsRead(choice.clone(), more()));
+    assert_eq!(effect, Some(read(FromPackage::Wanted)));
+    // If there is none to be found, it is not asked for again and again.
+    let effect = state.apply(Action::DetailsRead(choice.clone(), more()));
+    assert_eq!(effect, None);
+}
+
+#[test]
+fn only_apps_or_only_the_rest() {
+    let mut program = list_with_apps();
+    let lines = |program: &Headless| {
+        let app = program.button("Web Browser (3)").is_some();
+        (app, program.button("service").is_some())
+    };
+    assert_eq!(lines(&program), (true, true));
+    click(&mut program, "Apps");
+    assert_eq!(lines(&program), (true, false));
+    click(&mut program, "Web Browser (3)");
+    click(&mut program, "Background");
+    assert_eq!(lines(&program), (false, true));
+    // What is hidden must not be ended by accident.
+    assert_eq!(program.app.state.processes.selected, None);
+    click(&mut program, "All");
+    assert_eq!(lines(&program), (true, true));
+}
+
+#[test]
+fn the_hardware_tab_has_the_menu_too() {
+    let mut program = list_with_apps();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    program.app.act(Action::SelectPage(Page::Memory));
+    program.app.act(Action::SearchProcesses("game".into()));
+    program.wait();
+    let line = program
+        .texts()
+        .into_iter()
+        .find(|text| text.starts_with("Web Browser  "));
+    let line = line.unwrap().to_owned();
+    open_menu(&mut program, &line);
+    click(&mut program, "End program …");
+    assert!(shows(&program, "End “Web Browser”?"));
+    click(&mut program, "Cancel");
+    open_menu(&mut program, &line);
+    click(&mut program, "Show details");
+    // The search would have hidden it.
+    assert!(program.button("Web Browser (3)").is_some());
+    assert!(program.button("Hide details").is_some());
+}
+
+#[test]
+fn services_and_login_programs_have_a_menu() {
+    let mut program = Headless::new(vec2(1000.0, 800.0), 1.0);
+    program.app.find_services = || Ok(some_services());
+    program.app.act(Action::SelectTab(Tab::Processes));
+    program.app.act(Action::ShowSection(Section::Services));
+    program.app.finish_jobs();
+    program.wait();
+    let services = some_services();
+    let service = services.iter().find(|s| s.orders().contains(&Order::Stop));
+    let service = service.unwrap();
+    open_menu(&mut program, &service.title);
+    assert!(program.button("Copy name").is_some());
+    let stop = program
+        .texts()
+        .iter()
+        .filter(|text| **text == "Stop …")
+        .count();
+    let buttons = services
+        .iter()
+        .filter(|s| s.orders().contains(&Order::Stop));
+    assert_eq!(stop, buttons.count() + 1, "one more in the menu");
+    click(&mut program, "Copy name");
+    assert!(program.button("Copy name").is_none(), "it closes");
+}
+
+#[test]
+fn a_program_that_suddenly_uses_more_is_named() {
+    let mut program = list_with_apps();
+    click(&mut program, "Peaks");
+    assert!(shows(&program, "No program has used much more so far."));
+    let mut sample = program.app.state.snapshot.clone().unwrap();
+    sample.time += Duration::from_secs(20);
+    sample.processes[2].load = Some(71.0);
+    program.app.act(Action::Sample(Box::new(sample)));
+    program.wait();
+    assert!(shows(&program, "from 1.0% to 71.0%, just now") && shows(&program, "+ 70.0%"));
+    open_menu(&mut program, "service");
+    assert!(shows(&program, "It belongs to the system"));
+}
+
+/// Pictures of what is new, to be looked at.
+#[test]
+#[ignore]
+fn menu_pictures() {
+    let folder = std::path::PathBuf::from(std::env::var_os("GRAPHS").unwrap());
+    let save = |program: &Headless, name: &str| {
+        crate::cli::save(&program.screenshot(), &folder.join(name)).unwrap();
+    };
+    let mut program = list_with_apps();
+    open_menu(&mut program, "Web Browser (3)");
+    save(&program, "menu.png");
+    program.key(Key::Escape);
+    open_menu(&mut program, "service");
+    save(&program, "menu-system.png");
+    let mut sample = program.app.state.snapshot.clone().unwrap();
+    sample.time += Duration::from_secs(20);
+    sample.processes[2].load = Some(71.0);
+    sample.processes[0].memory = Some(5 << 30);
+    program.app.act(Action::Sample(Box::new(sample)));
+    program.app.act(Action::ShowSection(Section::Peaks));
+    program.key(Key::Escape);
+    program.wait();
+    save(&program, "peaks.png");
+}
+
+/// An example app with an icon of one colour: its name, its program and the colour.
+const EXAMPLES: [(&str, &str, &str); 6] = [
+    ("Web Browser", "browser", "#4aa3ff"),
+    ("Photo Editor", "photos", "#f0a040"),
+    ("Music Player", "music", "#b47cf0"),
+    ("Space Game", "spacegame", "#ff6f61"),
+    ("Text Editor", "editor", "#60c48c"),
+    ("Video Call", "call", "#40c4c8"),
+];
+
+/// The programs of a computer that does not exist, `second` seconds after the start.
+fn example_processes(second: u32) -> Vec<Process> {
+    let first = process_list()
+        .0
+        .app
+        .state
+        .snapshot
+        .unwrap()
+        .processes
+        .remove(0);
+    let noise = |row: u32| (second * 7919 + row * 104_729).wrapping_mul(2_654_435_761) >> 16;
+    let mut pid = 2100;
+    let mut add = |name: &str, own, load: f32, megabytes: u64, disk| {
+        pid += 7;
+        let restless = (noise(pid) % 30) as f32 / 30.0;
+        Process {
+            id: first.id.with_pid(pid),
+            name: name.into(),
+            load: Some(load * (0.7 + restless * 0.6)),
+            memory: Some(megabytes << 20),
+            own,
+            disk,
+            ..first.clone()
+        }
+    };
+    let game = if second < 40 { 3.0 } else { 46.0 };
+    let photos = if second < 50 { 420 } else { 1900 };
+    let mut all = vec![
+        add("spacegame", true, game, 2900, Some(2.1e6)),
+        add("browser", true, 6.2, 640, Some(3.2e5)),
+        add("browser", true, 2.8, 410, Some(0.0)),
+        add("browser", true, 1.1, 280, Some(0.0)),
+        add(
+            "photos",
+            true,
+            4.4,
+            photos,
+            Some(if second < 50 { 0.0 } else { 3.8e7 }),
+        ),
+        add("call", true, 3.1, 350, Some(0.0)),
+        add("music", true, 0.9, 190, Some(8.0e4)),
+        add("editor", true, 0.3, 95, Some(0.0)),
+        add("gnome-shell", true, 2.2, 380, Some(0.0)),
+        add("pipewire", true, 0.8, 24, Some(0.0)),
+        add("gvfsd", true, 0.0, 9, Some(0.0)),
+        add("Xwayland", true, 0.7, 88, Some(0.0)),
+    ];
+    for (name, load, megabytes) in [
+        ("NetworkManager", 0.1, 21),
+        ("systemd-journald", 0.2, 34),
+        ("cupsd", 0.0, 12),
+        ("bluetoothd", 0.0, 7),
+        ("packagekitd", 0.4, 46),
+    ] {
+        all.push(add(name, false, load, megabytes, None));
+    }
+    all
+}
+
+fn example_apps() -> Apps {
+    let folder = tempfile::tempdir().unwrap();
+    let apps = folder.path().join("applications");
+    fs::create_dir(&apps).unwrap();
+    for (name, program, color) in EXAMPLES {
+        let icon = folder.path().join(format!("{program}.svg"));
+        let picture = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'>\
+             <rect x='1' y='1' width='18' height='18' rx='5' fill='{color}'/>\
+             <circle cx='10' cy='10' r='4.5' fill='white' fill-opacity='.85'/></svg>"
+        );
+        fs::write(&icon, picture).unwrap();
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec={program}\nIcon={}\n",
+            icon.display()
+        );
+        fs::write(apps.join(format!("{program}.desktop")), entry).unwrap();
+    }
+    crate::apps::find_in(&[folder.path().to_path_buf()], "")
+}
+
+/// The pictures of the README. `scripts/readme-pictures.sh` makes the folder and starts this.
+#[test]
+#[ignore = "pictures"]
+fn readme_pictures() {
+    let place = |name| std::path::PathBuf::from(std::env::var_os(name).unwrap());
+    let (demo, folder) = (place("DEMO"), place("PICTURES"));
+    let save = |program: &Headless, name: &str| {
+        let file = folder.join(name);
+        // Only these pictures are ever replaced.
+        let _ = fs::remove_file(&file);
+        crate::cli::save(&program.screenshot(), &file).unwrap();
+    };
+    let mut program = Headless::new(vec2(1200.0, 720.0), 2.0);
+    program.app.act(Action::SelectTab(Tab::Disk));
+    program.app.scan(&demo);
+    program.wait();
+    save(&program, "disk.png");
+    click(&mut program, "Duplicates");
+    click(&mut program, "Look for duplicates");
+    program.app.finish_duplicates();
+    program.wait();
+    save(&program, "duplicates.png");
+
+    program.app.find_apps = example_apps;
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let sys = tempfile::tempdir().unwrap();
+    let mut reader = laptop(&sys);
+    for second in 0..75 {
+        let mut sample = busy_computer(second);
+        sample.cpu.name = Some("Example CPU".into());
+        sample.sensors = reader.sample(sample.time).sensors;
+        for sensor in &mut sample.sensors {
+            // Nothing is hot here.
+            if sensor.kind == sysmon_sensors::SensorKind::Temperature {
+                sensor.value = sensor.value.min(58.0) - f64::from(second % 5);
+            }
+        }
+        let noise = |row: u32| (second * 7919 + row * 104_729).wrapping_mul(2_654_435_761) >> 16;
+        let restless = |row: u32, wave: f32| (noise(row) % 35) as f32 + wave * 0.5;
+        for core in &mut sample.cpu.cores {
+            let load = restless(core.number, core.load.unwrap());
+            core.load = Some(load);
+            core.mhz = Some(900.0 + load * 35.0);
+        }
+        sample.cpu.load = sample.cpu.load.map(|load| restless(20, load));
+        let gpu = &mut sample.gpus[0];
+        gpu.load = gpu.load.map(|load| restless(24, load));
+        sample.processes = example_processes(second);
+        program.app.act(Action::Sample(Box::new(sample)));
+        if second == 1 {
+            // So that its graphs are filled. The apps are known by now.
+            program.app.act(Action::AppsFound(example_apps()));
+            let choice = Choice::Program(ProgramKey::App("photos".into()));
+            program.app.state.apply(Action::SelectProcess(choice));
+        }
+    }
+    program.app.act(Action::SelectPage(Page::Overview));
+    program.wait();
+    save(&program, "hardware.png");
+    program.app.act(Action::SelectPage(Page::Memory));
+    program.app.finish_jobs();
+    program.wait();
+    save(&program, "memory.png");
+
+    program.app.act(Action::SelectTab(Tab::Processes));
+    program.app.finish_jobs();
+    program.wait();
+    program.app.state.processes.details_shown = false;
+    program.wait();
+    let line = program.button("Photo Editor").unwrap();
+    program.right_click(line);
+    let state = &mut program.app.state;
+    let choice = state.processes.selected.clone().unwrap();
+    let details = Details {
+        oldest: state.chosen().first().map(|process| process.id),
+        program: Some("/usr/bin/photos".into()),
+        command: Some("photos Holiday.jpg".into()),
+        cores: (0..12).collect(),
+        threads: Some(18),
+        running: Some(Duration::from_secs(1260)),
+        ..Details::default()
+    };
+    let more = || {
+        Box::new(More {
+            details: details.clone(),
+            source: Some(Source {
+                text: Some("photos 4.2".into()),
+                program: "/usr/bin/photos".into(),
+            }),
+            ..More::default()
+        })
+    };
+    program.app.finish_jobs();
+    program
+        .app
+        .state
+        .apply(Action::DetailsRead(choice.clone(), more()));
+    program.frame(Vec::new());
+    program.frame(Vec::new());
+    save(&program, "menu.png");
+    program.key(Key::Escape);
+    program
+        .app
+        .state
+        .apply(Action::SelectProcess(choice.clone()));
+    program.app.state.apply(Action::DetailsRead(choice, more()));
+    program.frame(Vec::new());
+    program.frame(Vec::new());
+    save(&program, "processes.png");
+    program.app.act(Action::ShowSection(Section::Peaks));
+    program.app.finish_jobs();
+    program.wait();
+    save(&program, "peaks.png");
 }

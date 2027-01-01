@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use egui::epaint::Mesh;
 use egui::{
-    Color32, Painter, Pos2, Rect, Response, RichText, Shape, Stroke, StrokeKind, Tooltip, Ui, pos2,
-    vec2,
+    Align2, Color32, FontId, Painter, Pos2, Rect, Response, RichText, Shape, Stroke, StrokeKind,
+    Tooltip, Ui, pos2, vec2,
 };
 
 use super::look;
@@ -125,6 +125,41 @@ impl Graph {
         painter.rect_stroke(rect, 0.0, frame, StrokeKind::Inside);
     }
 
+    /// Writes beside the lines of the grid what they stand for. Only if there is enough room.
+    pub(super) fn axes(&self, painter: &Painter, rect: Rect, label: impl Fn(f64) -> String) {
+        if rect.width() < 260.0 || rect.height() < 100.0 {
+            return;
+        }
+        let write = |at: Pos2, align: Align2, text: String| {
+            let font = FontId::proportional(look::SMALL);
+            let galley = painter.layout_no_wrap(text, font, Color32::from_gray(165));
+            let place = align.anchor_size(at, galley.size());
+            // Else a line behind it would make it hard to read.
+            let back = look::SUNKEN.gamma_multiply(0.75);
+            painter.rect_filled(place.expand2(vec2(2.0, 0.0)), 0.0, back);
+            painter.galley(place.min, galley, Color32::WHITE);
+        };
+        let left = rect.left() + 4.0;
+        write(
+            pos2(left, rect.top() + 2.0),
+            Align2::LEFT_TOP,
+            label(self.top),
+        );
+        let middle = pos2(left, rect.center().y);
+        write(middle, Align2::LEFT_CENTER, label(self.top / 2.0));
+        let bottom = rect.bottom() - 2.0;
+        for quarter in [3, 2, 1] {
+            let x = rect.right() - rect.width() * quarter as f32 / 4.0;
+            let ago = time(self.length * quarter / 4);
+            write(pos2(x, bottom), Align2::CENTER_BOTTOM, format!("−{ago}"));
+        }
+        write(
+            pos2(rect.right() - 4.0, bottom),
+            Align2::RIGHT_BOTTOM,
+            "now".into(),
+        );
+    }
+
     /// Shows the values under the mouse.
     pub(super) fn explain(&self, ui: &Ui, response: &Response, label: impl Fn(f64) -> String) {
         /// More lines would not fit on small screens.
@@ -192,6 +227,15 @@ impl Graph {
             }
         }
         Some((self.now.saturating_sub(nearest), values))
+    }
+}
+
+/// A time on the lower axis, as short as possible.
+fn time(time: Duration) -> String {
+    match (time.as_secs() / 60, time.as_secs() % 60) {
+        (0 | 1, _) => format!("{} s", time.as_secs()),
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, seconds) => format!("{minutes}:{seconds:02} min"),
     }
 }
 

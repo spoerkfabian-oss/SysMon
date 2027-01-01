@@ -4,20 +4,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::time::{ClockId, clock_gettime};
 use sysmon_sensors::{NvidiaWatcher, Reader, Roots, Snapshot};
 use trace_client::{frame_mark, zone};
 
+use crate::apps::Apps;
 use crate::trace::Traced;
 
 const INTERVAL: Duration = Duration::from_secs(1);
 const NVIDIA: Duration = Duration::from_secs(2);
+/// So often the processes are read while none are on the screen. Rarely, because it is the most work.
+const RARELY: Duration = Duration::from_secs(10);
 
 /// What the window wants to know, for the thread that reads.
 pub(crate) struct Wishes {
     processes: AtomicBool,
+    /// Whether they are read from time to time while they are not on the screen.
+    rarely: AtomicBool,
     /// Milliseconds between two samples.
     interval: AtomicU16,
 }
@@ -26,14 +31,17 @@ impl Default for Wishes {
     fn default() -> Self {
         Self {
             processes: AtomicBool::new(false),
+            rarely: AtomicBool::new(false),
             interval: AtomicU16::new(1000),
         }
     }
 }
 
 impl Wishes {
-    /// Whether the processes are read, and the milliseconds between two samples.
-    pub(crate) fn set(&self, processes: bool, interval: u16) {
+    /// Whether the processes are read each time, or else from time to time, and the milliseconds between
+    /// two samples.
+    pub(crate) fn set(&self, processes: bool, rarely: bool, interval: u16) {
+        self.rarely.store(rarely, Ordering::Relaxed);
         self.processes.store(processes, Ordering::Relaxed);
         self.interval.store(interval, Ordering::Relaxed);
     }
@@ -49,10 +57,16 @@ pub(crate) fn start(
     thread::spawn(move || {
         let mut source = Source::new(NVIDIA);
         source.reader.watch_graphics();
+        let mut last = None;
         loop {
-            source
-                .reader
-                .watch_processes(wishes.processes.load(Ordering::Relaxed));
+            let always = wishes.processes.load(Ordering::Relaxed);
+            let rarely = wishes.rarely.load(Ordering::Relaxed);
+            let due = last.is_none_or(|last: Instant| last.elapsed() >= RARELY);
+            source.reader.watch_processes(always || rarely);
+            source.reader.skip_processes(!always && !due);
+            if always || due {
+                last = Some(Instant::now());
+            }
             traced.follow();
             let sample = {
                 zone!("Read the sensors");
@@ -78,6 +92,14 @@ pub(crate) fn two_samples() -> [Snapshot; 2] {
     let first = source.sample();
     thread::sleep(INTERVAL);
     [first, source.sample()]
+}
+
+/// Whether any process of this app runs right now.
+pub(crate) fn runs(apps: &Apps, id: &str) -> bool {
+    let mut reader = Reader::new(Roots::default());
+    reader.watch_processes(true);
+    let processes = reader.sample(now()).processes;
+    processes.iter().any(|process| apps.of(process) == Some(id))
 }
 
 /// Time since the computer was started. Also counts standby, so that the graphs have a gap there.
