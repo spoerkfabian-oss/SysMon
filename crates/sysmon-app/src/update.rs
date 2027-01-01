@@ -18,6 +18,8 @@ use ureq::Agent;
 use crate::format;
 
 const LATEST: &str = "https://api.github.com/repos/spoerkfabian-oss/SysMon/releases/latest";
+/// The newest ones, for the news of those between.
+const ALL: &str = "https://api.github.com/repos/spoerkfabian-oss/SysMon/releases?per_page=30";
 /// Files from anywhere else are not downloaded.
 const FILES: &str = "https://github.com/spoerkfabian-oss/SysMon/releases/download/";
 const PACKAGE: &str = "SysMon-linux-amd64.deb";
@@ -103,20 +105,49 @@ impl Release {
 
 /// Asks GitHub for a version that is newer than `own`.
 pub(crate) fn check(own: u32) -> Result<Option<Release>, UpdateError> {
-    let mut answer = match agent(true).get(LATEST).call() {
+    let agent = agent(true);
+    let text = |address| {
+        let mut answer = agent.get(address).call()?;
+        let body = answer.body_mut().with_config().limit(MAX_ANSWER);
+        body.read_to_string()
+    };
+    let latest = match text(LATEST) {
         // Nothing has been published yet.
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
         answer => answer?,
     };
-    let body = answer.body_mut().with_config().limit(MAX_ANSWER);
-    parse_release(&body.read_to_string()?, own)
+    let mut release = parse_release(&latest, own)?;
+    if let Some(release) = release.as_mut().filter(|release| release.build > own + 1)
+        // The update works without them, too.
+        && let Ok(all) = text(ALL)
+    {
+        release.news.extend(news_between(&all, own, release.build));
+        release.news.truncate(MOST_NEWS);
+    }
+    Ok(release)
+}
+
+/// The news of the releases between these two, the newest first.
+fn news_between(json: &str, own: u32, newest: u32) -> Vec<String> {
+    let all: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+    let between = all.iter().filter_map(|release| {
+        let build = build_of(release).filter(|build| (own + 1..newest).contains(build))?;
+        let public = release["draft"] != true && release["prerelease"] != true;
+        public.then(|| (build, news(release["body"].as_str().unwrap_or_default())))
+    });
+    let mut between: Vec<_> = between.collect();
+    between.sort_by_key(|(build, _)| std::cmp::Reverse(*build));
+    between.into_iter().flat_map(|(_, news)| news).collect()
+}
+
+fn build_of(release: &serde_json::Value) -> Option<u32> {
+    let tag = release["tag_name"].as_str()?;
+    tag.strip_prefix("build-")?.parse().ok()
 }
 
 fn parse_release(json: &str, own: u32) -> Result<Option<Release>, UpdateError> {
     let answer: serde_json::Value = serde_json::from_str(json).map_err(|_| UpdateError::Answer)?;
-    let tag = answer["tag_name"].as_str().ok_or(UpdateError::Answer)?;
-    let number = tag.strip_prefix("build-").and_then(|n| n.parse().ok());
-    let build: u32 = number.ok_or(UpdateError::Answer)?;
+    let build = build_of(&answer).ok_or(UpdateError::Answer)?;
     if build <= own {
         return Ok(None);
     }
@@ -141,17 +172,18 @@ fn parse_release(json: &str, own: u32) -> Result<Option<Release>, UpdateError> {
     release.map(Some).ok_or(UpdateError::NoPackage)
 }
 
+/// So many lines of news are shown at most.
+const MOST_NEWS: usize = 40;
+
 /// The lines of a list in the notes of a release.
 fn news(notes: &str) -> Vec<String> {
-    /// More would not fit into the window.
-    const LINES: usize = 12;
     const LETTERS: usize = 200;
     let lines = notes.lines().filter_map(|line| line.strip_prefix("- "));
     let short = |line: &str| {
         let text: String = line.trim().chars().take(LETTERS).collect();
         format::name(text.as_ref())
     };
-    lines.map(short).take(LINES).collect()
+    lines.map(short).take(MOST_NEWS).collect()
 }
 
 fn agent(https_only: bool) -> Agent {
@@ -313,7 +345,22 @@ mod tests {
         assert_eq!(news(notes), ["One", "Two"]);
         assert!(news("Only a sentence").is_empty());
         let long = news(&format!("- {}\n", "ä".repeat(500)).repeat(50));
-        assert_eq!((long.len(), long[0].chars().count()), (12, 200));
+        assert_eq!((long.len(), long[0].chars().count()), (40, 200));
+    }
+
+    #[test]
+    fn who_skips_releases_sees_the_news_of_all() {
+        let release = |tag: &str, text: &str, draft: bool| serde_json::json!({ "tag_name": tag, "body": format!("- {text}"), "draft": draft });
+        let all = serde_json::json!([
+            release("build-12", "newest", false),
+            release("build-9", "nine", false),
+            release("build-11", "eleven", false),
+            release("build-10", "secret", true),
+            release("build-8", "own", false),
+            release("v1", "strange", false),
+        ]);
+        assert_eq!(news_between(&all.to_string(), 8, 12), ["eleven", "nine"]);
+        assert!(news_between("{}", 8, 12).is_empty());
     }
 
     #[test]

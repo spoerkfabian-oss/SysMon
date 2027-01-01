@@ -235,7 +235,6 @@
 ## Known issues
 - The load of Intel graphics, the apps with their icons, and the type of the memory are tested only with
   made-up files and with a few apps on the build machine, not on Zorin OS yet.
-- Who skips a release sees only the news of the newest one.
 - The own window frame is tested on X11 with a small window manager, not on Zorin OS or Wayland yet.
 - Icons that only wrap a photo in an SVG file, and old `.xpm` icons, are shown as a grey square.
 - The window for saving a table comes from the system, like the folder window. It is not tested on a real

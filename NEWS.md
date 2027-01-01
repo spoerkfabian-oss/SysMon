@@ -3,6 +3,7 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Updates: if you skip versions, the update window shows what is new in all of them.
 - Processes: "Peaks" needs much less of the processor while you look at it.
 - Processes: the column by which the list is sorted stands out.
 - The button "Handbook" has more distance from the tabs.
