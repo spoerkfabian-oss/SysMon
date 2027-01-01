@@ -206,21 +206,41 @@ fn desktop_entry(text: &str) -> Option<Entry> {
         return None;
     }
     // Places for files and the like, for example `%U`, are not special.
-    let words = values.get("Exec").copied().unwrap_or_default();
-    let words = words
-        .split_whitespace()
-        .filter(|word| !word.starts_with('%'));
-    let mut words = words.map(|word| word.trim_matches('"')).peekable();
-    if words.next_if(|word| *word == "env").is_some() {
+    let words = command_words(values.get("Exec").copied().unwrap_or_default());
+    let words = words.into_iter().filter(|word| !word.starts_with('%'));
+    let mut words = words.peekable();
+    if words.next_if(|word| word == "env").is_some() {
         while words.next_if(|word| word.contains('=')).is_some() {}
     }
-    let program = words.next().and_then(|path| path.rsplit('/').next());
+    let program = words.next();
+    let program = program.as_deref().and_then(|path| path.rsplit('/').next());
     Some(Entry {
         name: (*values.get("Name")?).to_owned(),
         program: program.filter(|name| !is_helper(name)).map(str::to_owned),
         arguments: words.count(),
         icon: values.get("Icon").map(|name| (*name).to_owned()),
     })
+}
+
+/// The words of a command. Inside of quotes, a space does not end a word.
+fn command_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    let mut letters = command.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            '\\' => word.get_or_insert_default().extend(letters.next()),
+            letter if letter.is_whitespace() && !quoted => words.extend(word.take()),
+            letter => word.get_or_insert_default().push(letter),
+        }
+    }
+    words.extend(word);
+    words
 }
 
 /// Whether this program only starts others, so that its name does not tell the app.
@@ -359,11 +379,15 @@ fn theme_index(text: &str) -> (Vec<String>, Vec<String>) {
 /// Reads a picture and brings it to the right size.
 fn picture(path: &Path) -> Option<ColorImage> {
     let data = read(path)?;
-    let small = match path.extension()?.to_str()? {
-        "svg" => draw_svg(&data)?,
-        "png" => shrink(read_png(&data)?)?,
-        _ => return None,
-    };
+    let end = path.extension()?.to_str()?;
+    // The library for drawings panics with some damaged files. One of them must not take all other
+    // apps away.
+    let small = std::panic::catch_unwind(|| match end {
+        "svg" => draw_svg(&data),
+        "png" => shrink(read_png(&data)?),
+        _ => None,
+    });
+    let small = small.ok().flatten()?;
     // For example a drawing around a photo, which is not supported.
     if small.data().iter().all(|part| *part == 0) {
         return None;
@@ -487,6 +511,32 @@ mod tests {
         assert!(desktop_entry(&text.replace("Application", "Link")).is_none());
         let flatpak = desktop_entry(&text.replace("/usr/bin/nautilus", "/usr/bin/flatpak run"));
         assert_eq!(flatpak.unwrap().program, None);
+    }
+
+    #[test]
+    fn the_program_of_an_app_may_have_spaces() {
+        for (command, program, arguments) in [
+            (r#""/opt/My App/my app" --new %U"#, Some("my app"), 1),
+            (r#"env A="b c" "/opt/x/app""#, Some("app"), 0),
+            (r"/opt/My\ App/tool", Some("tool"), 0),
+            (r#"sh -c "a b""#, None, 2),
+            (r#""/opt/open end"#, Some("open end"), 0),
+            ("", None, 0),
+        ] {
+            let text = format!("[Desktop Entry]\nType=Application\nName=A\nExec={command}\n");
+            let entry = desktop_entry(&text).unwrap();
+            assert_eq!(entry.program.as_deref(), program, "{command}");
+            assert_eq!(entry.arguments, arguments, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_breaks_the_library_is_left_out() {
+        // Found by damaging real icons. The library for drawings panics with it.
+        let svg = r##"<svg width="24" height="24" xmlns="http://www.w3.org/2000/svg"><g transform="translate(0,8)"><path d="m13.817 7.8399c-1.5684 1.5557-4.1011 1.5454-5.6568-0.0229871e38-1.5557-1.5684-1.5454-4.1011 0.022987-5.6568 0.059448-0.058968 0.12073-0.11605 0.18377-0.17117l2.6331 3.0111 2.8169 2.8399zm-4.8169 0.1601-1-1-5 5 1 1 5-5z" style="fill:#969696"/></g></svg>"##;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.svg", svg);
+        assert_eq!(picture(&dir.path().join("a.svg")), None);
     }
 
     #[test]
