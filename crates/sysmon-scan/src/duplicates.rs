@@ -290,6 +290,36 @@ fn checksum(file: &Candidate, limit: u64, shared: &Shared) -> io::Result<Option<
     Ok(Some(sum.finalize().into()))
 }
 
+/// Compares two files completely, byte by byte. May take a while.
+pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+    let (mut a, mut b) = (open(a)?, open(b)?);
+    let mut buffers = [vec![0; BUFFER], vec![0; BUFFER]];
+    loop {
+        let [of_a, of_b] = &mut buffers;
+        let (count, other) = (fill(&mut a, of_a)?, fill(&mut b, of_b)?);
+        if of_a[..count] != of_b[..other] {
+            return Ok(false);
+        }
+        if count == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+/// Reads until the buffer is full or the file ends.
+fn fill(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match file.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
 /// Never follows a link and never waits for another program, whatever is there by now.
 fn open(path: &Path) -> io::Result<File> {
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
@@ -354,6 +384,28 @@ mod tests {
         assert!(!file.is_unchanged(&path));
         fs::remove_file(&path).unwrap();
         assert!(!file.is_unchanged(&path));
+    }
+
+    #[test]
+    fn files_are_compared_to_the_last_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for (name, content) in [
+            ("a", content(BIG + 5, 1)),
+            ("b", content(BIG + 5, 1)),
+            ("end", content(BIG + 5, 2)),
+            ("longer", [content(BIG + 5, 1), vec![0]].concat()),
+            ("empty", Vec::new()),
+        ] {
+            fs::write(path(name), content).unwrap();
+        }
+        std::os::unix::fs::symlink(path("b"), path("link")).unwrap();
+        let same = |a, b| same_content(&path(a), &path(b));
+        assert!(same("a", "b").unwrap());
+        for other in ["end", "longer", "empty"] {
+            assert!(!same("a", other).unwrap() && !same(other, "a").unwrap());
+        }
+        assert!(same("a", "link").is_err() && same("gone", "a").is_err());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
-use sysmon_scan::{DuplicateFile, mount_points};
+use sysmon_scan::{DuplicateFile, mount_points, same_content};
 
 /// The program and its first arguments; the path is added as the last one.
 pub(crate) fn command() -> Vec<OsString> {
@@ -63,6 +63,19 @@ fn has_copy(copies: &[(DuplicateFile, PathBuf)], path: &Path) -> bool {
     let unchanged = copies.iter().filter(|(file, path)| file.is_unchanged(path));
     let (itself, others): (Vec<_>, Vec<_>) = unchanged.partition(|(_, found)| found == path);
     !itself.is_empty() && !others.is_empty()
+}
+
+/// Whether another file of the group really has the same content right now. Reads both completely,
+/// because a program can change a file and set its old time again.
+fn has_equal_copy(copies: &[(DuplicateFile, PathBuf)], path: &Path) -> bool {
+    let equal = |(file, other): &(DuplicateFile, PathBuf)| {
+        other != path
+            && file.is_unchanged(other)
+            && same_content(path, other).unwrap_or(false)
+            // Nothing happened while they were read.
+            && file.is_unchanged(other)
+    };
+    has_copy(copies, path) && copies.iter().any(equal)
 }
 
 /// Why something is not moved to the trash.
@@ -178,14 +191,22 @@ fn identity(path: &Path) -> Result<Identity, Refusal> {
 /// Checks everything again and moves it. May take a while.
 pub(crate) fn move_there(checked: &Checked, command: &[OsString]) -> Outcome {
     let path = &checked.path;
-    match check(path, checked.identity.folder, Some(&checked.home)) {
-        Ok(now) if now.identity == checked.identity && now.home == checked.home => {}
-        Ok(_) => return Outcome::Refused(Refusal::Changed),
-        Err(refusal) => return Outcome::Refused(refusal),
+    let same = || match check(path, checked.identity.folder, Some(&checked.home)) {
+        Ok(now) if now.identity == checked.identity && now.home == checked.home => Ok(()),
+        Ok(_) => Err(Refusal::Changed),
+        Err(refusal) => Err(refusal),
+    };
+    if let Err(refusal) = same() {
+        return Outcome::Refused(refusal);
     }
-    let copies = checked.copies.as_ref();
-    if copies.is_some_and(|copies| !has_copy(copies, path)) {
-        return Outcome::Refused(Refusal::LastCopy);
+    if let Some(copies) = &checked.copies {
+        if !has_equal_copy(copies, path) {
+            return Outcome::Refused(Refusal::LastCopy);
+        }
+        // Comparing takes a while, so once more.
+        if let Err(refusal) = same() {
+            return Outcome::Refused(refusal);
+        }
     }
     let Some((program, arguments)) = command.split_first() else {
         return Outcome::Failed(String::new());
@@ -357,5 +378,40 @@ mod tests {
         assert_eq!(move_there(&checked, &never), changed);
         assert!(file.exists());
         assert_eq!(check(&file, false, Some(&home)), Err(Refusal::Changed));
+    }
+
+    #[test]
+    fn a_duplicate_goes_only_if_another_file_really_has_the_same_content() {
+        let (_dir, base) = home();
+        let home = base.join("home");
+        let (one, two) = (home.join("docs/one"), home.join("docs/two"));
+        let content = vec![7; sysmon_scan::SMALLEST_DUPLICATE as usize];
+        for file in [&one, &two] {
+            fs::write(file, &content).unwrap();
+        }
+        let tree = sysmon_scan::start(home.clone()).wait().unwrap().tree;
+        let found = sysmon_scan::find_duplicates(sysmon_scan::candidates(&tree)).wait();
+        let files = found.groups[0].files.iter();
+        let copies: Vec<_> = files
+            .map(|file| (file.clone(), tree.path(file.node)))
+            .collect();
+        let checked = check(&one, false, Some(&home)).unwrap();
+        let checked = checked.only_with_copy(copies).unwrap();
+        // A program changes the other one, but neither its length nor its time.
+        let time = two.metadata().unwrap().modified().unwrap();
+        let rewrite = |last: u8| {
+            let mut content = content.clone();
+            *content.last_mut().unwrap() = last;
+            fs::write(&two, content).unwrap();
+            let file = fs::File::options().write(true).open(&two).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let away = shell("mv \"$1\" \"$1.moved\"");
+        rewrite(8);
+        let refused = Outcome::Refused(Refusal::LastCopy);
+        assert_eq!(move_there(&checked, &away), refused);
+        assert!(one.exists());
+        rewrite(7);
+        assert_eq!(move_there(&checked, &away), Outcome::Moved);
     }
 }

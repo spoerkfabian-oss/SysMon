@@ -16,7 +16,7 @@ pub use category::{Category, Special};
 pub use drives::{Drive, Space, drives, space};
 pub use duplicates::{
     Compared, DuplicateFile, DuplicateSearch, Duplicates, Found, SMALLEST_DUPLICATE, candidates,
-    find_duplicates, find_duplicates_on,
+    find_duplicates, find_duplicates_on, same_content,
 };
 pub use filter::{Filter, Selection, Shown};
 pub use hints::{Hint, Reason};
