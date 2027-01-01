@@ -84,6 +84,8 @@
   services, programs at login and the lists of programs in the tab Hardware.
 - 2027-01-01: Wishes passed on by the Creative Hub session, all for one release together with the menu: the README layout of
   the suite with a German version, peaks, more contrast in the treemap, units at the graphs, a filter for programs.
+- 2027-01-01: Passed on by the Creative Hub session and confirmed here: the column that sorts stands out, more space before
+  "Handbook", a description and topics for the GitHub page (only the owner can enter them).
 
 ## Decisions by Claude
 - 2026-12-23: User interface with `egui`/`eframe` (OpenGL): one small program file, no browser engine.

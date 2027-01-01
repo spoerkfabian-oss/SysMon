@@ -102,8 +102,8 @@ fn page(
         ui.weak("Looking for programs …");
         return;
     }
-    let columns = Columns::new(snapshot, ui.available_width());
-    columns.head(list.sorting, snapshot, ui, actions);
+    let columns = Columns::new(snapshot, list.sorting, ui.available_width());
+    columns.head(snapshot, ui, actions);
     let branches = match list.tree {
         true => tree(processes, &list.closed, &list.search, list.sorting),
         false => Vec::new(),
@@ -229,6 +229,7 @@ fn toolbar(list: &ProcessList, processes: &[Process], ui: &mut Ui, actions: &mut
 /// The columns with numbers that fit into the window and have something to show.
 struct Columns {
     width: f32,
+    sorting: Sorting,
     numbers: Vec<Sorting>,
     /// What gets the strongest colour.
     memory: f64,
@@ -236,7 +237,7 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(snapshot: &Snapshot, width: f32) -> Self {
+    fn new(snapshot: &Snapshot, sorting: Sorting, width: f32) -> Self {
         let memory = snapshot.memory.unwrap_or_default();
         let has = |value: fn(&Process) -> bool| snapshot.processes.iter().any(value);
         // The most important ones first. In a narrow window the last ones are left out.
@@ -257,6 +258,7 @@ impl Columns {
         numbers.truncate(room);
         Self {
             width,
+            sorting,
             numbers,
             memory: memory.total as f64,
             swap: memory.swap_total as f64,
@@ -280,14 +282,33 @@ impl Columns {
         (rect.with_max_x(start), places)
     }
 
+    /// Makes the column by which the list is sorted a little brighter in this line.
+    fn mark(&self, rect: Rect, ui: &Ui) {
+        let (name, mut numbers) = self.places(rect);
+        let place = match self.sorting {
+            Sorting::Name => Some(name),
+            sorting => numbers
+                .find(|(own, _)| *own == sorting)
+                .map(|found| found.1),
+        };
+        if let Some(place) = place {
+            ui.painter().rect_filled(place, 0.0, look::SORTED);
+        }
+    }
+
     /// The titles with the values of the whole computer above them.
-    fn head(&self, sorting: Sorting, snapshot: &Snapshot, ui: &mut Ui, actions: &mut Vec<Action>) {
+    fn head(&self, snapshot: &Snapshot, ui: &mut Ui, actions: &mut Vec<Action>) {
         let (rect, _) = ui.allocate_exact_size(vec2(self.width, HEAD), Sense::hover());
         let (name, numbers) = self.places(rect);
         for (own, place) in std::iter::once((Sorting::Name, name)).chain(numbers) {
             let title = title(own);
             let response = ui.interact(place, ui.scope_id().with(title), Sense::click());
-            let chosen = sorting == own;
+            let chosen = self.sorting == own;
+            if chosen {
+                let lower = place.with_min_y(place.bottom() - 2.0);
+                ui.painter().rect_filled(place, 0.0, look::RAISED);
+                ui.painter().rect_filled(lower, 0.0, look::ACCENT);
+            }
             response.widget_info(|| {
                 WidgetInfo::selected(Role::Button, true, chosen, format!("Sort by {title}"))
             });
@@ -418,6 +439,7 @@ impl Line<'_> {
         );
         let (choice, text, uses) = match self {
             Self::Title(title) => {
+                columns.mark(rect, ui);
                 let at = rect.left_center() + vec2(4.0, 0.0);
                 let font = look::title_font(look::TITLE);
                 ui.painter()
@@ -470,6 +492,7 @@ impl Line<'_> {
         if let Some(fill) = fill {
             ui.painter().rect_filled(rect, 0.0, fill);
         }
+        columns.mark(rect, ui);
         let (name, _) = columns.places(rect);
         let own = match self {
             Self::Title(_) => true,

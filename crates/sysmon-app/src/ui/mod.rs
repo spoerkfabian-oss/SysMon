@@ -56,6 +56,10 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
                 (Tab::Processes, "Processes"),
                 (Tab::Handbook, if narrow { "?" } else { "Handbook" }),
             ] {
+                if tab == Tab::Handbook {
+                    // It explains the others and is not one of them.
+                    ui.add_space(if narrow { 8.0 } else { 24.0 });
+                }
                 let mut text = RichText::new(text).font(look::title_font(look::TITLE));
                 let limit = state.settings.heat_limit;
                 let hot = state.snapshot.as_ref().map(|s| hot_parts(s, limit));

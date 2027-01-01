@@ -26,6 +26,8 @@ pub(super) const HOVERED: Color32 = Color32::from_gray(44);
 pub(super) const SUNKEN: Color32 = Color32::from_gray(14);
 /// Every second line of a table.
 pub(super) const STRIPE: Color32 = Color32::from_gray(31);
+/// Lies over the column by which a list is sorted.
+pub(super) const SORTED: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
 
 /// Sizes of text.
 pub(super) const SMALL: f32 = 10.5;

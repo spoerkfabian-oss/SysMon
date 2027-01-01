@@ -1397,6 +1397,29 @@ fn apps_come_first_with_everything_that_belongs_to_them() {
 }
 
 #[test]
+fn the_column_that_sorts_is_brighter() {
+    let mut program = list_with_apps();
+    // A free spot of the line "service", right of the middle of each column.
+    let brightness = |program: &Headless, column: &str| {
+        let x = program.button(column).unwrap().x as usize;
+        let y = program.button("service").unwrap().y as usize + 9;
+        let color = pixels(program, x..x + 1, y..y + 1)[0];
+        u32::from(color.r()) + u32::from(color.g()) + u32::from(color.b())
+    };
+    for (chosen, other) in [("Name", "Disk"), ("Disk", "Name")] {
+        let (chosen, other) = (format!("Sort by {chosen}"), format!("Sort by {other}"));
+        click(&mut program, &chosen);
+        program.app.state.processes.selected = None;
+        program.frame(vec![egui::Event::PointerGone]);
+        program.frame(Vec::new());
+        assert!(
+            brightness(&program, &chosen) > brightness(&program, &other),
+            "{chosen}"
+        );
+    }
+}
+
+#[test]
 fn the_list_uses_a_wide_window_up_to_its_right_edge() {
     let mut program = list_with_apps();
     let last = |program: &Headless| program.button("Sort by GPU").unwrap().x;
