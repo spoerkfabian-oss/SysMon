@@ -326,7 +326,9 @@ impl Store {
         let result = self.with(&changes).save(&self.file);
         if result.is_err() {
             // Newer changes may have come meanwhile. They count more, so they stay behind these.
-            self.unsaved().splice(0..0, self.kept(changes));
+            // Read first, so that the window never waits for the disk.
+            let kept = self.kept(changes);
+            self.unsaved().splice(0..0, kept);
         }
         *self.failed() = result.is_err().then(Instant::now);
         result
