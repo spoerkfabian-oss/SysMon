@@ -280,5 +280,7 @@
   autostart files are read whatever their size; a process that ends while its details are read could mix with a new one
   of the same number; a scan of very many files has no limit for its memory; facts about the processor are read again
   only if the number of cores changes; between the last check and `gio trash` a path could still be exchanged.
+  The load of a thread could be wrong once if its number is used again at once; the 10 seconds over midnight count for
+  the new day; right after a restart the details of a program can be old until the next sample.
   Hanging network drives: later. Not true for the user: the size in `Progress` stays the same after a removal, but it is
   only shown while a scan runs.
