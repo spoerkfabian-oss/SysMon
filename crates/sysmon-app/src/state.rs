@@ -676,6 +676,9 @@ pub(crate) struct State {
     pub(crate) processes: ProcessList,
     pub(crate) system: System,
     peaks: Peaks,
+    /// The programs that suddenly used more. Only found anew with new values, because it takes too
+    /// long for every picture of the window.
+    pub(crate) found_peaks: Vec<Peak>,
     /// Only read while a network page is open.
     pub(crate) connections: Option<Connections>,
     /// When the last reading of them was started, and whether it is still running.
@@ -723,6 +726,7 @@ impl State {
             processes: ProcessList::default(),
             system: System::default(),
             peaks: Peaks::default(),
+            found_peaks: Vec::new(),
             connections: None,
             connections_asked: (None, false),
             handbook: HandbookState {
@@ -797,13 +801,17 @@ impl State {
                 self.forget_marked();
                 self.tab = tab;
                 self.go_on();
+                self.find_peaks();
                 if tab == Tab::Processes && self.system.section != Section::Programs {
                     return self.system.read();
                 }
                 // Every time, because apps are installed and removed.
                 return self.shows_processes().then_some(Effect::FindApps);
             }
-            Action::AppsFound(apps) => self.processes.apps = Arc::new(apps),
+            Action::AppsFound(apps) => {
+                self.processes.apps = Arc::new(apps);
+                self.find_peaks();
+            }
             Action::ReadChapter(chapter) => {
                 self.tab = Tab::Handbook;
                 self.handbook.chapter = chapter;
@@ -1154,6 +1162,7 @@ impl State {
                 self.forget_marked();
                 let effect = self.system.show(section);
                 self.go_on();
+                self.find_peaks();
                 // The apps may never have been looked for.
                 let apps = matches!(section, Section::Programs | Section::Peaks);
                 return effect.or_else(|| apps.then_some(Effect::FindApps));
@@ -1416,6 +1425,7 @@ impl State {
                 }
                 self.history.add(&snapshot);
                 self.peaks.add(snapshot.time, &snapshot.processes);
+                self.find_peaks();
                 let time = snapshot.time;
                 self.snapshot = Some(*snapshot);
                 self.note_program();
@@ -1529,9 +1539,15 @@ impl State {
         self.read_chosen()
     }
 
-    /// The programs that suddenly used more, and how far back the values go.
-    pub(crate) fn peaks(&self) -> (Vec<Peak>, Duration) {
-        (self.peaks.find(&self.processes.apps), self.peaks.seen())
+    /// How far back the values go in which peaks are looked for.
+    pub(crate) fn peaks_seen(&self) -> Duration {
+        self.peaks.seen()
+    }
+
+    fn find_peaks(&mut self) {
+        if self.tab == Tab::Processes && self.system.section == Section::Peaks {
+            self.found_peaks = self.peaks.find(&self.processes.apps);
+        }
     }
 
     /// A program that was only marked for its menu may be hidden in the next list. Nobody must end it

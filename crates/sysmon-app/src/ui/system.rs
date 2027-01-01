@@ -182,7 +182,7 @@ fn peaks(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
          tell which program uses the network.",
     );
     ui.add_space(4.0);
-    let (peaks, seen) = state.peaks();
+    let (peaks, seen) = (&state.found_peaks, state.peaks_seen());
     if seen < peaks::LENGTH {
         let seen = short(seen);
         ui.weak(format!("SysMon has been watching for {seen}."));

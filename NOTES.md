@@ -191,6 +191,8 @@
   its notes, and the update window reads them from there.
 - 2027-01-01: A menu belongs to its program and not to its line, because the list sorts itself anew every second
   (`ui/menu.rs`). Else a click could hit another program.
+- 2027-01-01: Peaks are only looked for when new values arrive. With 500 processes it takes 8 ms, which was too much for
+  each picture of the window. Measured with `speed_of_the_pages`: every page now takes about 1 ms or less.
 - 2027-01-01: Peaks need the processes all the time, so the big window reads them every 10 seconds while no list is on the
   screen. There is no peak for the network: Linux tells normal users no traffic per program.
 - 2027-01-01: The package of a program is looked for only after its details have arrived, because the menu waits for them.

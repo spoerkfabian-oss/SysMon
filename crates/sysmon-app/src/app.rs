@@ -30,9 +30,9 @@ use crate::{
     processes, services, shortcut, trash, tray, update, usage, users, warnings,
 };
 
-/// How often the numbers of a running scan change on the screen.
 /// How long the last parts of an app may need to end before it is opened again.
 const APP_ENDS: Duration = Duration::from_millis(if cfg!(test) { 4 } else { 2000 });
+/// How often the numbers of a running scan change on the screen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) struct App {

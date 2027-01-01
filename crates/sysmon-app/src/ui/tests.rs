@@ -3222,6 +3222,80 @@ fn a_program_that_suddenly_uses_more_is_named() {
     assert!(shows(&program, "It belongs to the system"));
 }
 
+#[test]
+fn peaks_follow_new_values_while_they_are_on_the_screen() {
+    let mut program = list_with_apps();
+    let sample = |program: &mut Headless, load: f32| {
+        let mut sample = program.app.state.snapshot.clone().unwrap();
+        sample.time += Duration::from_secs(20);
+        sample.processes[2].load = Some(load);
+        program.app.act(Action::Sample(Box::new(sample)));
+        program.wait();
+    };
+    sample(&mut program, 1.0);
+    program.app.act(Action::ShowSection(Section::Peaks));
+    program.wait();
+    assert!(!shows(&program, "+ 70.0%"));
+    sample(&mut program, 71.0);
+    assert!(shows(&program, "+ 70.0%"));
+    // What happened while another tab was open is there at once.
+    program.app.act(Action::SelectTab(Tab::Handbook));
+    sample(&mut program, 91.0);
+    program.app.act(Action::SelectTab(Tab::Processes));
+    program.wait();
+    assert!(shows(&program, "+ 90.0%"));
+}
+
+/// How long one picture of each page takes, with many programs and long graphs.
+#[test]
+#[ignore = "only measures"]
+fn speed_of_the_pages() {
+    let mut program = list_with_apps();
+    program.app.state.settings.length = 10;
+    let pattern = program.app.state.snapshot.clone().unwrap().processes;
+    for second in 4..604 {
+        let mut sample = busy_computer(second);
+        sample.processes = (0..500)
+            .map(|number| {
+                let mut process = pattern[number as usize % pattern.len()].clone();
+                process.id = process.id.with_pid(5000 + number);
+                process.name = format!("program {}", number / 2);
+                process.load = Some(((second * 31 + number * 17) % 50) as f32 / 10.0);
+                process
+            })
+            .collect();
+        program.app.act(Action::Sample(Box::new(sample)));
+    }
+    let measure = |program: &mut Headless, name: &str| {
+        program.wait();
+        let start = std::time::Instant::now();
+        for _ in 0..40 {
+            program.frame(Vec::new());
+        }
+        println!("{:>6.2} ms  {name}", start.elapsed().as_secs_f64() * 25.0);
+    };
+    for section in [Section::Programs, Section::Peaks, Section::Users] {
+        program.app.act(Action::ShowSection(section));
+        measure(&mut program, &format!("{section:?}"));
+    }
+    program.app.act(Action::ShowSection(Section::Programs));
+    program.app.act(Action::ShowTree(true));
+    measure(&mut program, "Tree");
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    let snapshot = program.app.state.snapshot.clone().unwrap();
+    for page in [
+        Page::Overview,
+        Page::Cpu,
+        Page::Memory,
+        Page::Disk(snapshot.disks[0].name.clone()),
+        Page::Network(snapshot.networks[0].name.clone()),
+        Page::Sensors,
+    ] {
+        program.app.act(Action::SelectPage(page.clone()));
+        measure(&mut program, &format!("{page:?}"));
+    }
+}
+
 /// Pictures of what is new, to be looked at.
 #[test]
 #[ignore]

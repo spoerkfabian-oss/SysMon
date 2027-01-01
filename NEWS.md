@@ -3,6 +3,7 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Processes: "Peaks" needs much less of the processor while you look at it.
 - Processes: the column by which the list is sorted stands out.
 - The button "Handbook" has more distance from the tabs.
 - Processes: right-click a program for a menu: details, pause, lower priority, saver mode, its file, copy, search with Google, restart and end. Services, programs at login and the lists in the tab Hardware have a menu too.

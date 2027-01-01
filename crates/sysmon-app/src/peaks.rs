@@ -344,4 +344,30 @@ mod tests {
         peaks.add(at(410), &[]);
         assert_eq!(peaks.seen(), Duration::ZERO);
     }
+
+    #[test]
+    #[ignore = "only measures"]
+    fn speed() {
+        let mut peaks = Peaks::default();
+        let processes: Vec<_> = (0..500)
+            .map(|n| {
+                process(
+                    n + 1,
+                    &format!("program {}", n / 2),
+                    Some(n as f32 / 100.0),
+                    1 << 20,
+                )
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        for second in 0..300 {
+            peaks.add(Duration::from_secs(second), &processes);
+        }
+        println!("add: {:?}", start.elapsed() / 300);
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            std::hint::black_box(peaks.find(&Apps::default()));
+        }
+        println!("find: {:?}", start.elapsed() / 50);
+    }
 }
