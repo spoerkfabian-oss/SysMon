@@ -97,11 +97,23 @@ impl Service {
         }
     }
 
+    /// Whether the user can start it again after stopping it.
+    pub(crate) fn can_start(&self) -> bool {
+        self.can_start
+    }
+
     /// What makes sense now. Services that others start, for example while the computer shuts down,
-    /// are never started here, and so not stopped either.
+    /// are never started here. They can only be stopped if they cannot be started by hand at all,
+    /// because then the question says so.
     pub(crate) fn orders(&self) -> &'static [Order] {
-        if self.protection().is_some() || !self.can_start {
+        if self.protection().is_some() {
             return &[];
+        }
+        if !self.can_start {
+            return match self.condition {
+                Condition::Running => &[Order::Stop],
+                _ => &[],
+            };
         }
         match (self.condition, self.at_start) {
             (Condition::Running, Some(_)) => &[Order::Restart, Order::Stop],
@@ -258,6 +270,13 @@ impl Service {
             can_stop: true,
         }
     }
+
+    /// It cannot be started by hand.
+    pub(crate) fn only_others_start_it(mut self) -> Self {
+        self.can_start = false;
+        self.at_start = None;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -333,6 +352,18 @@ RefuseManualStart=yes
             service.at_start = None;
             assert!(service.orders().is_empty(), "others start it");
         }
+    }
+
+    #[test]
+    fn what_cannot_be_started_by_hand_can_still_be_stopped() {
+        let service = |condition| Service::with("a.service", "", condition).only_others_start_it();
+        assert_eq!(service(Condition::Running).orders(), [Order::Stop]);
+        assert!(service(Condition::Stopped).orders().is_empty());
+        let mut forbidden = service(Condition::Running);
+        forbidden.can_stop = false;
+        assert!(forbidden.orders().is_empty());
+        let bus = Service::with("dbus.service", "", Condition::Running).only_others_start_it();
+        assert!(bus.orders().is_empty());
     }
 
     #[test]

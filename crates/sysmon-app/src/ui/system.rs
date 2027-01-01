@@ -539,7 +539,16 @@ fn dialog(service: &Service, order: Order, ui: &mut Ui, actions: &mut Vec<Action
         ui.heading(format!("{verb} “{}”?", clean(&service.title)));
         ui.add_space(6.0);
         ui.weak(clean(&service.id.name));
+        if order == Order::Stop && !service.can_start() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "You cannot start it again by hand. It only comes back when the system or another \
+                 program starts it, at the latest after the next start of the computer if it is \
+                 needed then.",
+            );
+        }
         ui.label(match (order, service.at_start, service.id.scope) {
+            (Order::Stop, ..) if !service.can_start() => "What needs it stops working.",
             (Order::Start, ..) => {
                 "It works in the background until you stop it or the computer shuts down."
             }

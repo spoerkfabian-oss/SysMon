@@ -201,6 +201,7 @@ A service works in the background, for example for printers or Bluetooth.
 - **Ended with an error** comes first. **Start** tries it again.
 - **Restart …** often helps when something hangs, for example the sound.
 - **Stop …** lasts until you start it again or, for most, until the computer starts again.
+- A few services cannot be started by hand. The question says so before you stop one.
 
 A right click on a service or on a program **At login** opens a menu, also to search for its name.
 

@@ -194,6 +194,8 @@
 - 2027-01-02, after the audit: what cannot be written stays in memory (at most a day of minutes and 30 days of use
   per program) and is tried again every minute; settings every 30 seconds while a window is open. The hint about the
   kept values is a message of the desktop, so it comes only if warnings are switched on.
+- 2027-01-02, after the audit: running services that cannot be started by hand get the button "Stop …" (the owner's
+  choice). The question warns that they cannot be started again by hand. Protected services stay protected.
 - 2027-01-02, after the audit: raising a priority starts SysMon itself with `pkexec` instead of `renice`. It checks
   again after the password that these are the same processes of the same user. As with saving the memory, only the
   installed package can do that, because files in the user's own folders could have been changed by other programs.

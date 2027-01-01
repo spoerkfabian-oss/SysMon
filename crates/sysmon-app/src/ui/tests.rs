@@ -2635,6 +2635,8 @@ fn some_services() -> Vec<Service> {
             "Messages between programs",
             Condition::Running,
         ),
+        Service::with("audit.service", "Watches the system", Condition::Running)
+            .only_others_start_it(),
         Service::with("ssh.service", "Remote login", Condition::Stopped),
         Service::with("keymap.service", "Set the keyboard", Condition::Done),
     ]
@@ -2647,10 +2649,10 @@ fn a_service_is_only_stopped_after_a_question() {
     program.app.act(Action::ShowSection(Section::Services));
     program.app.finish_jobs();
     program.wait();
-    assert!(shows(&program, "Ended with an error (1)") && shows(&program, "Running (3)"));
+    assert!(shows(&program, "Ended with an error (1)") && shows(&program, "Running (4)"));
     let state = &mut program.app.state;
     let services = some_services();
-    let (bluetooth, bus, ssh) = (&services[1].id, &services[3].id, &services[4].id);
+    let (bluetooth, bus, ssh) = (&services[1].id, &services[3].id, &services[5].id);
     assert_eq!(
         state.apply(Action::AskOrder(bus.clone(), Order::Stop)),
         None
@@ -2663,6 +2665,12 @@ fn a_service_is_only_stopped_after_a_question() {
     program.wait();
     assert!(shows(&program, "Stop “Bluetooth service”?"));
     assert!(shows(&program, "A keyboard or mouse with Bluetooth"));
+    assert!(!shows(&program, "You cannot start it again by hand"));
+    program.key(Key::Escape);
+    let audit = services[4].id.clone();
+    program.app.act(Action::AskOrder(audit, Order::Stop));
+    program.wait();
+    assert!(shows(&program, "You cannot start it again by hand"));
     // The Enter key must not stop anything by accident.
     program.key(Key::Enter);
     assert!(program.app.state.system.asking.is_none());
