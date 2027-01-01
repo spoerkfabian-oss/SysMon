@@ -4,7 +4,7 @@
 //! tried; SysMon never deletes.
 
 use std::ffi::{OsStr, OsString};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -65,17 +65,29 @@ fn has_copy(copies: &[(DuplicateFile, PathBuf)], path: &Path) -> bool {
     !itself.is_empty() && !others.is_empty()
 }
 
-/// Whether another file of the group really has the same content right now. Reads both completely,
-/// because a program can change a file and set its old time again.
-fn has_equal_copy(copies: &[(DuplicateFile, PathBuf)], path: &Path) -> bool {
-    let equal = |(file, other): &(DuplicateFile, PathBuf)| {
-        other != path
-            && file.is_unchanged(other)
-            && same_content(path, other).unwrap_or(false)
+/// Makes sure that another file of the group really has the same content right now. `compare` reads
+/// both completely, because a program can change a file and set its old time again.
+fn find_equal_copy(
+    copies: &[(DuplicateFile, PathBuf)],
+    path: &Path,
+    compare: impl Fn(&Path, &Path) -> io::Result<bool>,
+) -> Result<(), Refusal> {
+    if !has_copy(copies, path) {
+        return Err(Refusal::LastCopy);
+    }
+    let mut refusal = Refusal::LastCopy;
+    for (file, other) in copies {
+        if other == path || !file.is_unchanged(other) {
+            continue;
+        }
+        match compare(path, other) {
             // Nothing happened while they were read.
-            && file.is_unchanged(other)
-    };
-    has_copy(copies, path) && copies.iter().any(equal)
+            Ok(true) if file.is_unchanged(other) => return Ok(()),
+            Ok(_) => {}
+            Err(_) => refusal = Refusal::Unreadable,
+        }
+    }
+    Err(refusal)
 }
 
 /// Why something is not moved to the trash.
@@ -97,6 +109,8 @@ pub(crate) enum Refusal {
     Unknown,
     /// It was to go as a duplicate, but there is no other unchanged copy any more.
     LastCopy,
+    /// It was to go as a duplicate, but the files could not be read to compare them.
+    Unreadable,
 }
 
 /// What came out of moving something.
@@ -200,8 +214,8 @@ pub(crate) fn move_there(checked: &Checked, command: &[OsString]) -> Outcome {
         return Outcome::Refused(refusal);
     }
     if let Some(copies) = &checked.copies {
-        if !has_equal_copy(copies, path) {
-            return Outcome::Refused(Refusal::LastCopy);
+        if let Err(refusal) = find_equal_copy(copies, path, same_content) {
+            return Outcome::Refused(refusal);
         }
         // Comparing takes a while, so once more.
         if let Err(refusal) = same() {
@@ -412,6 +426,10 @@ mod tests {
         assert_eq!(move_there(&checked, &away), refused);
         assert!(one.exists());
         rewrite(7);
+        let broken = |_: &Path, _: &Path| Err(io::Error::other("the drive is broken"));
+        let copies = checked.copies.as_ref().unwrap();
+        let answer = find_equal_copy(copies, &one, broken);
+        assert_eq!(answer, Err(Refusal::Unreadable));
         assert_eq!(move_there(&checked, &away), Outcome::Moved);
     }
 }

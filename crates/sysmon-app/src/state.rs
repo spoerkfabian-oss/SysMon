@@ -236,7 +236,7 @@ pub(crate) enum Action {
     /// What is really in the settings file, and what went wrong.
     SettingsLoaded(Settings, Option<String>),
     /// It failed before, but now it has worked.
-    SettingsSaved,
+    SettingsSaved(Settings),
     /// Good news, or else a problem, for the settings window.
     SettingsReport(Result<String, String>),
     CheckUpdate(Asked),
@@ -1306,7 +1306,8 @@ impl State {
                     self.tell_of_settings(Err(problem));
                 }
             }
-            Action::SettingsSaved => {
+            Action::SettingsSaved(settings) => {
+                self.use_settings(settings);
                 self.tell_of_settings(Ok("The settings are saved now.".into()))
             }
             Action::CloseSettings => self.settings_window = None,
@@ -1757,6 +1758,9 @@ impl State {
             Refusal::Drive => "Another drive is mounted in it.",
             Refusal::Trash => "This belongs to the trash.",
             Refusal::Unknown => "Could not check whether this is safe.",
+            Refusal::Unreadable => {
+                "Its copies could not be read, so it is not certain that one of them is the same."
+            }
             Refusal::LastCopy => {
                 "It or its other copies have changed since the search, so this may be the only one \
                  left. Look for duplicates again."

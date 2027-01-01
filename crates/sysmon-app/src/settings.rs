@@ -244,15 +244,16 @@ impl Settings {
     }
 }
 
-/// Takes over from `after` what is different from `before`.
-fn merge(into: &mut Value, before: &Value, after: &Value) {
+/// Takes over from `after` what is different from `before`. If it is `old`, only where nobody has
+/// changed it meanwhile.
+fn merge(into: &mut Value, before: &Value, after: &Value, old: bool) {
     match (into, after) {
         (Value::Object(into), Value::Object(after)) => {
             for (name, value) in after {
-                merge(&mut into[name], &before[name], value);
+                merge(&mut into[name], &before[name], value, old);
             }
         }
-        (into, after) if before != after => *into = after.clone(),
+        (into, after) if before != after && (!old || into == before) => *into = after.clone(),
         _ => {}
     }
 }
@@ -266,11 +267,20 @@ fn one_of<T: Copy + Into<u64>>(choices: &[T], value: &Value) -> Option<T> {
         .find(|choice| (*choice).into() == value)
 }
 
+/// What the user has changed.
+#[derive(Clone, Copy)]
+struct Change {
+    before: Settings,
+    after: Settings,
+    /// It could not be saved before. Changes of other windows may be newer.
+    old: bool,
+}
+
 /// Saves settings from several threads, and always the newest ones last.
 pub(crate) struct Store {
     file: PathBuf,
-    /// What the user has changed and is not in the file yet: the settings before and after.
-    unsaved: Mutex<Vec<(Settings, Settings)>>,
+    /// What is not in the file yet.
+    unsaved: Mutex<Vec<Change>>,
     /// When saving failed last, if it has not worked since.
     failed: Mutex<Option<Instant>>,
     writing: Mutex<()>,
@@ -289,7 +299,11 @@ impl Store {
     /// Never waits for the disk. Only what is different counts, so that everything else stays as
     /// another window left it.
     pub(crate) fn change(&self, before: Settings, after: Settings) {
-        self.unsaved().push((before, after));
+        self.unsaved().push(Change {
+            before,
+            after,
+            old: false,
+        });
     }
 
     /// Writes what was changed. What cannot be written stays for the next time.
@@ -302,7 +316,11 @@ impl Store {
         let result = self.with(&changes).save(&self.file);
         if result.is_err() {
             // Newer changes may have come meanwhile. They count more, so they stay behind these.
-            self.unsaved().splice(0..0, changes);
+            let old = |change| Change {
+                old: true,
+                ..change
+            };
+            self.unsaved().splice(0..0, changes.into_iter().map(old));
         }
         *self.failed() = result.is_err().then(Instant::now);
         result
@@ -323,10 +341,11 @@ impl Store {
     }
 
     /// The file with these changes.
-    fn with(&self, changes: &[(Settings, Settings)]) -> Settings {
+    fn with(&self, changes: &[Change]) -> Settings {
         let mut json = Settings::load(&self.file).json();
-        for (before, after) in changes {
-            merge(&mut json, &before.json(), &after.json());
+        for change in changes {
+            let (before, after) = (change.before.json(), change.after.json());
+            merge(&mut json, &before, &after, change.old);
         }
         Settings::read(&json)
     }
@@ -335,7 +354,7 @@ impl Store {
         self.failed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn unsaved(&self) -> MutexGuard<'_, Vec<(Settings, Settings)>> {
+    fn unsaved(&self) -> MutexGuard<'_, Vec<Change>> {
         self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -428,6 +447,35 @@ mod tests {
         store.save().unwrap();
         assert!(!store.should_retry(Duration::ZERO));
         assert_eq!(Settings::load(&folder.join("settings.json")), second);
+    }
+
+    #[test]
+    fn what_is_saved_late_does_not_replace_a_newer_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("config");
+        fs::write(&folder, "").unwrap();
+        let file = folder.join("settings.json");
+        let (late, other) = (Store::new(file.clone()), Store::new(file.clone()));
+        let limit = |free_limit| Settings {
+            free_limit,
+            ..Settings::default()
+        };
+        let usual = Settings::default();
+        let first = Settings {
+            heat: false,
+            ..limit(20)
+        };
+        late.change(usual, first);
+        assert!(late.save().is_err());
+        fs::remove_file(&folder).unwrap();
+        other.change(usual, limit(5));
+        other.save().unwrap();
+        late.save().unwrap();
+        let both = Settings {
+            heat: false,
+            ..limit(5)
+        };
+        assert_eq!(Settings::load(&file), both);
     }
 
     #[test]

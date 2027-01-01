@@ -695,7 +695,7 @@ impl App {
             match (again, saved_now, problem) {
                 // It was told already that this does not work.
                 (true, false, _) => None,
-                (true, true, None) => Some(Action::SettingsSaved),
+                (true, true, None) => Some(Action::SettingsSaved(settings)),
                 (.., problem) => Some(Action::SettingsLoaded(settings, problem)),
             }
         });
