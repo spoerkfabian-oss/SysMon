@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::Cursor;
+use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -19,6 +19,12 @@ const SIZE: u32 = 40;
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
 /// Bigger pictures would need too much memory.
 const MOST_PIXELS: u32 = 2048;
+/// Parts of a drawing inside each other, and definitions that can use each other. With more, a small
+/// file could use up the stack, which ends the whole program.
+const MOST_DEPTH: u32 = 64;
+const MOST_DEFINITIONS: usize = 500;
+/// Enough for both limits together. Only what is used takes up memory.
+const STACK: usize = 256 << 20;
 
 /// An app that is in the menu of the desktop.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,14 +171,17 @@ fn desktop_files(folder: &Path, depth: u32, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// Reads a file, but nothing that is no usual file or far too big.
-fn read(path: &Path) -> Option<Vec<u8>> {
-    let facts = fs::metadata(path).ok()?;
-    (facts.is_file() && facts.len() <= MOST_BYTES).then(|| fs::read(path).ok())?
+/// Reads a small file, but nothing that is no usual file or far too big. A pipe would block forever.
+pub(crate) fn read_small(path: &Path) -> io::Result<Vec<u8>> {
+    let facts = fs::metadata(path)?;
+    match facts.is_file() && facts.len() <= MOST_BYTES {
+        true => fs::read(path),
+        false => Err(io::ErrorKind::InvalidData.into()),
+    }
 }
 
 fn read_text(path: &Path) -> Option<String> {
-    String::from_utf8(read(path)?).ok()
+    String::from_utf8(read_small(path).ok()?).ok()
 }
 
 /// What a `.desktop` file says about an app.
@@ -378,12 +387,16 @@ fn theme_index(text: &str) -> (Vec<String>, Vec<String>) {
 
 /// Reads a picture and brings it to the right size.
 fn picture(path: &Path) -> Option<ColorImage> {
-    let data = read(path)?;
+    let data = read_small(path).ok()?;
     let end = path.extension()?.to_str()?;
     // The library for drawings panics with some damaged files. One of them must not take all other
     // apps away.
     let small = std::panic::catch_unwind(|| match end {
-        "svg" => draw_svg(&data),
+        "svg" => std::thread::scope(|scope| {
+            let own = std::thread::Builder::new().stack_size(STACK);
+            let thread = own.spawn_scoped(scope, || draw_svg(&data)).ok()?;
+            thread.join().ok()?
+        }),
         "png" => shrink(read_png(&data)?),
         _ => None,
     });
@@ -407,7 +420,18 @@ fn draw_svg(data: &[u8]) -> Option<Pixmap> {
     let mut resolvers = usvg::Resolvers::default();
     // A picture must not make the program read other files.
     resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
-    let tree = usvg::Tree::from_data(data, &usvg::Options::default(), &resolvers).ok()?;
+    let options = usvg::Options {
+        max_depth: MOST_DEPTH,
+        ..usvg::Options::default()
+    };
+    // Not packed, because a small packed file can be a huge one.
+    let text = std::str::from_utf8(data).ok()?;
+    let definitions = ["<pattern", "<mask", "<clipPath", "<marker", "<filter"];
+    let count = definitions.map(|start| text.matches(start).count());
+    if count.iter().sum::<usize>() > MOST_DEFINITIONS {
+        return None;
+    }
+    let tree = usvg::Tree::from_str(text, &options, &resolvers).ok()?;
     let mut target = Pixmap::new(SIZE, SIZE)?;
     let transform = fit(tree.size().width(), tree.size().height());
     resvg::render(&tree, transform, &mut target.as_mut());
@@ -613,5 +637,82 @@ mod tests {
         let icons = apps.apps.values().filter(|app| app.icon.is_some()).count();
         let time = start.elapsed();
         println!("{} apps, {icons} icons in {time:?}", apps.apps.len());
+    }
+
+    /// A crash here would end the whole program, so it cannot be caught.
+    #[test]
+    fn hostile_drawings_do_no_harm() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("icon.svg");
+        let svg = |inside: &str| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' \
+                 xmlns:xlink='http://www.w3.org/1999/xlink' width='64' height='64'>{inside}</svg>"
+            )
+        };
+        let rect = "<rect width='9' height='9'/>";
+        let deep = |count: usize| {
+            let (start, end) = ("<g>".repeat(count), "</g>".repeat(count));
+            format!("{start}{rect}{end}")
+        };
+        // Each one uses the one before.
+        let chain = |tag: &str, by: &str, count: usize| -> String {
+            let part = |n: usize| {
+                let (start, end) = ("<g opacity='.9'>".repeat(40), "</g>".repeat(40));
+                let before = n - 1;
+                format!(
+                    "<{tag} id='c{n}' width='9' height='9'>{start}<rect width='9' height='9' \
+                     {by}='url(#c{before})'/>{end}</{tag}>"
+                )
+            };
+            let parts: String = (1..=count).map(part).collect();
+            svg(&format!(
+                "{parts}<rect width='64' height='64' {by}='url(#c{count})'/>"
+            ))
+        };
+        let doubled: String = (1..40)
+            .map(|n| {
+                let before = format!("<use xlink:href='#a{}'/>", n - 1);
+                format!("<g id='a{n}'>{before}{before}</g>")
+            })
+            .collect();
+        let entities: String = (1..30)
+            .map(|n| format!("<!ENTITY e{n} '&e{0};&e{0};&e{0};&e{0};'>", n - 1))
+            .collect();
+        for text in [
+            svg(&deep(900)),
+            svg(&deep(100_000)),
+            chain("pattern", "fill", MOST_DEFINITIONS),
+            chain("mask", "mask", MOST_DEFINITIONS),
+            chain("clipPath", "clip-path", MOST_DEFINITIONS),
+            chain("marker", "marker-start", MOST_DEFINITIONS),
+            chain("pattern", "fill", 20_000),
+            svg(&format!("<g id='a0'>{rect}</g>{doubled}")),
+            svg("<g id='a'><use xlink:href='#a'/></g>"),
+            format!(
+                "<!DOCTYPE svg [<!ENTITY e0 'aaaa'>{entities}]>{}",
+                svg("<text>&e29;</text>")
+            ),
+            "<svg xmlns='http://www.w3.org/2000/svg' width='1e30' height='1e-30'>\
+             <rect width='1e38' height='1e38'/></svg>"
+                .into(),
+            svg(
+                "<filter id='f' x='-1e9' y='-1e9' width='1e18' height='1e18'>\
+                 <feGaussianBlur stdDeviation='1e9'/></filter>\
+                 <rect width='9' height='9' filter='url(#f)'/>",
+            ),
+            svg(
+                "<pattern id='p' width='1e-9' height='1e-9' patternUnits='userSpaceOnUse'>\
+                 <rect width='1' height='1'/></pattern>\
+                 <rect width='64' height='64' fill='url(#p)'/>",
+            ),
+            svg("<path d='M0 0L1e9 1e9' stroke='red' stroke-dasharray='1e-6'/>"),
+        ] {
+            fs::write(&file, text).unwrap();
+            picture(&file);
+        }
+        // A usual one still works afterwards.
+        fs::write(&file, svg(&deep(20))).unwrap();
+        assert!(picture(&file).is_some());
     }
 }

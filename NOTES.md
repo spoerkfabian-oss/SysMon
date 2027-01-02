@@ -191,6 +191,11 @@
   its notes, and the update window reads them from there.
 - 2027-01-01: A menu belongs to its program and not to its line, because the list sorts itself anew every second
   (`ui/menu.rs`). Else a click could hit another program.
+- 2027-01-02, attack on SysMon itself (only in the container). Broke: deeply nested SVG icons used up the stack, a forged
+  number in the use per program stopped the window, a pipe as settings or autostart file blocked forever, and
+  `install-update` accepted a crafted argument without checking the package (no gain for an attacker, who already needs the
+  password). All fixed with tests. Held: odd names, links and hard links with the real `gio trash`, folders 6000 deep, damaged
+  `/proc` texts, and the two parts that run with more rights.
 - 2027-01-02: started as administrator, SysMon only shows (`State::only_show`). All processes of the system would count as
   the user's own, and the rights of the system would no longer keep its files out of the trash. It still starts, because
   scanning everything that way is useful. Settings then count for the window only: files written as administrator would
@@ -291,3 +296,7 @@
   Not true: an old search for duplicates cannot replace a newer one, because each has a channel of its own.
   Hanging network drives: later. Not true for the user: the size in `Progress` stays the same after a removal, but it is
   only shown while a scan runs.
+- An SVG icon whose masks or patterns use each other many times can keep one core busy until SysMon closes. The window
+  goes on, but the apps have no icons and names then. Needs a hostile app that is already installed.
+- Between the last check and `gio trash` another program could replace a folder on the way by a link. Then another file
+  would go to the trash, where it can be restored. Linux offers no way to hand over the checked file itself.

@@ -432,4 +432,69 @@ mod tests {
         assert_eq!(answer, Err(Refusal::Unreadable));
         assert_eq!(move_there(&checked, &away), Outcome::Moved);
     }
+
+    /// Runs the real program with a home folder of its own.
+    #[test]
+    #[ignore = "needs gio"]
+    fn the_real_program_takes_exactly_what_was_chosen() {
+        use std::os::unix::ffi::OsStringExt;
+        // `gio` takes nothing from folders like /tmp.
+        let around = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let dir = tempfile::tempdir_in(around).unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let mut command: Vec<OsString> = ["env", "-u", "XDG_DATA_HOME"].map(Into::into).into();
+        let mut set = OsString::from("HOME=");
+        set.push(&home);
+        command.push(set);
+        command.extend(super::command());
+        let names: Vec<OsString> = vec![
+            "-rf".into(),
+            "--help".into(),
+            "a\nb".into(),
+            " ".into(),
+            "*".into(),
+            "%2e%2e".into(),
+            "trash:".into(),
+            "file:".into(),
+            "~".into(),
+            "$(touch x)".into(),
+            OsString::from_vec(vec![0xff, b'/' + 1, 0xfe]),
+        ];
+        let count = names.len();
+        fs::write(home.join("keep"), "text").unwrap();
+        fs::create_dir(home.join("full")).unwrap();
+        fs::write(home.join("full/inside"), "text").unwrap();
+        let listed = || {
+            let entries = fs::read_dir(&home).unwrap().map(|entry| entry.unwrap());
+            let mut names: Vec<_> = entries.map(|entry| entry.file_name()).collect();
+            names.retain(|name| name != ".local");
+            names.sort();
+            names
+        };
+        let before = listed();
+        for name in names {
+            let path = home.join(&name);
+            for kind in 0..4 {
+                match kind {
+                    0 => fs::write(&path, "text").unwrap(),
+                    1 => fs::create_dir(&path).unwrap(),
+                    2 => symlink(home.join("full"), &path).unwrap(),
+                    _ => fs::hard_link(home.join("keep"), &path).unwrap(),
+                }
+                let checked = check(&path, kind == 1, Some(&home)).unwrap();
+                assert_eq!(move_there(&checked, &command), Outcome::Moved, "{name:?}");
+                assert_eq!(listed(), before, "{name:?} {kind}");
+                assert!(home.join("full/inside").exists());
+            }
+        }
+        // Nothing was deleted.
+        let trash = home.join(".local/share/Trash/files");
+        assert_eq!(fs::read_dir(trash).unwrap().count(), 4 * count);
+        // The trash has no room for the longest names. Then the file stays.
+        let path = home.join("x".repeat(255));
+        fs::write(&path, "text").unwrap();
+        let checked = check(&path, false, Some(&home)).unwrap();
+        let outcome = move_there(&checked, &command);
+        assert!(matches!(outcome, Outcome::Failed(_)) && path.exists());
+    }
 }

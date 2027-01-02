@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::apps::read_small;
 use crate::graphs::HiddenGraphs;
 use crate::state::Tab;
 
@@ -161,8 +162,7 @@ impl Settings {
 
     /// Reads the file. What is missing or broken in it counts as never changed.
     pub(crate) fn load(file: &Path) -> Self {
-        let text = fs::read_to_string(file).unwrap_or_default();
-        Self::read(&serde_json::from_str(&text).unwrap_or_default())
+        read_file(file).unwrap_or_default()
     }
 
     fn read(json: &Value) -> Self {
@@ -278,7 +278,7 @@ struct Change {
 
 /// What the file holds, or an error if that is not known right now.
 fn read_file(file: &Path) -> io::Result<Settings> {
-    match fs::read(file) {
+    match read_small(file) {
         Ok(text) => Ok(Settings::read(
             &serde_json::from_slice(&text).unwrap_or_default(),
         )),
@@ -582,5 +582,20 @@ mod tests {
             ..all
         };
         assert!(!none.warns());
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_the_file_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        crate::fake::pipe(&file);
+        assert_eq!(Settings::load(&file), Settings::default());
+        let store = Store::new(file);
+        let changed = Settings {
+            heat: false,
+            ..Settings::default()
+        };
+        store.change(Settings::default(), changed);
+        assert!(store.save().is_err());
     }
 }

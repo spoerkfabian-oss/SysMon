@@ -43,6 +43,9 @@ dpkg-deb --build "$work/other" "$work/other.deb" > /dev/null
 
 update cancel "$new" "$(sum "$new")" 126 "$before"
 update allow "$new" "$(sum "$old")" 3 "$before"
+# More than a checksum, so that the line for the package would count as a comment.
+update allow "$new" "$(sha256sum /etc/hostname)
+#" 3 "$before"
 update allow "$work/other.deb" "$(sum "$work/other.deb")" 4 "$before"
 update allow "$old" "$(sum "$old")" 5 "$before"
 update allow "$new" "$(sum "$new")" 0 "$after"

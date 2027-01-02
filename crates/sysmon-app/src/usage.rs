@@ -91,7 +91,9 @@ impl Day {
     fn read(text: &str) -> Self {
         let json: Value = serde_json::from_str(text).unwrap_or_default();
         let entry = |entry: &Value| {
-            let number = |name: &str| entry[name].as_f64().filter(|number| *number >= 0.0);
+            // No computer does more in a day. Bigger ones could not even be shown as a time.
+            let possible = 0.0..=1e15;
+            let number = |name: &str| entry[name].as_f64().filter(|n| possible.contains(n));
             let key = Key {
                 app: entry["app"].as_str().map(str::to_owned),
                 name: entry["name"].as_str()?.to_owned(),
@@ -629,5 +631,26 @@ mod tests {
         };
         assert_eq!((hours(1), hours(7), hours(30)), (1.0, 3.0, 7.0));
         assert_eq!(Day::read("broken"), Day::default());
+    }
+
+    #[test]
+    fn forged_files_do_no_harm() {
+        let dir = tempfile::tempdir().unwrap();
+        let day: Date = "2027-01-02".parse().unwrap();
+        for name in ["-9999-01-01", "9999-12-31", "2027-01-02"] {
+            let text = r#"{"programs": [
+                {"name": "a", "cpu": 1e308, "disk": 1e308, "open": 1e308},
+                {"name": "a", "app": "x", "cpu": 1e308, "disk": 1e308, "open": 1e308},
+                {"name": "", "cpu": -5, "open": 1}, 7, {"name": 3}]}"#;
+            fs::write(dir.path().join(format!("{PREFIX}{name}{ENDING}")), text).unwrap();
+        }
+        let days = load(dir.path());
+        for count in [1, 7, DAYS] {
+            for line in lines(&days, &Apps::default(), day, count) {
+                crate::format::bytes(line.amounts.disk.unwrap() as u64);
+                crate::format::long(Duration::from_secs_f64(line.amounts.open));
+            }
+        }
+        delete_old(dir.path(), day).unwrap();
     }
 }

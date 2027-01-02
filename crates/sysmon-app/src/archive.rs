@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use rustix::fs::OFlags;
 use serde_json::{Value, json};
 
@@ -108,6 +109,8 @@ fn read(text: &str, since: i64, table: &mut Table) {
         } else if let (Some(time), Some(values)) =
             (line["time"].as_i64(), line["values"].as_array())
             && time >= since
+            // Else it is no moment in any calendar.
+            && Timestamp::from_second(time).is_ok()
             && values.len() == columns.len()
         {
             let values = values.iter().map(|v| v.as_f64().map(|v| v as f32));
@@ -388,5 +391,29 @@ mod tests {
         let big = File::create(dir.path().join("big")).unwrap();
         big.set_len(MOST_BYTES + 1).unwrap();
         assert_eq!(read_own(&dir.path().join("big")), None);
+    }
+
+    #[test]
+    fn forged_files_do_no_harm() {
+        let dir = tempfile::tempdir().unwrap();
+        let days = [i64::MIN, -1, 0, 5, i64::MAX];
+        let times = [i64::MIN, -1, 0, 5 * DAY, i64::MAX];
+        let mut text =
+            String::from("[]\n7\nnull\n{\"columns\": 3}\n{\"columns\": [1, [], [\"a\"]]}\n");
+        text += "{\"columns\": [[\"a\", \"A\"], [\"a\", \"B\"]]}\n";
+        for time in times {
+            text += &format!("{{\"time\": {time}, \"values\": [1e308, -1e308]}}\n");
+        }
+        text += "{\"time\": 1e300, \"values\": [1, 2]}\n";
+        text += &"[".repeat(100_000);
+        for day in days {
+            fs::write(file(dir.path(), day), &text).unwrap();
+        }
+        for since in times {
+            let table = load(dir.path(), since);
+            table.seconds();
+            crate::table::tests::text(&table);
+        }
+        delete_old(dir.path(), 100 * DAY).unwrap();
     }
 }

@@ -1,17 +1,19 @@
 //! Finds out which package a program comes from. Asks only this computer.
 
-use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use sysmon_sensors::ProcessId;
 
+use crate::apps::read_small;
+
 /// Where the program of a process comes from, in words, or nothing if nobody knows.
 pub(crate) fn find(id: ProcessId, program: &Path) -> Option<String> {
     let folder = Path::new("/proc").join(id.pid.to_string());
-    if let Ok(text) = fs::read_to_string(folder.join("root/.flatpak-info"))
-        && let Some(name) = flatpak(&text)
+    // The program itself can have put anything there.
+    if let Ok(text) = read_small(&folder.join("root/.flatpak-info"))
+        && let Some(name) = flatpak(&String::from_utf8_lossy(&text))
     {
         return Some(format!("{name} (Flatpak)"));
     }

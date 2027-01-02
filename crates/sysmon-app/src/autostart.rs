@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::apps::desktop_values;
+use crate::apps::{desktop_values, read_small};
 
 /// Covers a file of the system. Only a file that is exactly this is ever taken away again.
 const COVER: &str = "\
@@ -81,7 +81,7 @@ pub(crate) fn list(folders: &Folders) -> Vec<Entry> {
                 continue;
             }
             // A link without its file is no program.
-            if let Ok(text) = fs::read(file.path()) {
+            if let Ok(text) = read_small(&file.path()) {
                 let text = String::from_utf8_lossy(&text).into_owned();
                 files.entry(name).or_default().push((shared, text));
             }
@@ -154,13 +154,17 @@ pub(crate) fn switch(folders: &Folders, file: &str, on: bool) -> io::Result<()> 
     if path.parent() != Some(folders.own.as_path()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let own = match fs::read_to_string(&path) {
+    let read = |path: &Path| {
+        let text = String::from_utf8(read_small(path)?);
+        text.map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+    };
+    let own = match read(&path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
     let mut shared = folders.shared.iter().map(|folder| folder.join(file));
-    let shared = shared.find_map(|path| fs::read_to_string(path).ok());
+    let shared = shared.find_map(|path| read(&path).ok());
     let starts = |text: &str| desktop_values(text).contains_key("Exec");
     let text = match (own, shared) {
         (None, None) => return Err(io::ErrorKind::NotFound.into()),
@@ -339,5 +343,19 @@ mod tests {
                 ("shell", true, false)
             ]
         );
+    }
+
+    #[test]
+    fn a_pipe_does_not_block_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::below(dir.path());
+        for folder in std::iter::once(&folders.own).chain(&folders.shared) {
+            fs::create_dir_all(folder).unwrap();
+        }
+        crate::fake::pipe(&folders.own.join("a.desktop"));
+        fs::write(folders.shared[0].join("a.desktop"), CLOUD).unwrap();
+        assert_eq!(states(&folders), [("Cloud".into(), true)]);
+        // What is there is unknown, so it is not replaced.
+        assert!(switch(&folders, "a.desktop", false).is_err());
     }
 }

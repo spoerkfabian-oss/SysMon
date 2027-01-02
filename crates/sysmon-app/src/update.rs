@@ -481,14 +481,7 @@ mod tests {
         // Opening the pipe for writing waits for the reader below.
         let sysmon = program("sysmon", "echo \"$@\" > started".into());
         let started = dir.join("started");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &started,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            0,
-        )
-        .unwrap();
+        crate::fake::pipe(&started);
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(b"abc").unwrap();
         file.rewind().unwrap();

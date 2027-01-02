@@ -23,7 +23,9 @@ trap 'exit 1' HUP INT TERM
 chmod 755 "$dir"
 file="$dir/$name.deb"
 head -c "$limit" > "$file"
-echo "$1  $file" | sha256sum --check --strict --status || fail "wrong checksum" 3
+# Compared as text. `sha256sum --check` would also believe a list of other files.
+sum="$(sha256sum < "$file")"
+[ "${sum%% *}" = "$1" ] || fail "wrong checksum" 3
 [ "$(dpkg-deb --field "$file" Package)" = "$name" ] || fail "not a package of SysMon" 4
 new="$(dpkg-deb --field "$file" Version)"
 old="$(dpkg-query --show --showformat='${Version}' "$name")"

@@ -694,6 +694,9 @@ pub fn memory_modules(text: &str) -> Option<MemoryModules> {
 mod tests {
     use super::*;
 
+    /// How many damaged texts are tried.
+    const ROUNDS: usize = 3_000;
+
     const STAT: &str = "\
 cpu  79242 1210 31820 5023470 6211 0 1502 0 400 0
 cpu0 9921 150 4010 627800 790 0 900 0 0 0
@@ -702,6 +705,120 @@ intr 9211876 8 0 0
 ctxt 18273645
 btime 1766480000
 ";
+
+    /// Every parser gets damaged text: with parts cut out, doubled, or replaced by odd ones.
+    #[test]
+    fn damaged_text_never_crashes() {
+        let parsers: [fn(&str); 24] = [
+            |t| _ = stat(t),
+            |t| _ = meminfo(t).map(|memory| (memory.used(), memory.swap_used())),
+            |t| _ = pressure(t),
+            |t| _ = core_list(t),
+            |t| _ = (sockets(t, false), sockets(t, true)),
+            |t| _ = threads(t),
+            |t| _ = uptime(t),
+            |t| _ = wireless(t),
+            |t| _ = cache_size(t),
+            |t| _ = swapped_pages(t),
+            |t| _ = diskstats(t),
+            |t| _ = net_dev(t),
+            |t| _ = cpuinfo(t),
+            |t| _ = number(t),
+            |t| _ = nvidia_smi(t),
+            |t| _ = pci_name(t, "0x10de", "0x2684"),
+            |t| _ = process_stat(t),
+            |t| _ = maps(t),
+            |t| _ = (statm(t), script(t)),
+            |t| _ = process_io(t),
+            |t| _ = process_swap(t),
+            |t| _ = cgroup_app(t),
+            |t| _ = gpu_client(t),
+            |t| _ = memory_modules(t),
+        ];
+        let samples = [
+            STAT,
+            "MemTotal: 100 kB\nMemFree: 10 kB\nMemAvailable: 40 kB\nSwapTotal: 9 kB\nSwapFree: 2 kB\n",
+            "some avg10=1.50 avg60=0.10 avg300=0.00 total=12\n",
+            "0-3,8,10-11",
+            "  sl local\n 0: 0100007F:1F90 00000000:0000 0A 0:0 0:0 0 1000 0 4242 1\n \
+             1: 00000000000000000000000001000000:0050 00000000000000000000000001000000:0051 \
+             01 0:0 0:0 0 0 0 77 1\n",
+            "0.10 0.20 0.30 2/1234 99\n",
+            "a\nb\nwlan0: 0000 50. -60. -256 0 0\n",
+            "32768K",
+            "pswpin 5\npswpout 6\n",
+            "8 0 sda 1 2 3 4 5 6 7 8 9 10 11\n",
+            "h\nh\neth0: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n",
+            "processor : 0\nmodel name : X\ncpu MHz : 800.1\n",
+            "5, 10, 20, 40, 30, 50.5, 1000, 00000000:01:00.0, Name\n",
+            "10de  NVIDIA\n\t2684  AD102 [GeForce RTX 4090]\n",
+            "42 (a b) c) S 1 1 1 0 -1 4194304 1 0 0 0 7 8 0 0 20 5 1 0 999 1 1\n",
+            "55d0-55e0 r-xp 00000000 08:01 12 /usr/bin/a\\012b\n",
+            "1 2 3\0-jar\0/a/b.jar",
+            "read_bytes: 5\nwrite_bytes: 6\nVmSwap: 7 kB\n",
+            "0::/user.slice/app-gnome-org.gnome.Foo\\x2dBar-123.scope\n",
+            "0::/snap.firefox.firefox-01234567-89ab-cdef-0123-456789abcdef.scope\n",
+            "drm-pdev: 0000:03:00.0\ndrm-client-id: 4\ndrm-engine-gfx: 5 ns\ndrm-cycles-x: 1\n\
+             drm-total-cycles-x: 2\ndrm-engine-capacity-gfx: 2\ndrm-memory-vram: 5 KiB\n",
+            "E:MEMORY_ARRAY_NUM_DEVICES=2\nE:MEMORY_DEVICE_0_SIZE=8\nE:MEMORY_DEVICE_0_TYPE=DDR5\n",
+        ];
+        let odd = [
+            "",
+            " ",
+            "\n",
+            "\0",
+            ":",
+            "-",
+            ",",
+            "(",
+            ")",
+            "[",
+            "]",
+            "/",
+            "\\x",
+            "\\xä",
+            "ä",
+            "\u{fffd}",
+            "-1",
+            "0",
+            "18446744073709551615",
+            "18446744073709551616",
+            "4294967295",
+            "nan",
+            "inf",
+            "-inf",
+            "1e999",
+            "=",
+            ".scope",
+            "::",
+            "kB",
+            "K",
+        ];
+        // Always the same numbers, so that a failure can be repeated.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below.max(1) as u64) as usize
+        };
+        for round in 0..ROUNDS {
+            let mut text: Vec<char> = samples[round % samples.len()].chars().collect();
+            for _ in 0..=random(4) {
+                let start = random(text.len() + 1);
+                let end = (start + random(12)).min(text.len());
+                let new: Vec<char> = match random(3) {
+                    0 => text[start..end].repeat(2),
+                    _ => odd[random(odd.len())].chars().collect(),
+                };
+                text.splice(start..end, new);
+            }
+            let text: String = text.into_iter().collect();
+            for parser in parsers {
+                parser(&text);
+            }
+        }
+    }
 
     #[test]
     fn cpu_time_without_counting_guests_twice() {
