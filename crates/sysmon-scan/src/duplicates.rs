@@ -213,7 +213,7 @@ fn run(files: Vec<(NodeId, PathBuf)>, shared: &Shared) -> Option<Found> {
                 same.push(Candidate {
                     node,
                     path,
-                    size: data.blocks().saturating_mul(512).min(state.length),
+                    size: data.blocks().saturating_mul(512),
                     state,
                 });
             }
@@ -237,7 +237,9 @@ fn run(files: Vec<(NodeId, PathBuf)>, shared: &Shared) -> Option<Found> {
     }
     let group = |mut group: Vec<Candidate>| {
         group.sort_by(|a, b| a.path.cmp(&b.path));
-        let wasted = group[0].size.saturating_mul(group.len() as u64 - 1);
+        let sizes = group.iter().map(|file| file.size);
+        let biggest = sizes.clone().max().unwrap_or(0);
+        let wasted = sizes.fold(0, u64::saturating_add) - biggest;
         let first = group[0].path.clone();
         let file = |Candidate { node, state, .. }| DuplicateFile { node, state };
         let files = group.into_iter().map(file).collect();
@@ -284,16 +286,28 @@ fn checksum(file: &Candidate, limit: u64, shared: &Shared) -> io::Result<Option<
     if FileState::of(&open.metadata()?) != file.state {
         return Err(changed());
     }
+    // A file that grows meanwhile is not read any further.
+    let sum = read_parts(&open, limit.min(file.state.length), shared)?;
+    if shared.cancelled.load(Relaxed) {
+        return Ok(None);
+    }
+    if FileState::of(&open.metadata()?) != file.state {
+        return Err(changed());
+    }
+    Ok(Some(sum.finalize().into()))
+}
+
+/// The sum of everything up to `limit`, without holes. Ends early after a cancel.
+fn read_parts(file: &File, limit: u64, shared: &Shared) -> io::Result<Sha256> {
     let mut sum = Sha256::new();
     let mut buffer = vec![0; BUFFER];
     let mut place = 0;
     while !shared.cancelled.load(Relaxed) {
-        let next = next_data(&open, place).unwrap_or(file.state.length);
-        let next = next.min(limit);
+        let next = next_data(file, place).unwrap_or(limit).min(limit);
         shared.add(next - place);
         place = next;
         let most = (limit - place).min(BUFFER as u64) as usize;
-        let count = fill(&open, place, &mut buffer[..most])?;
+        let count = fill(file, place, &mut buffer[..most])?;
         if count == 0 {
             break;
         }
@@ -307,13 +321,7 @@ fn checksum(file: &Candidate, limit: u64, shared: &Shared) -> io::Result<Option<
         shared.add(count as u64);
         place += count as u64;
     }
-    if shared.cancelled.load(Relaxed) {
-        return Ok(None);
-    }
-    if FileState::of(&open.metadata()?) != file.state {
-        return Err(changed());
-    }
-    Ok(Some(sum.finalize().into()))
+    Ok(sum)
 }
 
 /// Compares two files completely, byte by byte. May take a while.
@@ -325,20 +333,24 @@ pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
     }
     let mut buffers = [vec![0; BUFFER], vec![0; BUFFER]];
     let mut place = 0;
-    loop {
+    while place < length {
         // Where both have a hole, both have only zeros.
         let data = [&a, &b].map(|file| next_data(file, place).unwrap_or(length));
-        place = data[0].min(data[1]);
+        place = data[0].min(data[1]).min(length);
+        let most = (length - place).min(BUFFER as u64) as usize;
         let [of_a, of_b] = &mut buffers;
-        let (count, other) = (fill(&a, place, of_a)?, fill(&b, place, of_b)?);
+        let count = fill(&a, place, &mut of_a[..most])?;
+        let other = fill(&b, place, &mut of_b[..most])?;
         if of_a[..count] != of_b[..other] {
             return Ok(false);
         }
         if count == 0 {
-            return Ok(true);
+            break;
         }
         place += count as u64;
     }
+    // One that has changed meanwhile was not compared completely.
+    Ok(a.metadata()?.len() == length && b.metadata()?.len() == length)
 }
 
 /// The start of the part with the next byte that is on the disk, or `None` if only a hole follows.
@@ -421,6 +433,20 @@ mod tests {
         assert_eq!(names(&tree, &found), [["a", "b"]]);
         let same = |a, b| same_content(&dir.path().join(a), &dir.path().join(b)).unwrap();
         assert!(same("a", "b") && !same("a", "c"));
+    }
+
+    #[test]
+    fn a_file_that_grows_is_read_only_to_its_old_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        fs::write(&path, content(BIG, 1)).unwrap();
+        let open = open(&path).unwrap();
+        // As if the rest had come right after the first look.
+        for length in [BIG as u64 - 10, 10] {
+            let shared = Shared::default();
+            read_parts(&open, length, &shared).unwrap();
+            assert_eq!(shared.read.load(Relaxed), length);
+        }
     }
 
     #[test]
