@@ -274,6 +274,15 @@ impl Action {
                 | Self::ShowProgramFile
                 | Self::SearchProgram
                 | Self::SearchWeb(_)
+                | Self::PickFolder
+                | Self::StartRecording
+                | Self::ExportHistory
+                | Self::AskDeleteHistory
+                | Self::DeleteHistory
+                | Self::TestWarning
+                | Self::CheckUpdate(_)
+                | Self::AskUpdate
+                | Self::ConfirmUpdate
         )
     }
 }
@@ -687,7 +696,7 @@ pub(crate) struct Range {
 pub(crate) struct State {
     /// Whether SysMon was started as administrator, for example with `sudo`. Then it changes nothing,
     /// because all programs and files of the system would count as those of the user.
-    administrator: bool,
+    pub(crate) administrator: bool,
     /// Whether this is the mini window.
     pub(crate) mini: bool,
     /// Whether the desktop lets the mini window stay on top.
@@ -795,7 +804,7 @@ impl State {
     /// Changes the state. Returns what must be done outside of it.
     pub(crate) fn apply(&mut self, action: Action) -> Option<Effect> {
         if self.administrator && action.changes_computer() {
-            self.table_message = Some(Err(ADMINISTRATOR.into()));
+            self.tell_of_settings(Err(ADMINISTRATOR.into()));
             return None;
         }
         let effect = self.change(action);

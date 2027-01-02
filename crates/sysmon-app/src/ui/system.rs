@@ -599,21 +599,13 @@ fn dialog(service: &Service, order: Order, ui: &mut Ui, actions: &mut Vec<Action
 fn warning(name: &str) -> Option<&'static str> {
     const NETWORK: [&str; 4] = ["NetworkManager", "wpa_supplicant", "iwd", "networking"];
     const SOUND: [&str; 3] = ["pipewire", "wireplumber", "pulseaudio"];
-    const GUARDS: [&str; 6] = [
-        "ufw",
-        "firewalld",
-        "nftables",
-        "apparmor",
-        "clamav",
-        "fail2ban",
-    ];
-    const INSTALLERS: [&str; 6] = [
+    const GUARDS: [&str; 5] = ["ufw", "firewalld", "nftables", "clamav", "fail2ban"];
+    const INSTALLERS: [&str; 5] = [
         "fwupd",
         "packagekit",
         "unattended-upgrades",
         "apt-daily",
         "snapd",
-        "dpkg",
     ];
     let one_of = |names: &[&str]| names.iter().any(|start| name.starts_with(start));
     if one_of(&NETWORK) {

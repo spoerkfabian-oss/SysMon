@@ -193,7 +193,8 @@
   (`ui/menu.rs`). Else a click could hit another program.
 - 2027-01-02: started as administrator, SysMon only shows (`State::only_show`). All processes of the system would count as
   the user's own, and the rights of the system would no longer keep its files out of the trash. It still starts, because
-  scanning everything that way is useful.
+  scanning everything that way is useful. Settings then count for the window only: files written as administrator would
+  be closed to the user afterwards.
 - 2027-01-01, after the audit: what cannot be written stays in memory (at most a day of minutes and 30 days of use
   per program) and is tried again every minute; settings every 30 seconds while a window is open. The hint about the
   kept values is a message of the desktop, so it comes only if warnings are switched on.

@@ -205,6 +205,13 @@ impl App {
         let Some(file) = file else {
             return;
         };
+        if self.state.administrator {
+            // Only looks at them. Files that an administrator writes would be closed to the user, and
+            // the parts without a window would have all rights, too.
+            let before = self.state.settings;
+            self.state.use_settings(Settings::load(&file));
+            return self.follow_settings(before);
+        }
         if let Some(folder) = self.archive.clone() {
             self.start_job(step!("Delete old values"), move || {
                 // Also when no new values are kept. What fails is tried again at the next start.

@@ -1389,12 +1389,53 @@ fn an_administrator_can_look_but_changes_nothing() {
     let web = program.app.state.snapshot.as_ref().unwrap().processes[3].id;
     let state = &mut program.app.state;
     state.apply(Action::SelectProcess(Choice::One(web)));
-    for action in [Action::AskEnd, Action::AskRestart] {
-        assert_eq!(state.apply(action), None);
-        assert!(state.processes.ending.is_none());
+    state.origin = Origin::Package(1);
+    let service = crate::services::ServiceId {
+        scope: crate::services::Scope::System,
+        name: "cups.service".into(),
+    };
+    let actions = [
+        Action::AskTrash(Tree::ROOT),
+        Action::AskEnd,
+        Action::AskRestart,
+        Action::Control(Control::Pause),
+        Action::AskDump,
+        Action::AskOrder(service, Order::Stop),
+        Action::SwitchLogin("web.desktop".into(), false),
+        Action::SwitchShortcut(true),
+        Action::ShowInFileManager(Tree::ROOT),
+        Action::ShowProgramFile,
+        Action::SearchProgram,
+        Action::SearchWeb("web".into()),
+        Action::PickFolder,
+        Action::StartRecording,
+        Action::ExportHistory,
+        Action::AskDeleteHistory,
+        Action::DeleteHistory,
+        Action::TestWarning,
+        Action::CheckUpdate(Asked::ByUser),
+        Action::AskUpdate,
+        Action::ConfirmUpdate,
+    ];
+    for (number, action) in actions.into_iter().enumerate() {
+        state.apply(Action::CloseTableMessage);
+        assert_eq!(state.apply(action), None, "action {number}");
+        assert!(state.table_message.is_some(), "action {number}");
     }
-    assert_eq!(state.apply(Action::Control(Control::Pause)), None);
-    assert!(!state.processes.controlling);
+    assert!(state.processes.ending.is_none() && !state.processes.controlling);
+    // Settings count for this window only, and nothing is started or written.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    program.app.start_background = || panic!("started as administrator");
+    program.app.use_settings(Some(file.clone()));
+    program.app.act(Action::ChangeSettings(Settings {
+        heat: true,
+        history: true,
+        ..program.app.state.settings
+    }));
+    program.app.finish_jobs();
+    program.app.save_at_end();
+    assert!(!file.exists() && program.app.state.settings.history);
     // It is said on every tab.
     program.app.act(Action::SelectTab(Tab::Disk));
     program.wait();
