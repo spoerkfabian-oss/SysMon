@@ -58,7 +58,7 @@ pub(super) fn show(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - 16.0).min(WIDTH));
+                    ui.set_max_width((ui.available_width() - 16.0).clamp(0.0, WIDTH));
                     page(ui, chapter, search);
                     turn(ui, chapter, actions);
                 });

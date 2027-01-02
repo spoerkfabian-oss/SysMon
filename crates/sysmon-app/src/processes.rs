@@ -46,10 +46,10 @@ impl Uses {
         // The units of a card work side by side, so the busiest one counts, not all together.
         let mut units: Vec<GpuShare> = Vec::new();
         for process in processes {
-            add(&mut all.load, process.load);
-            add(&mut all.memory, process.memory);
-            add(&mut all.swap, process.swap);
-            add(&mut all.disk, process.disk);
+            add(&mut all.load, process.load, f32::add);
+            add(&mut all.memory, process.memory, u64::saturating_add);
+            add(&mut all.swap, process.swap, u64::saturating_add);
+            add(&mut all.disk, process.disk, f64::add);
             for share in &process.gpu {
                 let same =
                     |unit: &&mut GpuShare| unit.card == share.card && unit.unit == share.unit;
@@ -58,7 +58,7 @@ impl Uses {
                     None => units.push(share.clone()),
                 }
             }
-            add(&mut all.gpu_memory, process.gpu_memory);
+            add(&mut all.gpu_memory, process.gpu_memory, u64::saturating_add);
         }
         let loads = units.iter().map(|unit| unit.load.min(100.0));
         all.gpu = loads.reduce(f32::max);
@@ -80,9 +80,9 @@ impl Uses {
     }
 }
 
-fn add<T: Copy + Add<Output = T>>(sum: &mut Option<T>, value: Option<T>) {
+fn add<T: Copy>(sum: &mut Option<T>, value: Option<T>, add: impl Fn(T, T) -> T) {
     *sum = match (*sum, value) {
-        (Some(sum), Some(value)) => Some(sum + value),
+        (Some(sum), Some(value)) => Some(add(sum, value)),
         (sum, value) => sum.or(value),
     };
 }
@@ -245,6 +245,27 @@ impl<'a> Family<'a> {
         self.children.get(&parent).map_or(&[], Vec::as_slice)
     }
 
+    /// How many are below each process. Not by looking through every branch, because that takes long
+    /// if each one has started the next.
+    fn below(&self) -> HashMap<ProcessId, usize> {
+        // Parents come before their children.
+        let mut all: Vec<(&Process, usize)> = Vec::new();
+        all.extend(self.of(None).iter().map(|process| (*process, 0)));
+        let roots = all.len();
+        let mut next = 0;
+        while let Some((process, _)) = all.get(next) {
+            let children = self.of(Some(process.id.pid)).iter();
+            all.extend(children.map(|child| (*child, next)));
+            next += 1;
+        }
+        let mut below = vec![0; all.len()];
+        for place in (roots..all.len()).rev() {
+            below[all[place].1] += below[place] + 1;
+        }
+        let ids = all.into_iter().map(|(process, _)| process.id);
+        ids.zip(below).collect()
+    }
+
     /// This process and all below it.
     fn branch(&self, process: &'a Process) -> Vec<&'a Process> {
         let mut seen = HashSet::from([process.id]);
@@ -279,6 +300,7 @@ pub(crate) fn tree<'a>(
         }
     }
     let family = Family::new(processes);
+    let below = family.below();
     // The first in the list comes last, because the next one is taken from the end.
     let sorted = |parent, depth| {
         let children = family.of(parent).iter().copied();
@@ -286,14 +308,13 @@ pub(crate) fn tree<'a>(
             .filter(|process| shown.contains(&process.id))
             .map(|process| {
                 let closed = search.is_empty() && closed.contains(&process.id);
-                let all = family.branch(process);
                 Branch {
                     process,
                     depth,
-                    below: all.len() - 1,
+                    below: below.get(&process.id).copied().unwrap_or(0),
                     closed,
                     uses: match closed {
-                        true => Uses::of(all),
+                        true => Uses::of(family.branch(process)),
                         false => Uses::of([process]),
                     },
                 }
@@ -613,6 +634,25 @@ mod tests {
         reused.iter_mut().find(|p| p.id.pid == 11).unwrap().id = id;
         let chosen = Choice::Branch(id).of(&reused, &Apps::default());
         assert_eq!(chosen.len(), 1);
+    }
+
+    #[test]
+    fn each_can_have_started_the_next() {
+        let all: Vec<_> = (0..30_000)
+            .map(|number| Process {
+                parent: number,
+                ..process("a", number + 1, Some(0.0), 1, true)
+            })
+            .collect();
+        // Looking through every branch would take minutes.
+        let tree = tree(&all, &HashSet::new(), "", Sorting::Load);
+        assert_eq!((tree[0].below, tree[29_990].below), (29_999, 9));
+    }
+
+    #[test]
+    fn impossible_sizes_are_no_crash() {
+        let all = [1, 2].map(|pid| process("a", pid, None, u64::MAX, true));
+        assert_eq!(Uses::of(&all).memory, Some(u64::MAX));
     }
 
     #[test]

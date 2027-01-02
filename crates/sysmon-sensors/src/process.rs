@@ -109,8 +109,8 @@ pub struct Process {
 struct Counters {
     /// Processor time in clock ticks.
     ticks: u64,
-    /// Bytes read from and written to disks.
-    disk: Option<u64>,
+    /// Bytes read from and written to disks, and when that was read. Linux does not always tell it.
+    disk: Option<(u64, Duration)>,
     parent: u32,
 }
 
@@ -141,12 +141,10 @@ impl Processes {
             let ticks = rustix::param::clock_ticks_per_second() as f64;
             Some(seconds * ticks * cores as f64).filter(|possible| *possible > 0.0)
         });
-        let seconds = self.before.as_ref().and_then(|(time, _)| {
-            let seconds = now.checked_sub(*time)?.as_secs_f64();
-            Some(seconds).filter(|seconds| *seconds > 0.0)
-        });
         let mut times = HashMap::new();
         let mut processes = Vec::new();
+        // Bytes and seconds of each process in the list.
+        let mut moved_by = Vec::new();
         for folder in entries(proc) {
             let Ok(pid) = file_name(&folder).parse() else {
                 continue;
@@ -169,14 +167,14 @@ impl Processes {
             let read = |file: &str| fs::read(folder.join(file)).ok();
             let text = |file: &str| Some(String::from_utf8_lossy(&read(file)?).into_owned());
             // All that a new one has used was used since the last sample.
-            let last = self.before.as_ref().map(|(time, _)| time.as_secs_f64());
+            let last = self.before.as_ref().map(|(time, _)| *time);
             let start = started as f64 / rustix::param::clock_ticks_per_second() as f64;
             let nothing = Counters {
                 ticks: 0,
-                disk: Some(0),
+                disk: last.map(|last| (0, last)),
                 parent: stat.parent,
             };
-            let is_new = last.is_some_and(|last| start >= last);
+            let is_new = last.is_some_and(|last| start >= last.as_secs_f64());
             let earlier = before.copied().or(is_new.then_some(nothing));
             let ticks = stat.ticks;
             let disk = text("io").and_then(|text| parse::process_io(&text));
@@ -185,11 +183,18 @@ impl Processes {
                 Some((used / possible? * 100.0).min(100.0) as f32)
             };
             let load = load();
-            let moved = || Some(disk?.checked_sub(earlier?.disk?)? as f64);
-            let moved = moved();
+            let moved = || {
+                let (before, time) = earlier?.disk?;
+                let seconds = now.checked_sub(time)?.as_secs_f64();
+                let bytes = disk?.checked_sub(before)? as f64;
+                (seconds > 0.0).then_some((bytes, seconds))
+            };
+            moved_by.push(moved());
             let counters = Counters {
                 ticks,
-                disk: disk.or(before.and_then(|before| before.disk)),
+                disk: disk
+                    .map(|bytes| (bytes, now))
+                    .or(before.and_then(|before| before.disk)),
                 parent: stat.parent,
             };
             times.insert(id, counters);
@@ -216,7 +221,7 @@ impl Processes {
                 load,
                 memory: pages.and_then(|text| Some(parse::statm(&text)? * page)),
                 swap: text("status").and_then(|text| parse::process_swap(&text)),
-                disk: moved,
+                disk: None,
                 gpu: Vec::new(),
                 gpu_memory: None,
                 app: app.clone().ok(),
@@ -228,7 +233,7 @@ impl Processes {
             .before
             .as_ref()
             .map(|(_, before)| inherited(before, &times));
-        for process in &mut processes {
+        for (process, moved) in processes.iter_mut().zip(moved_by) {
             let of_others = ended.as_ref().and_then(|ended| ended.get(&process.id.pid));
             let of_others = of_others.map_or(0.0, |bytes| *bytes as f64);
             // A program that does not wait for its children does not get their numbers.
@@ -239,7 +244,7 @@ impl Processes {
                     bytes - of_others
                 }
             };
-            process.disk = process.disk.and_then(|bytes| Some(own(bytes) / seconds?));
+            process.disk = moved.map(|(bytes, seconds)| own(bytes) / seconds);
         }
         self.apps.retain(|id, _| times.contains_key(id));
         self.before = Some((now, times));
@@ -265,7 +270,7 @@ fn inherited(
                 None => break,
             }
         }
-        *bytes.entry(parent).or_default() += last.disk.unwrap_or(0);
+        *bytes.entry(parent).or_default() += last.disk.map_or(0, |(bytes, _)| bytes);
     }
     bytes
 }
@@ -381,6 +386,25 @@ mod tests {
         assert_eq!(second[0].disk, Some(4096.0));
         let other = (second[1].swap, second[1].disk, &second[1].app);
         assert_eq!(other, (None, None, &None), "not told, so not 0");
+    }
+
+    #[test]
+    fn after_a_gap_the_speed_is_that_of_the_whole_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut processes = Processes::default();
+        write(dir.path(), 7, "a", 0, 0, 1);
+        let io = dir.path().join("7/io");
+        let mut read = |second, bytes: Option<u32>| {
+            let _ = fs::remove_file(&io);
+            if let Some(bytes) = bytes {
+                let text = format!("read_bytes: {bytes}\nwrite_bytes: 0\n");
+                fs::write(&io, text).unwrap();
+            }
+            processes.read(dir.path(), Duration::from_secs(second), 1)[0].disk
+        };
+        assert_eq!(read(1, Some(1000)), None);
+        assert_eq!(read(2, None), None);
+        assert_eq!(read(3, Some(3000)), Some(1000.0));
     }
 
     #[test]
