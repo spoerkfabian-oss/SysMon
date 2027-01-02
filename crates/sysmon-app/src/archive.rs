@@ -237,12 +237,17 @@ impl Archive {
             fs::create_dir_all(&self.folder)?;
             delete_old(&self.folder, *time)?;
         }
-        // Never through a link: it could lead to a file of the user.
+        // Never through a link: it could lead to a file of the user. And never waits, as for the
+        // other end of a pipe.
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let mut output = File::options()
             .append(true)
             .create(true)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .custom_flags(flags.bits() as i32)
             .open(&path)?;
+        if !output.metadata()?.is_file() {
+            return Err(io::Error::other("something else has the name of the file"));
+        }
         let known = self
             .written
             .as_ref()
@@ -369,6 +374,22 @@ mod tests {
         add(5).unwrap();
         let expected = format!("\u{feff}Time,\"a title\"\n{},4\n", START + 240);
         assert_eq!(text(&load(&folder, 0)), expected);
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_a_file_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::fake::pipe(&file(dir.path(), 0));
+        let mut archive = Archive::new(dir.path().into());
+        archive.add(0, measured(&[("a", Some(1.0))])).unwrap();
+        assert!(archive.finish().is_err() && archive.problem().is_some());
+        // Also if somebody reads it.
+        let _reader = File::options()
+            .read(true)
+            .custom_flags(OFlags::NONBLOCK.bits() as i32)
+            .open(file(dir.path(), 0))
+            .unwrap();
+        assert!(archive.finish().is_err());
     }
 
     #[test]
