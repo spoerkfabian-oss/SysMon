@@ -599,14 +599,55 @@ fn dialog(service: &Service, order: Order, ui: &mut Ui, actions: &mut Vec<Action
 fn warning(name: &str) -> Option<&'static str> {
     const NETWORK: [&str; 4] = ["NetworkManager", "wpa_supplicant", "iwd", "networking"];
     const SOUND: [&str; 3] = ["pipewire", "wireplumber", "pulseaudio"];
+    const GUARDS: [&str; 6] = [
+        "ufw",
+        "firewalld",
+        "nftables",
+        "apparmor",
+        "clamav",
+        "fail2ban",
+    ];
+    const INSTALLERS: [&str; 6] = [
+        "fwupd",
+        "packagekit",
+        "unattended-upgrades",
+        "apt-daily",
+        "snapd",
+        "dpkg",
+    ];
     let one_of = |names: &[&str]| names.iter().any(|start| name.starts_with(start));
     if one_of(&NETWORK) {
         Some("You will have no network and no internet.")
     } else if one_of(&SOUND) {
         Some("You will hear no sound.")
+    } else if one_of(&GUARDS) {
+        Some("Your computer will be less protected against attacks.")
+    } else if one_of(&INSTALLERS) {
+        Some(
+            "It may be installing something right now. Interrupting that can damage the system, and \
+             with firmware even the computer.",
+        )
     } else if one_of(&["bluetooth"]) {
         Some("A keyboard or mouse with Bluetooth will stop working.")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dangerous_services_have_a_warning() {
+        for (name, part) in [
+            ("ufw.service", "less protected"),
+            ("fwupd.service", "firmware"),
+            ("apt-daily-upgrade.service", "installing"),
+            ("NetworkManager.service", "no internet"),
+        ] {
+            assert!(warning(name).unwrap().contains(part), "{name}");
+        }
+        assert_eq!(warning("cups.service"), None);
     }
 }

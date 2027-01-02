@@ -3,6 +3,8 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Processes: "Lower priority" also works for programs whose parts are partly lower already, for example browsers.
+- Processes: before you stop a firewall or a service that may be installing something, SysMon warns you.
 - If SysMon is started as administrator (`sudo`), it only shows and changes nothing. Else it could end programs of the system or move its files to the trash.
 - Processes: ending a program in the tree never takes one that only seems to be below it, and more desktops are protected.
 - SysMon never writes its values through a link into another file, and skips files of its history that are far too big.

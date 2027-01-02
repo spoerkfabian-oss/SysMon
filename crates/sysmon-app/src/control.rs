@@ -48,10 +48,11 @@ fn control_with(
         Control::Pause => signal(ids, Signal::STOP),
         Control::Continue => signal(ids, Signal::CONT),
         Control::LowerPriority => {
-            for_threads(ids, |thread| setpriority_process(Some(thread), LOWER))
+            // Parts that are lower already stay so. Only an administrator could raise them.
+            set_priority(ids, LOWER, |now| now < LOWER)
         }
         Control::UsualPriority => {
-            match for_threads(ids, |thread| setpriority_process(Some(thread), 0)) {
+            match set_priority(ids, 0, |now| now > 0) {
                 // Only an administrator may take it back.
                 Err(Errno::ACCESS | Errno::PERM) => {
                     return match asking {
@@ -90,6 +91,14 @@ fn signal(ids: &[ProcessId], signal: Signal) -> Result<(), Errno> {
     result
 }
 
+/// Gives a new priority to all threads whose priority now is one of those that `wanted` names.
+fn set_priority(ids: &[ProcessId], new: i32, wanted: impl Fn(i32) -> bool) -> Result<(), Errno> {
+    for_threads(ids, |thread| match getpriority_process(Some(thread))? {
+        now if wanted(now) => setpriority_process(Some(thread), new),
+        _ => Ok(()),
+    })
+}
+
 /// Linux keeps these values for each thread and not for the whole process.
 fn for_threads(ids: &[ProcessId], change: impl Fn(Pid) -> Result<(), Errno>) -> Result<(), Errno> {
     let mut result = Ok(());
@@ -120,7 +129,7 @@ pub(crate) fn usual_priority(ids: &[OsString]) -> anyhow::Result<()> {
 
 fn usual_priority_of(ids: impl Iterator<Item = ProcessId>, user: u32) -> Result<(), Errno> {
     let own: Vec<_> = ids.filter(|id| check_owner(*id, user).is_ok()).collect();
-    for_threads(&own, |thread| setpriority_process(Some(thread), 0))
+    set_priority(&own, 0, |now| now > 0)
 }
 
 /// Asks for the password and lets another SysMon do it.
@@ -261,6 +270,15 @@ mod tests {
         assert_eq!((stat(id).nice, stat(newer).nice), (LOWER, LOWER));
         let allowed = usual_priority_of([id].into_iter(), user).is_ok();
         assert_eq!(stat(id).nice, if allowed { 0 } else { LOWER });
+    }
+
+    #[test]
+    fn a_lower_priority_never_raises_one() {
+        let (_child, id) = Sleeper::new();
+        let thread = i32::try_from(id.pid).ok().and_then(Pid::from_raw);
+        setpriority_process(thread, 15).unwrap();
+        control(&[id], &Control::LowerPriority).unwrap();
+        assert_eq!(stat(id).nice, 15);
     }
 
     #[test]
