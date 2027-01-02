@@ -103,7 +103,7 @@ impl Graph {
                 let points: Vec<_> = piece
                     .iter()
                     .map(|(time, value)| {
-                        self.place(rect, self.now.saturating_sub(*time), *value / self.top)
+                        self.place(rect, self.now.saturating_sub(*time), self.part(*value))
                     })
                     .collect();
                 if let [point] = points[..] {
@@ -177,7 +177,7 @@ impl Graph {
         let x = self.place(rect, age, 0.0).x;
         painter.vline(x, rect.y_range(), Stroke::new(1.0, Color32::from_gray(150)));
         for (value, color, _) in &values {
-            let point = self.place(rect, age, value / self.top);
+            let point = self.place(rect, age, self.part(*value));
             painter.rect_filled(square(point, 6.0), 0.0, *color);
         }
         if values.len() > MOST {
@@ -204,6 +204,15 @@ impl Graph {
                 });
             }
         });
+    }
+
+    /// How high a value is, from 0 to 1. Some graphics cards say that they have no memory at all.
+    fn part(&self, value: f64) -> f64 {
+        if self.top > 0.0 {
+            value / self.top
+        } else {
+            0.0
+        }
     }
 
     fn place(&self, rect: Rect, age: Duration, part: f64) -> Pos2 {

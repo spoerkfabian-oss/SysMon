@@ -501,6 +501,22 @@ fn a_hint_opens_its_folder() {
 }
 
 /// A computer with everything, `second` seconds after the start.
+#[test]
+fn a_graphics_card_that_says_it_has_no_memory_is_shown() {
+    let mut program = program();
+    program.app.act(Action::SelectTab(Tab::Hardware));
+    for second in 1..8 {
+        let mut sample = busy_computer(second);
+        let gpu = &mut sample.gpus[0];
+        (gpu.memory_used, gpu.memory_total) = (Some(0), Some(0));
+        let page = Page::Gpu(gpu.id);
+        program.app.act(Action::Sample(Box::new(sample)));
+        program.app.act(Action::SelectPage(page));
+        program.input([]);
+    }
+    assert!(shows(&program, "Temperature"));
+}
+
 fn busy_computer(second: u32) -> Snapshot {
     use std::time::Duration;
     use sysmon_sensors::{CpuFacts, Disk, MemoryModule, MemoryModules, Network};
