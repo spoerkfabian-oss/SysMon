@@ -425,6 +425,8 @@ fn draw_svg(data: &[u8]) -> Option<Pixmap> {
     let mut resolvers = usvg::Resolvers::default();
     // A picture must not make the program read other files.
     resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    // One inside it would be read without the limits below.
+    resolvers.image_href.resolve_data = Box::new(|_, _, _, _| None);
     let options = usvg::Options {
         max_depth: MOST_DEPTH,
         ..usvg::Options::default()
@@ -668,6 +670,7 @@ mod tests {
             let (start, end) = ("<g>".repeat(count), "</g>".repeat(count));
             format!("{start}{rect}{end}")
         };
+        const MANY: usize = MOST_DEFINITIONS + 1;
         // Each one uses the one before.
         let chain = |tag: &str, by: &str, count: usize| -> String {
             let part = |n: usize| {
@@ -680,7 +683,7 @@ mod tests {
             };
             let parts: String = (1..=count).map(part).collect();
             svg(&format!(
-                "{parts}<rect width='64' height='64' {by}='url(#c{count})'/>"
+                "{rect}{parts}<rect width='64' height='64' {by}='url(#c{count})'/>"
             ))
         };
         let doubled: String = (1..40)
@@ -692,6 +695,17 @@ mod tests {
         let entities: String = (1..30)
             .map(|n| format!("<!ENTITY e{n} '&e{0};&e{0};&e{0};&e{0};'>", n - 1))
             .collect();
+        // A drawing inside a picture inside the drawing.
+        let inside = |text: &str| {
+            let text = text
+                .replace('%', "%25")
+                .replace('<', "%3C")
+                .replace('>', "%3E");
+            let text = text.replace('#', "%23").replace('\'', "%27");
+            svg(&format!(
+                "<image width='9' height='9' href='data:image/svg+xml,{text}'/>"
+            ))
+        };
         for text in [
             svg(&deep(900)),
             svg(&deep(100_000)),
@@ -699,17 +713,6 @@ mod tests {
             chain("mask", "mask", MOST_DEFINITIONS),
             chain("clipPath", "clip-path", MOST_DEFINITIONS),
             chain("marker", "marker-start", MOST_DEFINITIONS),
-            chain("pattern", "fill", 20_000),
-            // The same with another way to write the names.
-            chain("pattern", "fill", 20_000)
-                .replace("<pattern", "<s:pattern")
-                .replace("</pattern", "</s:pattern")
-                .replacen("<svg", "<svg xmlns:s='http://www.w3.org/2000/svg'", 1),
-            svg(&format!(
-                "<text>{}a{}</text>",
-                "<tspan>".repeat(900),
-                "</tspan>".repeat(900)
-            )),
             svg(&format!("<g id='a0'>{rect}</g>{doubled}")),
             svg("<g id='a'><use xlink:href='#a'/></g>"),
             format!(
@@ -733,6 +736,29 @@ mod tests {
         ] {
             fs::write(&file, text).unwrap();
             picture(&file);
+        }
+        // All of these would show the small rectangle if they were not refused.
+        for (number, text) in [
+            chain("pattern", "fill", MANY),
+            // The same with another way to write the names.
+            chain("pattern", "fill", MANY)
+                .replace("<pattern", "<s:pattern")
+                .replace("</pattern", "</s:pattern")
+                .replacen("<svg", "<svg xmlns:s='http://www.w3.org/2000/svg'", 1),
+            svg(&format!("{rect}{}", deep(MOST_DEPTH as usize + 2))),
+            svg(&format!(
+                "{rect}<text>{}a{}</text>",
+                "<tspan>".repeat(900),
+                "</tspan>".repeat(900)
+            )),
+            inside(&svg(rect)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(text.len() as u64 <= MOST_BYTES);
+            fs::write(&file, text).unwrap();
+            assert!(picture(&file).is_none(), "drawing {number}");
         }
         // A usual one still works afterwards.
         fs::write(&file, svg(&deep(20))).unwrap();

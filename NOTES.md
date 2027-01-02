@@ -191,6 +191,8 @@
   its notes, and the update window reads them from there.
 - 2027-01-01: A menu belongs to its program and not to its line, because the list sorts itself anew every second
   (`ui/menu.rs`). Else a click could hit another program.
+- 2027-01-02, decision of the owner: pure fixes go to `main` without asking once every check is green. New functions still
+  need their OK.
 - 2027-01-02, attack on SysMon itself (only in the container). Broke: deeply nested SVG icons used up the stack, a forged
   number in the use per program stopped the window, a pipe as settings or autostart file blocked forever, and
   `install-update` accepted a crafted argument without checking the package (no gain for an attacker, who already needs the
