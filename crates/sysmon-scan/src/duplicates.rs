@@ -6,15 +6,16 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::hash::Hash;
-use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::io;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
-use rustix::fs::OFlags;
+use rustix::fs::{OFlags, SeekFrom};
+use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
 use crate::Work;
@@ -55,7 +56,7 @@ impl Duplicates {
     pub fn wasted(&self, tree: &Tree) -> u64 {
         let sizes = self.files.iter().map(|file| tree.size(file.node));
         let biggest = sizes.clone().max().unwrap_or(0);
-        sizes.sum::<u64>() - biggest
+        sizes.fold(0, u64::saturating_add) - biggest
     }
 }
 
@@ -99,6 +100,13 @@ struct Shared {
     read: AtomicU64,
     total: AtomicU64,
     cancelled: AtomicBool,
+}
+
+impl Shared {
+    fn add(&self, bytes: u64) {
+        let add = |read: u64| Some(read.saturating_add(bytes));
+        let _ = self.read.fetch_update(Relaxed, Relaxed, add);
+    }
 }
 
 /// A running search. Dropping it cancels the search.
@@ -165,6 +173,8 @@ struct Candidate {
     node: NodeId,
     path: PathBuf,
     state: FileState,
+    /// What it takes up on the disk. Files with holes are longer, sometimes by far.
+    size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,7 +210,12 @@ fn run(files: Vec<(NodeId, PathBuf)>, shared: &Shared) -> Option<Found> {
             Ok(data) if data.is_file() && data.nlink() == 1 => {
                 let state = FileState::of(&data);
                 let same = same_length.entry(state.length).or_default();
-                same.push(Candidate { node, path, state });
+                same.push(Candidate {
+                    node,
+                    path,
+                    size: data.blocks().saturating_mul(512).min(state.length),
+                    state,
+                });
             }
             Ok(_) => {}
             Err(_) => skipped += 1,
@@ -212,16 +227,17 @@ fn run(files: Vec<(NodeId, PathBuf)>, shared: &Shared) -> Option<Found> {
     for group in groups {
         alike.extend(split(group, BEGINNING, shared, &mut skipped)?);
     }
-    let length = |group: &Vec<Candidate>| -> u64 { group.iter().map(|c| c.state.length).sum() };
+    let lengths = alike.iter().flatten().map(|file| file.state.length);
+    let total = lengths.fold(0, u64::saturating_add);
     shared.read.store(0, Relaxed);
-    shared.total.store(alike.iter().map(length).sum(), Relaxed);
+    shared.total.store(total, Relaxed);
     let mut found = Vec::new();
     for group in alike {
         found.extend(split(group, u64::MAX, shared, &mut skipped)?);
     }
     let group = |mut group: Vec<Candidate>| {
         group.sort_by(|a, b| a.path.cmp(&b.path));
-        let wasted = group[0].state.length * (group.len() as u64 - 1);
+        let wasted = group[0].size.saturating_mul(group.len() as u64 - 1);
         let first = group[0].path.clone();
         let file = |Candidate { node, state, .. }| DuplicateFile { node, state };
         let files = group.into_iter().map(file).collect();
@@ -270,19 +286,29 @@ fn checksum(file: &Candidate, limit: u64, shared: &Shared) -> io::Result<Option<
     }
     let mut sum = Sha256::new();
     let mut buffer = vec![0; BUFFER];
-    let mut part = (&open).take(limit);
-    loop {
-        if shared.cancelled.load(Relaxed) {
-            return Ok(None);
+    let mut place = 0;
+    while !shared.cancelled.load(Relaxed) {
+        let next = next_data(&open, place).unwrap_or(file.state.length);
+        let next = next.min(limit);
+        shared.add(next - place);
+        place = next;
+        let most = (limit - place).min(BUFFER as u64) as usize;
+        let count = fill(&open, place, &mut buffer[..most])?;
+        if count == 0 {
+            break;
         }
-        let count = match part.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        sum.update(&buffer[..count]);
-        shared.read.fetch_add(count as u64, Relaxed);
+        // Parts with nothing but zeros are left out, because others may have a hole there. The
+        // place tells the rest apart, and all of these files have the same length.
+        let part = &buffer[..count];
+        if part.iter().any(|byte| *byte != 0) {
+            sum.update(place.to_le_bytes());
+            sum.update(part);
+        }
+        shared.add(count as u64);
+        place += count as u64;
+    }
+    if shared.cancelled.load(Relaxed) {
+        return Ok(None);
     }
     if FileState::of(&open.metadata()?) != file.state {
         return Err(changed());
@@ -292,25 +318,45 @@ fn checksum(file: &Candidate, limit: u64, shared: &Shared) -> io::Result<Option<
 
 /// Compares two files completely, byte by byte. May take a while.
 pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
-    let (mut a, mut b) = (open(a)?, open(b)?);
+    let (a, b) = (open(a)?, open(b)?);
+    let length = a.metadata()?.len();
+    if b.metadata()?.len() != length {
+        return Ok(false);
+    }
     let mut buffers = [vec![0; BUFFER], vec![0; BUFFER]];
+    let mut place = 0;
     loop {
+        // Where both have a hole, both have only zeros.
+        let data = [&a, &b].map(|file| next_data(file, place).unwrap_or(length));
+        place = data[0].min(data[1]);
         let [of_a, of_b] = &mut buffers;
-        let (count, other) = (fill(&mut a, of_a)?, fill(&mut b, of_b)?);
+        let (count, other) = (fill(&a, place, of_a)?, fill(&b, place, of_b)?);
         if of_a[..count] != of_b[..other] {
             return Ok(false);
         }
         if count == 0 {
             return Ok(true);
         }
+        place += count as u64;
     }
 }
 
-/// Reads until the buffer is full or the file ends.
-fn fill(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
+/// The start of the part with the next byte that is on the disk, or `None` if only a hole follows.
+/// Always the start of a whole part, so that the same content is always read in the same parts.
+fn next_data(file: &File, place: u64) -> Option<u64> {
+    match rustix::fs::seek(file, SeekFrom::Data(place)) {
+        Ok(found) => Some((found - found % BUFFER as u64).max(place)),
+        Err(Errno::NXIO) => None,
+        // Not every file system knows its holes.
+        Err(_) => Some(place),
+    }
+}
+
+/// Reads from this place on until the buffer is full or the file ends.
+fn fill(file: &File, place: u64, buffer: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < buffer.len() {
-        match file.read(&mut buffer[filled..]) {
+        match file.read_at(&mut buffer[filled..], place + filled as u64) {
             Ok(0) => break,
             Ok(count) => filled += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -354,6 +400,49 @@ mod tests {
         let mut content = vec![7; length];
         content[length - 1] = last;
         content
+    }
+
+    /// A file of 2 TB that takes up almost nothing: a hole between its start and its end.
+    fn with_hole(path: &Path, end: &[u8]) {
+        let file = fs::File::create(path).unwrap();
+        file.set_len(2 << 40).unwrap();
+        file.write_all_at(&vec![7; BIG], 0).unwrap();
+        file.write_all_at(end, (2 << 40) - 10).unwrap();
+    }
+
+    #[test]
+    fn holes_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, end) in [("a", b"same"), ("b", b"same"), ("c", b"else")] {
+            with_hole(&dir.path().join(name), end);
+        }
+        // Reading the holes would take most of an hour.
+        let (tree, found) = search(dir.path());
+        assert_eq!(names(&tree, &found), [["a", "b"]]);
+        let same = |a, b| same_content(&dir.path().join(a), &dir.path().join(b)).unwrap();
+        assert!(same("a", "b") && !same("a", "c"));
+    }
+
+    #[test]
+    fn a_hole_is_the_same_as_zeros() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut content = vec![0; 4 * BIG];
+        content[..BIG].fill(7);
+        // Neither at the start of a part nor at its end.
+        content[3 * BIG + 12_345] = 9;
+        fs::write(dir.path().join("full"), &content).unwrap();
+        let file = fs::File::create(dir.path().join("hole")).unwrap();
+        file.set_len(content.len() as u64).unwrap();
+        file.write_all_at(&content[..BIG], 0).unwrap();
+        file.write_all_at(&[9], 3 * BIG as u64 + 12_345).unwrap();
+        // The same bytes at another place are something else.
+        content[3 * BIG + 12_345] = 0;
+        content[2 * BIG + 12_345] = 9;
+        fs::write(dir.path().join("other"), &content).unwrap();
+        let (tree, found) = search(dir.path());
+        assert_eq!(names(&tree, &found), [["full", "hole"]]);
+        let same = |a, b| same_content(&dir.path().join(a), &dir.path().join(b)).unwrap();
+        assert!(same("full", "hole") && !same("full", "other") && !same("hole", "other"));
     }
 
     #[test]
@@ -431,6 +520,7 @@ mod tests {
         let state = FileState::of(&path.metadata().unwrap());
         let file = Candidate {
             node: Tree::ROOT,
+            size: BIG as u64,
             path: path.clone(),
             state,
         };
