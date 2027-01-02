@@ -1,0 +1,27 @@
+name: Advisories
+
+# Looks for known security holes in the libraries SysMon uses. New ones are found without any change
+# here, so it also runs every week. It does not hold up a release.
+on:
+  push:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      # See ci.yml for why this is not actions/checkout.
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" clone --no-checkout \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git checkout --detach "$GITHUB_SHA"
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit
