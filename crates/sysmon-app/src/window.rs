@@ -84,6 +84,9 @@ fn open(
             let tracer = app.tracer();
             let traced = Traced::new(Arc::clone(&tracer), "Sensors");
             app.watch(monitor::start(ctx.clone(), app.wishes(), traced));
+            if rustix::process::geteuid().is_root() {
+                app.state.only_show();
+            }
             prepare(&mut app, ctx);
             app.start_tracer();
             let traced = Traced::new(tracer, "Window");

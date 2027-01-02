@@ -228,10 +228,14 @@ struct Family<'a> {
 
 impl<'a> Family<'a> {
     fn new(processes: &'a [Process]) -> Self {
-        let known: HashSet<u32> = processes.iter().map(|process| process.id.pid).collect();
+        let known = processes.iter().map(|process| (process.id.pid, process));
+        let known: HashMap<u32, &Process> = known.collect();
         let mut children: HashMap<_, Vec<_>> = HashMap::new();
         for process in processes {
-            let parent = Some(process.parent).filter(|parent| known.contains(parent));
+            let parent = known.get(&process.parent);
+            // One that is younger than its child only has the number of the real one.
+            let parent = parent.filter(|parent| parent.id.is_older(process.id));
+            let parent = parent.map(|parent| parent.id.pid);
             children.entry(parent).or_default().push(process);
         }
         Self { children }
@@ -365,7 +369,7 @@ pub(crate) fn protection(processes: &[&Process]) -> Option<&'static str> {
 
 /// Whether the whole session ends without this program, and with it unsaved work everywhere.
 fn carries_session(name: &str) -> bool {
-    const NAMES: [&str; 23] = [
+    const NAMES: [&str; 33] = [
         "systemd",
         "(sd-pam)",
         "Xorg",
@@ -389,6 +393,16 @@ fn carries_session(name: &str) -> bool {
         "lxsession",
         "sway",
         "Hyprland",
+        "i3",
+        "openbox",
+        "bspwm",
+        "awesome",
+        "labwc",
+        "wayfire",
+        "niri",
+        "river",
+        "cosmic-comp",
+        "cosmic-session",
     ];
     const STARTS: [&str; 3] = ["gnome-session", "gdm-", "cinnamon-sessio"];
     // Linux cuts names after 15 letters if the program file cannot be read.
@@ -593,6 +607,12 @@ mod tests {
         };
         assert_eq!(numbers(Choice::Branch(web(11))), [11, 12]);
         assert_eq!(numbers(Choice::One(web(11))), [11]);
+        // One that is younger than the others only has the number of their parent.
+        let mut reused = all.clone();
+        let id = ProcessId::from_text("11:18446744073709551615").unwrap();
+        reused.iter_mut().find(|p| p.id.pid == 11).unwrap().id = id;
+        let chosen = Choice::Branch(id).of(&reused, &Apps::default());
+        assert_eq!(chosen.len(), 1);
     }
 
     #[test]

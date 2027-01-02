@@ -1380,6 +1380,28 @@ fn list_with_apps() -> Headless {
 }
 
 #[test]
+fn an_administrator_can_look_but_changes_nothing() {
+    let mut program = list_with_apps();
+    program.app.state.only_show();
+    program.wait();
+    assert!(shows(&program, "SysMon was started as administrator"));
+    program.app.act(Action::CloseTableMessage);
+    let web = program.app.state.snapshot.as_ref().unwrap().processes[3].id;
+    let state = &mut program.app.state;
+    state.apply(Action::SelectProcess(Choice::One(web)));
+    for action in [Action::AskEnd, Action::AskRestart] {
+        assert_eq!(state.apply(action), None);
+        assert!(state.processes.ending.is_none());
+    }
+    assert_eq!(state.apply(Action::Control(Control::Pause)), None);
+    assert!(!state.processes.controlling);
+    // It is said on every tab.
+    program.app.act(Action::SelectTab(Tab::Disk));
+    program.wait();
+    assert!(shows(&program, "SysMon was started as administrator"));
+}
+
+#[test]
 fn apps_come_first_with_everything_that_belongs_to_them() {
     let mut program = list_with_apps();
     assert!(shows(&program, "Apps (1)") && shows(&program, "Other programs (1)"));

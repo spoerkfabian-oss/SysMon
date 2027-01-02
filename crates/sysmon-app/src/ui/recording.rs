@@ -59,17 +59,6 @@ pub(super) fn bar(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
                 actions.push(Action::OpenMini);
             }
         });
-        if let Some(message) = &state.table_message {
-            ui.horizontal_wrapped(|ui| {
-                match message {
-                    Ok(text) => ui.label(text),
-                    Err(text) => ui.colored_label(ui.visuals().warn_fg_color, text),
-                };
-                if ui.button("OK").clicked() {
-                    actions.push(Action::CloseTableMessage);
-                }
-            });
-        }
     });
 }
 

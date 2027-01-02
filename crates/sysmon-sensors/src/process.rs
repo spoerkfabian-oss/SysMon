@@ -25,6 +25,11 @@ impl ProcessId {
         Self::find(Path::new("/proc"), pid)
     }
 
+    /// Whether this one was started before the other one, or at the same moment.
+    pub fn is_older(self, other: Self) -> bool {
+        self.started <= other.started
+    }
+
     /// The same start, but another number.
     #[doc(hidden)]
     pub fn with_pid(self, pid: u32) -> Self {

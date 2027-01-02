@@ -3,6 +3,8 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- If SysMon is started as administrator (`sudo`), it only shows and changes nothing. Else it could end programs of the system or move its files to the trash.
+- Processes: ending a program in the tree never takes one that only seems to be below it, and more desktops are protected.
 - SysMon never writes its values through a link into another file, and skips files of its history that are far too big.
 - Processes: the usual priority only goes back to exactly the program you chose, also if it ends while you enter the password. This now needs the installed `.deb`.
 - Processes: services that run but cannot be started by hand can be stopped now. The question says that you cannot start them again yourself.

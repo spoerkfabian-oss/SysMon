@@ -31,21 +31,6 @@ pub(super) fn button(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
 }
 
-pub(super) fn message(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
-    let Some(message) = &state.update_message else {
-        return;
-    };
-    ui.horizontal_wrapped(|ui| {
-        match message {
-            Ok(text) => ui.label(text),
-            Err(text) => ui.colored_label(ui.visuals().warn_fg_color, text),
-        };
-        if ui.button("OK").clicked() {
-            actions.push(Action::CloseUpdateMessage);
-        }
-    });
-}
-
 pub(super) fn dialog(state: &State, ui: &mut Ui, actions: &mut Vec<Action>) {
     // One question at a time.
     let (Update::Asking(release), None) = (&state.update, &state.trash) else {

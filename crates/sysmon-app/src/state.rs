@@ -254,6 +254,30 @@ pub(crate) enum Action {
     CloseUpdateMessage,
 }
 
+const ADMINISTRATOR: &str = "SysMon was started as administrator, so it only shows and changes \
+     nothing. Open it from the menu of the desktop to use everything.";
+
+impl Action {
+    /// Whether this begins to change files, programs or the system, or opens another program.
+    fn changes_computer(&self) -> bool {
+        matches!(
+            self,
+            Self::AskTrash(_)
+                | Self::AskEnd
+                | Self::AskRestart
+                | Self::Control(_)
+                | Self::AskDump
+                | Self::AskOrder(..)
+                | Self::SwitchLogin(..)
+                | Self::SwitchShortcut(_)
+                | Self::ShowInFileManager(_)
+                | Self::ShowProgramFile
+                | Self::SearchProgram
+                | Self::SearchWeb(_)
+        )
+    }
+}
+
 /// Addresses and connections of this computer.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Connections {
@@ -661,6 +685,9 @@ pub(crate) struct Range {
 }
 
 pub(crate) struct State {
+    /// Whether SysMon was started as administrator, for example with `sudo`. Then it changes nothing,
+    /// because all programs and files of the system would count as those of the user.
+    administrator: bool,
     /// Whether this is the mini window.
     pub(crate) mini: bool,
     /// Whether the desktop lets the mini window stay on top.
@@ -718,6 +745,7 @@ impl State {
     pub(crate) fn new(home: Option<PathBuf>) -> Self {
         let path = home.as_deref().unwrap_or(Path::new("/"));
         Self {
+            administrator: false,
             mini: false,
             can_stay_on_top: true,
             tab: Tab::Disk,
@@ -758,8 +786,18 @@ impl State {
         }
     }
 
+    /// From now on SysMon only shows, and says why.
+    pub(crate) fn only_show(&mut self) {
+        self.administrator = true;
+        self.table_message = Some(Err(ADMINISTRATOR.into()));
+    }
+
     /// Changes the state. Returns what must be done outside of it.
     pub(crate) fn apply(&mut self, action: Action) -> Option<Effect> {
+        if self.administrator && action.changes_computer() {
+            self.table_message = Some(Err(ADMINISTRATOR.into()));
+            return None;
+        }
         let effect = self.change(action);
         effect.or_else(|| self.install_update())
     }

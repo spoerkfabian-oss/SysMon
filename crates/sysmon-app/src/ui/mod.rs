@@ -88,8 +88,13 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
                 }
             });
         });
-        if state.update_message.is_some() {
-            look::bare().show(ui, |ui| update::message(state, ui, &mut actions));
+        for (news, close) in [
+            (&state.update_message, Action::CloseUpdateMessage),
+            (&state.table_message, Action::CloseTableMessage),
+        ] {
+            if let Some(news) = news {
+                look::bare().show(ui, |ui| message(news, close, ui, &mut actions));
+            }
         }
     });
     match state.tab {
@@ -111,6 +116,19 @@ pub(crate) fn show(state: &State, cache: &mut Cache, ui: &mut Ui) -> Vec<Action>
         window_bar::frame(ui);
     }
     actions
+}
+
+/// Good news or a problem, until the user has read it.
+fn message(news: &Result<String, String>, close: Action, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.horizontal_wrapped(|ui| {
+        match news {
+            Ok(text) => ui.label(text),
+            Err(text) => ui.colored_label(ui.visuals().warn_fg_color, text),
+        };
+        if ui.button("OK").clicked() {
+            actions.push(close);
+        }
+    });
 }
 
 pub(crate) fn heat_color(heat: Heat, ui: &Ui) -> Color32 {
