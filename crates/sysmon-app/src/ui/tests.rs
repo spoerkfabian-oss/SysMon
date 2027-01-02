@@ -500,7 +500,6 @@ fn a_hint_opens_its_folder() {
     assert!(program.button("old/").is_some(), "the filter is off");
 }
 
-/// A computer with everything, `second` seconds after the start.
 #[test]
 fn a_graphics_card_that_says_it_has_no_memory_is_shown() {
     let mut program = program();
@@ -517,6 +516,7 @@ fn a_graphics_card_that_says_it_has_no_memory_is_shown() {
     assert!(shows(&program, "Temperature"));
 }
 
+/// A computer with everything, `second` seconds after the start.
 fn busy_computer(second: u32) -> Snapshot {
     use std::time::Duration;
     use sysmon_sensors::{CpuFacts, Disk, MemoryModule, MemoryModules, Network};
