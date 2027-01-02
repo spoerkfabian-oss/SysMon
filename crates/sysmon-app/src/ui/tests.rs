@@ -3664,3 +3664,230 @@ fn readme_pictures() {
     program.wait();
     save(&program, "peaks.png");
 }
+
+#[test]
+fn no_size_of_the_window_breaks_a_page() {
+    let dir = folder();
+    let mut program = scanned(&dir);
+    program.app.act(Action::Sample(Box::new(busy_computer(1))));
+    for tab in [Tab::Disk, Tab::Hardware, Tab::Processes, Tab::Handbook] {
+        program.app.act(Action::SelectTab(tab));
+        for size in [vec2(1.0, 1.0), vec2(90.0, 3000.0), vec2(3000.0, 30.0)] {
+            program.size = size;
+            program.input([]);
+        }
+    }
+}
+
+/// Names as programs, files and devices can really have them.
+const ODD: [&str; 14] = [
+    "",
+    " ",
+    "\u{202e}gpj.exe",
+    "a\nb\tc",
+    "-rf",
+    "--help",
+    "<b>x</b>",
+    "👩‍👩‍👧‍👦👩‍👩‍👧‍👦",
+    "\u{0}",
+    "../../etc",
+    "Ä̸̢̛͔̭͎̮̰̙͔͖̮́̓̈́",
+    "عربي עברית",
+    "\u{2028}\u{2029}\u{ad}\u{3164}",
+    "%s%n{}{0}\\x\"'",
+];
+
+/// Values that are possible, but never nice.
+fn odd_computer(second: u32, random: &mut impl FnMut(usize) -> usize) -> Snapshot {
+    let mut all = busy_computer(second % 100);
+    all.time = Duration::from_secs(second.into());
+    let bytes = [0, 1, 1023, 1 << 20, 1 << 40, u64::MAX / 2, u64::MAX];
+    let mut process = list_with_apps()
+        .app
+        .state
+        .snapshot
+        .unwrap()
+        .processes
+        .remove(0);
+    process.own = random(3) > 0;
+    let count = [0, 1, 5, 300][random(4)];
+    let first = process.id;
+    all.processes = (0..count)
+        .map(|number| {
+            let mut process = process.clone();
+            process.id = first.with_pid(4_000_000 + number);
+            process.parent = 4_000_000 + random(count as usize + 1) as u32;
+            process.name = match random(3) {
+                0 => ODD[random(ODD.len())].into(),
+                1 => "x".repeat(random(5000)),
+                _ => format!("p{}", random(20)),
+            };
+            process.app = (random(4) == 0).then(|| "org.Web".into());
+            process.own = random(4) > 0;
+            process.paused = random(9) == 0;
+            process.nice = random(40) as i32 - 20;
+            process.load = [None, Some(0.0), Some(100.0), Some(33.3)][random(4)];
+            process.memory = [None, Some(bytes[random(bytes.len())])][random(2)];
+            process.swap = [None, Some(bytes[random(bytes.len())])][random(2)];
+            process.disk = [None, Some(0.0), Some(1e300)][random(3)];
+            process
+        })
+        .collect();
+    if let Some(memory) = &mut all.memory {
+        memory.total = bytes[random(bytes.len())];
+        memory.available = bytes[random(bytes.len())];
+        memory.swap_total = bytes[random(bytes.len())];
+        memory.swap_free = bytes[random(bytes.len())];
+        memory.cached = Some(bytes[random(bytes.len())]);
+        memory.free = Some(bytes[random(bytes.len())]);
+        memory.system = Some(bytes[random(bytes.len())]);
+    }
+    if random(3) == 0 {
+        all.cpu.cores.truncate(random(12));
+    }
+    if random(4) == 0 {
+        all.cpu.cores = (0..300)
+            .map(|number| Core {
+                number,
+                load: None,
+                mhz: Some(0.0),
+            })
+            .collect();
+    }
+    for disk in &mut all.disks {
+        disk.name = ODD[random(ODD.len())].into();
+    }
+    if random(3) == 0 {
+        all.memory = None;
+        all.gpus.clear();
+    }
+    if random(3) == 0 {
+        all.disks.clear();
+        all.networks.clear();
+        all.batteries.clear();
+    }
+    all
+}
+
+/// Clicks, types and resizes at random. `MONKEY` is the number of steps, `SEED` where to begin.
+#[test]
+#[ignore = "takes long; for searching errors by hand"]
+fn a_monkey_breaks_nothing() {
+    let number = |name, usual| std::env::var(name).map_or(usual, |text| text.parse().unwrap());
+    let (steps, mut state) = (number("MONKEY", 500), number("SEED", 1));
+    state = (state as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) as usize | 1;
+    let mut random = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) % below.max(1)
+    };
+    let dir = folder();
+    for name in ODD
+        .iter()
+        .filter(|name| !name.is_empty() && !name.contains(['\0', '/']))
+    {
+        fs::write(dir.path().join(name), vec![1; 1 << random(14)]).unwrap();
+    }
+    fs::create_dir(dir.path().join("empty")).unwrap();
+    std::os::unix::fs::symlink("/", dir.path().join("root")).unwrap();
+    let mut program = scanned(&dir);
+    let app = &mut program.app;
+    app.trash_command = vec!["false".into()];
+    app.start_background = || Ok(());
+    app.start_overlay = || Ok(());
+    app.save_table = Saved::Cancelled;
+    app.save_dump = |_, _, _| Ok(None);
+    app.find_apps = || Apps::with("org.Web", "web", "Web \u{202e}Browser");
+    let mut second = 0;
+    let mut slowest = (Duration::ZERO, String::new());
+    for step in 0..steps {
+        let what = random(20);
+        let at = egui::pos2(
+            random(program.size.x as usize) as f32,
+            random(program.size.y as usize) as f32,
+        );
+        let texts = program.texts();
+        let label = texts
+            .get(random(texts.len()))
+            .map_or(String::new(), |text| (*text).to_owned());
+        let place = program.text(&label).filter(|_| random(4) > 0).unwrap_or(at);
+        // The system's own window for folders would wait for somebody.
+        if label.starts_with("Choose folder") {
+            continue;
+        }
+        let begin = std::time::Instant::now();
+        match what {
+            0..=8 => program.click(place),
+            9 | 10 => program.right_click(place),
+            11 => program.input([Event::Text(ODD[random(ODD.len())].into())]),
+            12 => {
+                let keys = [
+                    Key::Escape,
+                    Key::Enter,
+                    Key::Tab,
+                    Key::Delete,
+                    Key::Backspace,
+                    Key::ArrowDown,
+                    Key::ArrowUp,
+                    Key::Space,
+                ];
+                program.key(keys[random(keys.len())]);
+            }
+            13 => {
+                let sizes = [
+                    vec2(640.0, 400.0),
+                    vec2(1200.0, 700.0),
+                    vec2(3840.0, 2160.0),
+                    vec2(1.0, 1.0),
+                    vec2(300.0, 2000.0),
+                ];
+                program.size = sizes[random(sizes.len())];
+                program.frame(Vec::new());
+            }
+            14 => {
+                let delta = vec2(0.0, random(4000) as f32 - 2000.0);
+                program.input([
+                    Event::PointerMoved(place),
+                    Event::MouseWheel {
+                        source: egui::MouseWheelSource::Wheel,
+                        unit: egui::MouseWheelUnit::Point,
+                        delta,
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+            15 => {
+                let other = egui::pos2(random(1200) as f32, random(700) as f32);
+                let press = |pos, pressed| Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                program.input([
+                    Event::PointerMoved(place),
+                    press(place, true),
+                    Event::PointerMoved(other),
+                    press(other, false),
+                ]);
+            }
+            _ => {
+                second += [1, 1, 1, 2, 60, 4000][random(6)];
+                let sample = odd_computer(second, &mut random);
+                program.app.act(Action::Sample(Box::new(sample)));
+                program.frame(Vec::new());
+            }
+        }
+        let took = begin.elapsed();
+        if took > slowest.0 {
+            slowest = (took, format!("step {step}, kind {what}, {label:.60}"));
+        }
+        if program.size.x < 300.0 {
+            program.size = vec2(1200.0, 700.0);
+        }
+    }
+    program.app.finish_jobs();
+    eprintln!("slowest: {slowest:?}");
+}
