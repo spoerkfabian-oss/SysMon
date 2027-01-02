@@ -197,7 +197,9 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new("/"));
     let mut new = tempfile::NamedTempFile::new_in(folder)?;
     new.write_all(text.as_bytes())?;
-    if let Ok(old) = fs::metadata(path) {
+    if let Ok(old) = fs::metadata(path)
+        && old.is_file()
+    {
         new.as_file().set_permissions(old.permissions())?;
     }
     new.persist(path)?;
@@ -357,5 +359,23 @@ mod tests {
         assert_eq!(states(&folders), [("Cloud".into(), true)]);
         // What is there is unknown, so it is not replaced.
         assert!(switch(&folders, "a.desktop", false).is_err());
+    }
+
+    #[test]
+    fn a_link_to_nothing_switches_off() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::below(dir.path());
+        fs::create_dir_all(&folders.own).unwrap();
+        fs::create_dir_all(&folders.shared[0]).unwrap();
+        fs::write(folders.shared[0].join("a.desktop"), CLOUD).unwrap();
+        let own = folders.own.join("a.desktop");
+        symlink("/dev/null", &own).unwrap();
+        assert_eq!(states(&folders), [("Cloud".into(), false)]);
+        switch(&folders, "a.desktop", true).unwrap();
+        assert_eq!(states(&folders), [("Cloud".into(), true)]);
+        // Not open for everybody, like the device is.
+        let rights = own.metadata().unwrap().permissions().mode();
+        assert_eq!(rights & 0o022, 0);
     }
 }

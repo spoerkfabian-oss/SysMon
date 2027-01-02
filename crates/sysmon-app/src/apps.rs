@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Cursor};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,6 +13,7 @@ use egui::ColorImage;
 use resvg::{tiny_skia, usvg};
 use sysmon_sensors::Process;
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
+use usvg::roxmltree;
 
 /// Width and height of the icons. Twice as fine as they are shown, for sharp screens.
 const SIZE: u32 = 40;
@@ -174,8 +176,11 @@ fn desktop_files(folder: &Path, depth: u32, files: &mut Vec<PathBuf>) {
 /// Reads a small file, but nothing that is no usual file or far too big. A pipe would block forever.
 pub(crate) fn read_small(path: &Path) -> io::Result<Vec<u8>> {
     let facts = fs::metadata(path)?;
+    // Links to this one are the usual way to switch something off.
+    let nothing = facts.file_type().is_char_device() && facts.rdev() == rustix::fs::makedev(1, 3);
     match facts.is_file() && facts.len() <= MOST_BYTES {
         true => fs::read(path),
+        false if nothing => Ok(Vec::new()),
         false => Err(io::ErrorKind::InvalidData.into()),
     }
 }
@@ -426,12 +431,20 @@ fn draw_svg(data: &[u8]) -> Option<Pixmap> {
     };
     // Not packed, because a small packed file can be a huge one.
     let text = std::str::from_utf8(data).ok()?;
-    let definitions = ["<pattern", "<mask", "<clipPath", "<marker", "<filter"];
-    let count = definitions.map(|start| text.matches(start).count());
-    if count.iter().sum::<usize>() > MOST_DEFINITIONS {
+    let parsing = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let text = roxmltree::Document::parse_with_options(text, parsing).ok()?;
+    let definitions = ["pattern", "mask", "clipPath", "marker", "filter"];
+    let elements = text.descendants().filter(|node| node.is_element());
+    let count = elements.filter(|node| definitions.contains(&node.tag_name().name()));
+    // The library does not count the depth of texts.
+    let deep = |node: roxmltree::Node| node.ancestors().nth(MOST_DEPTH as usize + 2).is_some();
+    if count.count() > MOST_DEFINITIONS || text.descendants().any(deep) {
         return None;
     }
-    let tree = usvg::Tree::from_str(text, &options, &resolvers).ok()?;
+    let tree = usvg::Tree::from_xmltree(&text, &options, &resolvers).ok()?;
     let mut target = Pixmap::new(SIZE, SIZE)?;
     let transform = fit(tree.size().width(), tree.size().height());
     resvg::render(&tree, transform, &mut target.as_mut());
@@ -687,6 +700,16 @@ mod tests {
             chain("clipPath", "clip-path", MOST_DEFINITIONS),
             chain("marker", "marker-start", MOST_DEFINITIONS),
             chain("pattern", "fill", 20_000),
+            // The same with another way to write the names.
+            chain("pattern", "fill", 20_000)
+                .replace("<pattern", "<s:pattern")
+                .replace("</pattern", "</s:pattern")
+                .replacen("<svg", "<svg xmlns:s='http://www.w3.org/2000/svg'", 1),
+            svg(&format!(
+                "<text>{}a{}</text>",
+                "<tspan>".repeat(900),
+                "</tspan>".repeat(900)
+            )),
             svg(&format!("<g id='a0'>{rect}</g>{doubled}")),
             svg("<g id='a'><use xlink:href='#a'/></g>"),
             format!(
