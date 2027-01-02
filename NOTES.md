@@ -282,7 +282,7 @@
   only if the number of cores changes; between the last check and `gio trash` a path could still be exchanged.
   The load of a thread could be wrong once if its number is used again at once; the 10 seconds over midnight count for
   the new day; right after a restart the details of a program can be old until the next sample.
-  The search for apps has no limit for the number of files. Values that cannot be written for longer than a day are lost; the
+  The search for apps has no limit for the number of files. Values for the graphs that cannot be written for longer than a day are lost; the
   message says so, but it comes only if warnings are switched on.
   Not true: an old search for duplicates cannot replace a newer one, because each has a channel of its own.
   Hanging network drives: later. Not true for the user: the size in `Progress` stays the same after a removal, but it is

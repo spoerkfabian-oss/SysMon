@@ -179,18 +179,27 @@ fn first_day(today: Date, days: i64) -> Date {
     today.saturating_sub((days - 1).days())
 }
 
+/// Writes a file in one step, so that nobody ever reads half of it. A link there is replaced.
+fn replace(file: &Path, text: &str) -> io::Result<()> {
+    let folder = file.parent().unwrap_or(Path::new("/"));
+    let mut new = tempfile::NamedTempFile::new_in(folder)?;
+    new.write_all(text.as_bytes())?;
+    new.persist(file)?;
+    Ok(())
+}
+
 /// Deletes all of these files. They belong to SysMon, not to the user.
 pub(crate) fn delete(folder: &Path) -> io::Result<()> {
     if folder.exists() {
         // Different each time. This comes first, so that nothing is written again in between.
-        fs::write(folder.join(DELETED), Timestamp::now().to_string())?;
+        replace(&folder.join(DELETED), &Timestamp::now().to_string())?;
     }
     remove(files(folder))
 }
 
 /// The last deletion, or nothing if there was none.
 pub(crate) fn deletion(folder: &Path) -> Option<String> {
-    fs::read_to_string(folder.join(DELETED)).ok()
+    read_own(&folder.join(DELETED))
 }
 
 /// Deletes the files that are older than `DAYS`.
@@ -385,12 +394,8 @@ impl Usage {
         Ok(())
     }
 
-    /// In one step, so that nobody ever reads half of it.
     fn write(&self, date: Date, day: &Day) -> io::Result<()> {
-        let mut new = tempfile::NamedTempFile::new_in(&self.folder)?;
-        new.write_all(day.text().as_bytes())?;
-        new.persist(file(&self.folder, date))?;
-        Ok(())
+        replace(&file(&self.folder, date), &day.text())
     }
 }
 
@@ -520,6 +525,20 @@ mod tests {
         let days = load(dir.path());
         let lines = lines(&days, &Apps::default(), TODAY, 1);
         assert_eq!(lines[0].amounts.cpu, 40.0, "only what came later");
+    }
+
+    #[test]
+    fn a_deletion_never_changes_the_target_of_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("a file of the user");
+        fs::write(&other, "mine").unwrap();
+        let folder = dir.path().join("history");
+        fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&other, folder.join(DELETED)).unwrap();
+        assert_eq!(deletion(&folder), None);
+        delete(&folder).unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "mine");
+        assert!(deletion(&folder).is_some());
     }
 
     #[test]

@@ -106,8 +106,8 @@ pub(crate) fn unsaved(reason: &str) -> Problem {
         key: "unsaved".into(),
         title: "Values could not be saved".into(),
         text: format!(
-            "{reason}. SysMon tries again every minute. It keeps the values in memory for a day at most, \
-             older ones are lost."
+            "{reason}. SysMon tries again every minute. Until then it keeps the values in memory, but \
+             for the graphs only those of one day."
         ),
         urgent: false,
     }
