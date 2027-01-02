@@ -285,10 +285,10 @@
 - The checksum of an update comes from the same GitHub account as the file. It finds damage, but does
   not help if somebody takes over the account. Signed packages would.
 - The password window (`pkexec`) and the menu entry must still be checked on the owner's computer.
-- From the audit of 2027-01-01, rare and only listed: sums of absurdly large values could overflow; settings and
-  autostart files are read whatever their size; a process that ends while its details are read could mix with a new one
+- From the audit of 2027-01-01, rare and only listed: sums of absurdly large values could overflow; a process that ends while its details are read could mix with a new one
   of the same number; a scan of very many files has no limit for its memory; facts about the processor are read again
-  only if the number of cores changes; between the last check and `gio trash` a path could still be exchanged.
+  only if the number of cores changes; between the last check and `gio trash` a path could still be exchanged (then another
+  file goes to the trash, where it can be restored).
   The load of a thread could be wrong once if its number is used again at once; the 10 seconds over midnight count for
   the new day; right after a restart the details of a program can be old until the next sample.
   The search for apps has no limit for the number of files. Values for the graphs that cannot be written for longer than a day are lost; the
@@ -298,5 +298,3 @@
   only shown while a scan runs.
 - An SVG icon whose masks or patterns use each other many times can keep one core busy until SysMon closes. The window
   goes on, but the apps have no icons and names then. Needs a hostile app that is already installed.
-- Between the last check and `gio trash` another program could replace a folder on the way by a link. Then another file
-  would go to the trash, where it can be restored. Linux offers no way to hand over the checked file itself.
