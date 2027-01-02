@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sysmon_sensors::{Process, Snapshot};
 
 use crate::apps::Apps;
-use crate::archive::DAYS;
+use crate::archive::{DAYS, read_own};
 use crate::background::STANDBY;
 
 const PREFIX: &str = "programs-";
@@ -212,7 +212,7 @@ fn remove(files: Vec<(Date, PathBuf)>) -> io::Result<()> {
 
 /// All days that were kept.
 pub(crate) fn load(folder: &Path) -> Vec<(Date, Day)> {
-    let read = |(day, path)| Some((day, Day::read(&fs::read_to_string(path).ok()?)));
+    let read = |(day, path): (Date, PathBuf)| Some((day, Day::read(&read_own(&path)?)));
     files(folder).into_iter().filter_map(read).collect()
 }
 
@@ -310,8 +310,8 @@ impl Usage {
     }
 
     fn open(&mut self, today: Date) {
-        let text = fs::read_to_string(file(&self.folder, today));
-        self.has_file = text.is_ok();
+        let text = read_own(&file(&self.folder, today));
+        self.has_file = text.is_some();
         self.day = Day::read(&text.unwrap_or_default());
         self.date = today;
     }

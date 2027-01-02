@@ -6,8 +6,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
+use rustix::fs::OFlags;
 use serde_json::{Value, json};
 
 use crate::table::{Column, Measured, Table};
@@ -19,6 +21,8 @@ const DAY: i64 = 24 * 60 * MINUTE;
 pub(crate) const DAYS: i64 = 30;
 /// So many minutes wait at most if they cannot be written.
 const MOST_WAITING: usize = 24 * 60;
+/// No file of SysMon is nearly as big: a day has about a megabyte.
+const MOST_BYTES: u64 = 64 * 1024 * 1024;
 const PREFIX: &str = "values-";
 const ENDING: &str = ".jsonl";
 
@@ -44,6 +48,14 @@ fn files(folder: &Path) -> Vec<(i64, PathBuf)> {
         Some((day, entry.path()))
     };
     entries.filter_map(day).collect()
+}
+
+/// Reads a file that SysMon has written. Links, anything that is no usual file and far too big ones
+/// are not from SysMon and count as unreadable.
+pub(crate) fn read_own(path: &Path) -> Option<String> {
+    let facts = fs::symlink_metadata(path).ok()?;
+    let text = (facts.is_file() && facts.len() <= MOST_BYTES).then(|| fs::read(path).ok())??;
+    Some(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// Deletes all files of the archive. They belong to SysMon, not to the user.
@@ -72,8 +84,7 @@ pub(crate) fn load(folder: &Path, since: i64) -> Table {
     files.retain(|(day, _)| *day >= since.div_euclid(DAY));
     files.sort_unstable();
     for (_, path) in files {
-        let text = fs::read(path).unwrap_or_default();
-        read(&String::from_utf8_lossy(&text), since, &mut table);
+        read(&read_own(&path).unwrap_or_default(), since, &mut table);
     }
     // The clock of the computer may have been changed.
     table.sort();
@@ -223,7 +234,12 @@ impl Archive {
             fs::create_dir_all(&self.folder)?;
             delete_old(&self.folder, *time)?;
         }
-        let mut output = File::options().append(true).create(true).open(&path)?;
+        // Never through a link: it could lead to a file of the user.
+        let mut output = File::options()
+            .append(true)
+            .create(true)
+            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .open(&path)?;
         let known = self
             .written
             .as_ref()
@@ -350,5 +366,27 @@ mod tests {
         add(5).unwrap();
         let expected = format!("\u{feff}Time,\"a title\"\n{},4\n", START + 240);
         assert_eq!(text(&load(&folder, 0)), expected);
+    }
+
+    #[test]
+    fn links_are_neither_read_nor_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("a file of the user");
+        let line = "{\"columns\":[[\"a\",\"b\"]]}\n{\"time\":1728000000,\"values\":[1]}\n";
+        fs::write(&other, line).unwrap();
+        let folder = dir.path().join("history");
+        fs::create_dir(&folder).unwrap();
+        let link = file(&folder, 20_000);
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        let mut archive = Archive::new(folder.clone());
+        archive.add(START, measured(&[("a", Some(1.0))])).unwrap();
+        assert!(archive.finish().is_err());
+        assert_eq!(fs::read_to_string(&other).unwrap(), line);
+        assert_eq!(read_own(&other).unwrap(), line);
+        assert_eq!(read_own(&link), None);
+        // Takes no room on the drive.
+        let big = File::create(dir.path().join("big")).unwrap();
+        big.set_len(MOST_BYTES + 1).unwrap();
+        assert_eq!(read_own(&dir.path().join("big")), None);
     }
 }

@@ -556,6 +556,7 @@ fn read(memory: &impl FileExt, from: u64, piece: &mut [u8], page: u64) -> io::Re
         match memory.read_at(&mut piece[done..], at) {
             Ok(0) => return Err(io::Error::other("the program has ended meanwhile")),
             Ok(count) => done += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => {
                 let rest = (page - at % page) as usize;
                 let end = piece.len().min(done + rest);
@@ -786,11 +787,16 @@ mod tests {
 
     #[test]
     fn memory_that_was_given_back_becomes_zeros() {
-        struct Holes;
+        #[derive(Default)]
+        struct Holes(AtomicBool);
         impl FileExt for Holes {
             fn read_at(&self, buffer: &mut [u8], at: u64) -> io::Result<usize> {
                 if (10..20).contains(&at) {
                     return Err(io::ErrorKind::Other.into());
+                }
+                // Every second time something comes in between.
+                if !self.0.fetch_xor(true, Ordering::Relaxed) {
+                    return Err(io::ErrorKind::Interrupted.into());
                 }
                 buffer[0] = 7;
                 Ok(1)
@@ -800,7 +806,7 @@ mod tests {
             }
         }
         let mut piece = [1; 25];
-        read(&Holes, 5, &mut piece, 10).unwrap();
+        read(&Holes::default(), 5, &mut piece, 10).unwrap();
         let expected = |place: usize| if (5..15).contains(&place) { 0 } else { 7 };
         assert_eq!(piece, std::array::from_fn(expected));
     }

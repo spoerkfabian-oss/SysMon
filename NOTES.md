@@ -276,11 +276,14 @@
 - The checksum of an update comes from the same GitHub account as the file. It finds damage, but does
   not help if somebody takes over the account. Signed packages would.
 - The password window (`pkexec`) and the menu entry must still be checked on the owner's computer.
-- From the audit of 2027-01-01, rare and only listed: sums of absurdly large values could overflow; settings, history and
+- From the audit of 2027-01-01, rare and only listed: sums of absurdly large values could overflow; settings and
   autostart files are read whatever their size; a process that ends while its details are read could mix with a new one
   of the same number; a scan of very many files has no limit for its memory; facts about the processor are read again
   only if the number of cores changes; between the last check and `gio trash` a path could still be exchanged.
   The load of a thread could be wrong once if its number is used again at once; the 10 seconds over midnight count for
   the new day; right after a restart the details of a program can be old until the next sample.
+  The search for apps has no limit for the number of files. Values that cannot be written for longer than a day are lost; the
+  message says so, but it comes only if warnings are switched on.
+  Not true: an old search for duplicates cannot replace a newer one, because each has a channel of its own.
   Hanging network drives: later. Not true for the user: the size in `Progress` stays the same after a removal, but it is
   only shown while a scan runs.
