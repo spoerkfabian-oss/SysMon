@@ -3,6 +3,10 @@
 New lines go to the top. Each is one line that starts with `- `, in plain words for the user.
 A release shows the lines that were added since the one before.
 
+- Disk space: finding duplicates skips the empty parts of files, for example of virtual machines. Such files need seconds now, not hours.
+- Values of the last days: a pipe in place of SysMon's file no longer stops the warnings.
+- Handbook: a very narrow window no longer closes SysMon.
+- Processes: the disk speed is right again after Linux did not tell it for a moment.
 - Hardware: the memory graph of a graphics card that says it has no memory of its own is drawn correctly.
 - A damaged or hostile app icon, a damaged file with the use per program, or a pipe in place of a settings file no longer crashes or blocks SysMon.
 - Processes: "Lower priority" also works for programs whose parts are partly lower already, for example browsers.

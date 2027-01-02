@@ -256,6 +256,13 @@
 
 - 2027-01-01, phase 17, menu, peaks, README: see `NEWS.md`. Restarting was played through in a real window with a test program.
   Not tested: the group of its own (no systemd session on the build machine) and the browser.
+- **Attack round (2027-01-02)**: a test that clicks, types and resizes at random with impossible values
+  (`a_monkey_breaks_nothing`, run by hand with `SEED` and `MONKEY`), hostile folders, a full disk, several windows with
+  damaged settings, and a false Timesaver. As `root` SysMon keeps no settings and never connects to Timesaver, so such
+  tests must run as a normal user. Found and fixed: files with big holes kept the search for duplicates busy for hours,
+  a pipe in place of today's values stopped the background part, a narrow window crashed in the handbook, sums could
+  overflow, the disk speed after a gap was too high, and counting a deep process tree was slow. A hole counts as zeros,
+  and what a file wastes is counted by its size on the disk, for the order of the groups as well.
 
 ## Known issues
 - The load of Intel graphics, the apps with their icons, and the type of the memory are tested only with
@@ -287,7 +294,7 @@
 - The checksum of an update comes from the same GitHub account as the file. It finds damage, but does
   not help if somebody takes over the account. Signed packages would.
 - The password window (`pkexec`) and the menu entry must still be checked on the owner's computer.
-- From the audit of 2027-01-01, rare and only listed: sums of absurdly large values could overflow; a process that ends while its details are read could mix with a new one
+- From the audit of 2027-01-01, rare and only listed: a process that ends while its details are read could mix with a new one
   of the same number; a scan of very many files has no limit for its memory; facts about the processor are read again
   only if the number of cores changes; between the last check and `gio trash` a path could still be exchanged (then another
   file goes to the trash, where it can be restored).
@@ -298,5 +305,7 @@
   Not true: an old search for duplicates cannot replace a newer one, because each has a channel of its own.
   Hanging network drives: later. Not true for the user: the size in `Progress` stays the same after a removal, but it is
   only shown while a scan runs.
+- A folder whose path is longer than 4096 letters cannot be opened. It is counted as not readable.
+- If cores are switched on or off, the load of the processes is wrong for one sample.
 - An SVG icon whose masks or patterns use each other many times can keep one core busy until SysMon closes. The window
   goes on, but the apps have no icons and names then. Needs a hostile app that is already installed.
